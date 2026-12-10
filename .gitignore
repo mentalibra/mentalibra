@@ -1,0 +1,21 @@
+# Rust
+/target/
+
+# Node
+node_modules/
+
+# Editor / OS
+.DS_Store
+.idea/
+*.swp
+
+# Secrets – niemals einchecken
+*.jks
+*.keystore
+*.pfx
+*.p12
+keystore.properties
+.env
+.env.*
+!.env.example
+mutants.out*

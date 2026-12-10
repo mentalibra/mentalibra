@@ -1,0 +1,127 @@
+# PR-Checks: läuft bei jedem Pull Request und auf main.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  frontend:
+    name: Svelte – Lint, Typen, Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+      - run: pnpm lint
+      - run: pnpm check
+      - run: pnpm test
+      - run: pnpm build
+
+  rust:
+    name: Rust – fmt, clippy, Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+        with:
+          linux-deps: "true"
+      # tauri::generate_context! braucht das gebaute Frontend.
+      - run: pnpm build
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked
+      - run: cargo test --workspace --locked
+
+  dependencies:
+    name: Abhängigkeiten – Sicherheit und Lizenzen
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check advisories bans licenses sources
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: npm-Sicherheitsmeldungen (nur Laufzeit-Abhängigkeiten)
+        run: pnpm audit --prod --audit-level high
+
+  mutants:
+    name: Mutation-Tests (geänderter Rust-Code)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/setup
+        with:
+          linux-deps: "true"
+          cache-key: mutants
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-mutants
+      - run: pnpm build
+      - name: Mutanten im Diff testen
+        run: |
+          git diff "origin/${{ github.base_ref }}...HEAD" -- 'crates/**/*.rs' > pr.diff
+          if [ ! -s pr.diff ]; then echo "Kein Rust-Code in crates/ geändert."; exit 0; fi
+          cargo mutants --in-diff pr.diff --no-shuffle -vV
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: mutants-out
+          path: mutants.out
+          if-no-files-found: ignore
+
+  build-windows:
+    name: Probe-Build Windows
+    needs: [frontend, rust]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+        with:
+          cache-key: windows
+      - run: pnpm tauri build --debug --bundles nsis
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mentalibra-windows-debug
+          path: target/debug/bundle/nsis/*.exe
+          retention-days: 14
+
+  build-android:
+    name: Probe-Build Android
+    needs: [frontend, rust]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: NDK aus dem Runner-Image verwenden
+        run: echo "NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/setup
+        with:
+          rust-targets: aarch64-linux-android
+          cache-key: android
+      - run: pnpm tauri android build --apk --debug --target aarch64 --ci
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mentalibra-android-debug
+          path: apps/mentalibra/src-tauri/gen/android/app/build/outputs/apk/**/*.apk
+          retention-days: 14

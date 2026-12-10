@@ -1,0 +1,33 @@
+name: Fehler melden
+description: Etwas funktioniert nicht wie erwartet
+labels: ["fehler"]
+body:
+  - type: markdown
+    attributes:
+      value: Bitte keine echten persönlichen oder Familiendaten in Text oder Screenshots.
+  - type: textarea
+    id: was
+    attributes:
+      label: Was ist passiert?
+      description: Was hast du getan, was hast du erwartet, was ist stattdessen passiert?
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      placeholder: z. B. 0.1.0 oder nightly vom 2026-12-10
+    validations:
+      required: true
+  - type: dropdown
+    id: geraet
+    attributes:
+      label: Gerät
+      options: [Android, Windows, anderes]
+    validations:
+      required: true
+  - type: input
+    id: modell
+    attributes:
+      label: Gerätemodell und Systemversion
+      placeholder: z. B. Pixel 6a, Android 15 / Windows 11

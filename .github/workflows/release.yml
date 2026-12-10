@@ -1,0 +1,249 @@
+# Releases:
+#  - Nightly: täglich (nur wenn es neue Commits gibt) als Vorabversion unter dem Tag "nightly".
+#  - Stable:  beim Push eines Tags v* (z. B. v0.2.0) als signierte Version.
+# Beide liefern einen Windows-Installer (NSIS) und ein Android-APK (arm64 + armv7).
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  schedule:
+    - cron: "30 2 * * *" # 03:30 MEZ / 04:30 MESZ
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Nightly auch ohne neue Commits bauen
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  prepare:
+    name: Release vorbereiten
+    runs-on: ubuntu-latest
+    outputs:
+      skip: ${{ steps.plan.outputs.skip }}
+      channel: ${{ steps.plan.outputs.channel }}
+      tag: ${{ steps.plan.outputs.tag }}
+      version: ${{ steps.plan.outputs.version }}
+      release_id: ${{ steps.create.outputs.release_id }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Kanal und Version bestimmen
+        id: plan
+        run: |
+          base=$(node -p "require('./apps/mentalibra/package.json').version")
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            tag="$GITHUB_REF_NAME"
+            version="${tag#v}"
+            if [ "$version" != "$base" ]; then
+              echo "::error::Tag $tag passt nicht zur Version $base in apps/mentalibra/package.json"
+              exit 1
+            fi
+            echo "channel=stable" >> "$GITHUB_OUTPUT"
+          else
+            last=$(git rev-parse -q --verify "refs/tags/nightly^{commit}" || true)
+            if [ "$last" = "$GITHUB_SHA" ] && [ "${{ inputs.force }}" != "true" ]; then
+              echo "Keine neuen Commits seit der letzten Nightly – nichts zu tun."
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            tag="nightly"
+            version="${base}-nightly.$(date -u +%Y%m%d).${GITHUB_RUN_NUMBER}"
+            echo "channel=nightly" >> "$GITHUB_OUTPUT"
+          fi
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "### $tag – Version $version" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Release als Entwurf anlegen
+        id: create
+        if: steps.plan.outputs.skip == 'false'
+        env:
+          TAG: ${{ steps.plan.outputs.tag }}
+          VERSION: ${{ steps.plan.outputs.version }}
+          CHANNEL: ${{ steps.plan.outputs.channel }}
+        run: |
+          if [ "$CHANNEL" = "nightly" ]; then
+            gh release delete nightly --cleanup-tag --yes 2>/dev/null || true
+            git push origin ":refs/tags/nightly" 2>/dev/null || true
+            gh release create nightly --draft --prerelease --target "$GITHUB_SHA" \
+              --title "Nightly $(date -u +%Y-%m-%d)" \
+              --notes "Automatischer Vorab-Build von \`${GITHUB_SHA::7}\` (Version $VERSION). Nicht für den Alltag gedacht."
+          else
+            gh release create "$TAG" --draft --verify-tag --generate-notes --title "Mentalibra $VERSION"
+          fi
+          id=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=20" --jq ".[] | select(.tag_name == \"$TAG\" and .draft) | .id" | head -n1)
+          echo "release_id=$id" >> "$GITHUB_OUTPUT"
+
+  windows:
+    name: Windows-Installer
+    needs: prepare
+    if: needs.prepare.outputs.skip == 'false'
+    runs-on: windows-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      MENTALIBRA_VERSION: ${{ needs.prepare.outputs.version }}
+      WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+      WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+        with:
+          cache-key: windows-release
+
+      - name: Code-Signing-Zertifikat importieren (falls hinterlegt)
+        if: env.WINDOWS_CERTIFICATE != ''
+        shell: pwsh
+        run: |
+          $pfx = Join-Path $env:RUNNER_TEMP "cert.pfx"
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE))
+          $pw = ConvertTo-SecureString -String $env:WINDOWS_CERTIFICATE_PASSWORD -AsPlainText -Force
+          $cert = Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:\CurrentUser\My -Password $pw
+          Remove-Item $pfx
+          "WINDOWS_CERT_THUMBPRINT=$($cert.Thumbprint)" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Hinweis bei fehlendem Zertifikat
+        if: env.WINDOWS_CERTIFICATE == ''
+        shell: bash
+        run: echo "::warning::Kein WINDOWS_CERTIFICATE hinterlegt – der Installer ist nicht Authenticode-signiert (SmartScreen-Warnung)."
+
+      - name: Release-Konfiguration
+        shell: bash
+        run: node scripts/release-config.mjs "$RUNNER_TEMP/tauri.release.json"
+
+      - uses: tauri-apps/tauri-action@v1
+        id: tauri
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        with:
+          projectPath: apps/mentalibra
+          releaseId: ${{ needs.prepare.outputs.release_id }}
+          args: --bundles nsis --config ${{ runner.temp }}/tauri.release.json
+          uploadUpdaterJson: false
+          releaseAssetNamePattern: "Mentalibra_[version]_windows_[arch][_setup][ext]"
+          tauriScript: pnpm tauri
+
+      - uses: actions/attest-build-provenance@v4
+        if: ${{ !github.event.repository.private }}
+        with:
+          subject-path: target/release/bundle/nsis/*.exe
+
+  android:
+    name: Android-APK
+    needs: prepare
+    if: needs.prepare.outputs.skip == 'false'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      MENTALIBRA_VERSION: ${{ needs.prepare.outputs.version }}
+      ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+    steps:
+      - name: Signierschlüssel vorhanden?
+        id: keys
+        run: |
+          if [ -n "$ANDROID_KEYSTORE" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ]; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          elif [ "${{ needs.prepare.outputs.channel }}" = "stable" ]; then
+            echo "::error::Android-Signierschlüssel fehlen (ANDROID_KEYSTORE, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS)."
+            exit 1
+          else
+            echo "::warning::Android-Signierschlüssel fehlen – Nightly ohne APK."
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v7
+        if: steps.keys.outputs.ok == 'true'
+      - uses: actions/setup-java@v6
+        if: steps.keys.outputs.ok == 'true'
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: NDK aus dem Runner-Image verwenden
+        if: steps.keys.outputs.ok == 'true'
+        run: echo "NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/setup
+        if: steps.keys.outputs.ok == 'true'
+        with:
+          rust-targets: aarch64-linux-android armv7-linux-androideabi
+          cache-key: android-release
+
+      - name: Keystore schreiben
+        if: steps.keys.outputs.ok == 'true'
+        run: |
+          ks="$RUNNER_TEMP/release.jks"
+          echo "$ANDROID_KEYSTORE" | base64 -d > "$ks"
+          {
+            echo "keyAlias=$ANDROID_KEY_ALIAS"
+            echo "password=$ANDROID_KEYSTORE_PASSWORD"
+            echo "storeFile=$ks"
+          } > apps/mentalibra/src-tauri/gen/android/keystore.properties
+
+      - name: APK bauen
+        if: steps.keys.outputs.ok == 'true'
+        run: |
+          node scripts/release-config.mjs "$RUNNER_TEMP/tauri.release.json"
+          pnpm tauri android build --apk --target aarch64 armv7 --ci --config "$RUNNER_TEMP/tauri.release.json"
+          mkdir -p dist
+          cp apps/mentalibra/src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk \
+             "dist/Mentalibra_${MENTALIBRA_VERSION}_android.apk"
+
+      - name: APK hochladen
+        if: steps.keys.outputs.ok == 'true'
+        run: gh release upload "${{ needs.prepare.outputs.tag }}" dist/*.apk --clobber
+
+      - uses: actions/attest-build-provenance@v4
+        if: steps.keys.outputs.ok == 'true' && !github.event.repository.private
+        with:
+          subject-path: dist/*.apk
+
+      - name: Keystore entfernen
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.jks" apps/mentalibra/src-tauri/gen/android/keystore.properties
+
+  publish:
+    name: Prüfsummen und Veröffentlichung
+    needs: [prepare, windows, android]
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+    steps:
+      - name: SHA256SUMS erzeugen
+        run: |
+          mkdir assets && cd assets
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "*.exe" --pattern "*.apk"
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          gh release upload "$TAG" SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber
+      - name: Veröffentlichen
+        run: |
+          if [ "${{ needs.prepare.outputs.channel }}" = "nightly" ]; then
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease
+          else
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+          fi

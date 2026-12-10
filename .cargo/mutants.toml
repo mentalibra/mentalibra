@@ -1,0 +1,5 @@
+# cargo-mutants: prüft, ob die Tests Fehler im Code wirklich bemerken.
+# https://mutants.rs
+# Die App-Hülle (Tauri) enthält kaum Logik und braucht zum Bauen Systembibliotheken.
+exclude_globs = ["apps/**"]
+test_workspace = false

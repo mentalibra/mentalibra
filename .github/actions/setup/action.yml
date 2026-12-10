@@ -1,0 +1,43 @@
+name: Setup
+description: Node, pnpm und Rust einrichten, Abhängigkeiten installieren (mit Cache)
+inputs:
+  linux-deps:
+    description: Systembibliotheken für Tauri unter Linux installieren
+    default: "false"
+  rust-targets:
+    description: Zusätzliche Rust-Ziele (durch Leerzeichen getrennt)
+    default: ""
+  cache-key:
+    description: Schlüssel für den Rust-Cache
+    default: ""
+runs:
+  using: composite
+  steps:
+    - name: Linux-Systembibliotheken
+      if: inputs.linux-deps == 'true' && runner.os == 'Linux'
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev libayatana-appindicator3-dev patchelf
+
+    - uses: pnpm/action-setup@v6
+
+    - uses: actions/setup-node@v7
+      with:
+        node-version: 22
+        cache: pnpm
+
+    - name: Rust (Version aus rust-toolchain.toml)
+      shell: bash
+      run: |
+        rustup show active-toolchain || rustup toolchain install
+        if [ -n "${{ inputs.rust-targets }}" ]; then rustup target add ${{ inputs.rust-targets }}; fi
+
+    - uses: Swatinem/rust-cache@v2
+      with:
+        key: ${{ inputs.cache-key }}
+        save-if: ${{ github.ref == 'refs/heads/main' }}
+
+    - name: Abhängigkeiten installieren
+      shell: bash
+      run: pnpm install --frozen-lockfile

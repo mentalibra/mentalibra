@@ -1,0 +1,28 @@
+[package]
+name = "mentalibra-app"
+description = "Mentalibra – Tauri-App für Android und Windows"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[lib]
+# Der Suffix `_lib` verhindert Namenskonflikte mit dem Binary unter Windows,
+# siehe https://github.com/rust-lang/cargo/issues/8519
+name = "mentalibra_app_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+mentalibra-core.workspace = true
+tauri = { version = "2", features = [] }
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

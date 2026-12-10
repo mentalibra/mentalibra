@@ -1,0 +1,17 @@
+{
+  "name": "mentalibra-workspace",
+  "private": true,
+  "packageManager": "pnpm@10.28.0",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "pnpm --filter mentalibra tauri dev",
+    "build": "pnpm --filter mentalibra build",
+    "check": "pnpm --filter mentalibra check",
+    "lint": "pnpm --filter mentalibra lint",
+    "format": "pnpm --filter mentalibra format",
+    "test": "pnpm --filter mentalibra test",
+    "tauri": "pnpm --filter mentalibra tauri"
+  }
+}
