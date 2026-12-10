@@ -1,8 +1,8 @@
-# cargo-deny: Sicherheitsmeldungen (RustSec), Lizenzen, doppelte/verbotene Crates, Quellen.
+# cargo-deny: security advisories (RustSec), licenses, banned/duplicate crates, sources.
 # https://embarkstudios.github.io/cargo-deny/
 
 [graph]
-# Nur die Zielplattformen von Mentalibra prüfen.
+# Only check Mentalibra's target platforms.
 targets = [
   "x86_64-pc-windows-msvc",
   "aarch64-linux-android",
@@ -12,12 +12,12 @@ targets = [
 all-features = true
 
 [advisories]
-# Ungepflegte Crates nur im eigenen Code melden, nicht tief in Tauri-Abhängigkeiten.
+# Report unmaintained crates only for our own direct dependencies, not deep inside Tauri.
 unmaintained = "workspace"
 ignore = []
 
 [licenses]
-# Alle Lizenzen müssen mit AGPL-3.0-or-later vereinbar sein.
+# Every license must be compatible with AGPL-3.0-or-later.
 allow = [
   "AGPL-3.0-or-later",
   "Apache-2.0",
@@ -34,7 +34,7 @@ allow = [
   "Zlib",
 ]
 confidence-threshold = 0.9
-# Lizenzen für kommende Abhängigkeiten (iroh, Automerge) sind schon freigegeben.
+# Licenses for upcoming dependencies (iroh, Automerge) are already allowed.
 unused-allowed-license = "allow"
 
 [bans]

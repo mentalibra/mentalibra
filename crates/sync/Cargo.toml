@@ -1,6 +1,6 @@
 [package]
 name = "mentalibra-sync"
-description = "Mentalibra: Peer-to-Peer-Abgleich (iroh + Automerge) und Gerätekopplung"
+description = "Mentalibra: peer-to-peer sync (iroh + Automerge) and device pairing"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

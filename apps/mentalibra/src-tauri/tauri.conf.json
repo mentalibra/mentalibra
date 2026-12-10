@@ -32,7 +32,7 @@
     "license": "AGPL-3.0-or-later",
     "licenseFile": "../../../LICENSE",
     "category": "Productivity",
-    "shortDescription": "Private Familien-Organisation mit fairer Lastverteilung",
+    "shortDescription": "Private family organizer that shares the mental load fairly",
     "copyright": "Mentalibra contributors, AGPL-3.0-or-later",
     "icon": [
       "icons/32x32.png",
@@ -44,7 +44,7 @@
     "windows": {
       "nsis": {
         "installMode": "currentUser",
-        "languages": ["German", "English"],
+        "languages": ["English", "German"],
         "displayLanguageSelector": false
       }
     },

@@ -27,8 +27,8 @@ missing_debug_implementations = "warn"
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
 
-# Kleine, schnelle Release-Builds (auch für günstige Handys).
-# Siehe https://tauri.app/concept/size/#cargo-configuration
+# Small, fast release builds (cheap phones included).
+# See https://tauri.app/concept/size/#cargo-configuration
 [profile.release]
 codegen-units = 1
 lto = true

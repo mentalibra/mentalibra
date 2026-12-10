@@ -2,7 +2,7 @@
   "name": "mentalibra",
   "version": "0.1.0",
   "private": true,
-  "description": "Mentalibra – private Familien-Organisation mit fairer Lastverteilung",
+  "description": "Mentalibra – private family organizer that shares the mental load fairly",
   "license": "AGPL-3.0-or-later",
   "type": "module",
   "scripts": {

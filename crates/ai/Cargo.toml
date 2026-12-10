@@ -1,6 +1,6 @@
 [package]
 name = "mentalibra-ai"
-description = "Mentalibra: austauschbare Anbindung lokaler Sprachmodelle und Spracherkennung"
+description = "Mentalibra: pluggable local language models and speech recognition"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

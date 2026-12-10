@@ -1,3 +1,3 @@
-//! Peer-to-Peer-Abgleich über iroh und das Automerge-Sync-Protokoll, Kopplung per QR- oder Einladungscode.
+//! Peer-to-peer sync over iroh and the Automerge sync protocol; pairing via QR or invite code.
 //!
-//! Noch leer – siehe Umsetzungsplan, Meilenstein M0 (Machbarkeitstest) und M1.
+//! Empty for now – see the implementation plan, milestone M0 (feasibility test) and M1.

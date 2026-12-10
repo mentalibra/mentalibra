@@ -1,12 +1,12 @@
-//! Gewichtung von Aufgaben nach Aufwand und Denkarbeit.
+//! Weighting tasks by effort and mental load.
 //!
-//! Grundlage der Fairness-Anzeige (Entscheidung „B mit C als Darstellung“):
-//! Aufgaben werden nach Aufwand *und* Denkarbeit gewichtet. Die App zeigt
-//! keine Punktestände, sondern nur sanfte Hinweise bei Einseitigkeit.
+//! Basis of the fairness view: tasks are weighted by both effort *and*
+//! mental load (planning, remembering). The app shows no scores, only gentle
+//! hints when the load is one-sided.
 
 use serde::{Deserialize, Serialize};
 
-/// Stufe von 0 (keine) bis 3 (hoch).
+/// Level from 0 (none) to 3 (high).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Level {
     None = 0,
@@ -15,7 +15,7 @@ pub enum Level {
     High = 3,
 }
 
-/// Last einer Aufgabe: Aufwand (Zeit/Kraft) und Denkarbeit (planen, daran denken).
+/// Load of a task: effort (time, energy) and mental load (planning, remembering).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Load {
     pub effort: Level,
@@ -27,16 +27,16 @@ impl Load {
         Self { effort, mental }
     }
 
-    /// Gewicht einer Aufgabe. Denkarbeit zählt bewusst gleich viel wie Aufwand,
-    /// weil sie im Alltag sonst unsichtbar bleibt.
+    /// Weight of a task. Mental load deliberately counts as much as effort,
+    /// because otherwise it stays invisible in everyday life.
     pub const fn weight(self) -> u32 {
         self.effort as u32 + self.mental as u32
     }
 }
 
-/// Anteil der getragenen Last je Person (Werte summieren sich zu 1.0).
+/// Share of the total load carried by each person (values sum to 1.0).
 ///
-/// Gibt `None` zurück, wenn insgesamt keine Last verteilt ist.
+/// Returns `None` if no load is distributed at all.
 pub fn shares(loads_per_person: &[u32]) -> Option<Vec<f64>> {
     let total: u32 = loads_per_person.iter().sum();
     if total == 0 {
@@ -50,8 +50,8 @@ pub fn shares(loads_per_person: &[u32]) -> Option<Vec<f64>> {
     )
 }
 
-/// `true`, wenn eine Person deutlich mehr trägt als bei Gleichverteilung
-/// (Schwelle relativ zum fairen Anteil, z. B. 0.25 = 25 % darüber).
+/// `true` if one person carries clearly more than an equal share
+/// (threshold relative to the fair share, e.g. 0.25 = 25 % above it).
 pub fn is_one_sided(loads_per_person: &[u32], threshold: f64) -> bool {
     let Some(shares) = shares(loads_per_person) else {
         return false;
@@ -87,7 +87,7 @@ mod tests {
 
     #[test]
     fn exactly_at_threshold_is_not_one_sided() {
-        // fairer Anteil 0.5, Schwelle 50 % → Grenze 0.75; 3 von 4 liegt genau darauf.
+        // Fair share 0.5, threshold 50 % → limit 0.75; 3 out of 4 sits exactly on it.
         assert!(!is_one_sided(&[3, 1], 0.5));
     }
 }

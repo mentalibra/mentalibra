@@ -1,73 +1,71 @@
 # Mentalibra
 
-**Private Familien-Organisation, die den Mental Load fair verteilt – lokal, verschlüsselt, ohne Server und ohne Cloud-KI.**
+**A private family organizer that shares the mental load fairly – local-first, encrypted, no server and no cloud AI.**
 
-*English: Mentalibra is a private, local-first family organizer that helps households share the mental load fairly. All data stays encrypted on your own devices, devices sync peer-to-peer, and the built-in AI runs locally. Licensed under AGPL-3.0.*
+> **Status:** early development (milestone M0 – feasibility tests). Not ready for everyday use yet.
 
-> **Status:** Frühe Entwicklung (Meilenstein M0 – Machbarkeitstests). Noch nicht für den Alltag geeignet.
+## What it is about
 
-## Worum es geht
+Mentalibra keeps a household's shared appointments, tasks and responsibilities in one place and makes visible who carries what – not just the work itself, but also the remembering and planning. A local AI acts as a coordinator: it suggests who could take on a task, reminds people and prepares drafts.
 
-Mentalibra hält gemeinsame Termine, Aufgaben und Zuständigkeiten eines Haushalts zusammen und macht sichtbar, wer was trägt – nicht nur die Arbeit, sondern auch das Daran-Denken. Eine lokale KI hilft als Koordinator: Sie schlägt vor, wer eine Aufgabe übernehmen kann, erinnert und bereitet Entwürfe vor.
+Principles:
 
-Grundsätze:
+- **Private:** all data stays encrypted on your own devices. No cloud, no account, no external AI.
+- **No server:** devices are equal and sync directly with each other (peer-to-peer). No device has to run all the time.
+- **For every household:** any number of members, private spaces and freely defined circles.
+- **Runs on cheap phones:** organizing always works, even without AI; AI features scale with the device.
+- **Calm:** relieve, don't distract – no scores, no badges.
 
-- **Privat:** Alle Daten liegen nur verschlüsselt auf euren eigenen Geräten. Keine Cloud, kein Konto, keine externe KI.
-- **Ohne Server:** Geräte sind gleichberechtigt und gleichen sich direkt ab (Peer-to-Peer). Kein Gerät muss dauerhaft laufen.
-- **Für alle Haushalte:** Beliebig viele Mitglieder, private Bereiche und frei definierbare Kreise.
-- **Auch auf günstigen Handys:** Die Verwaltung läuft immer, auch ohne KI; die KI-Stufen richten sich nach dem Gerät.
-- **Ruhig:** Entlasten statt ablenken – keine Punktestände, keine Badges.
+## Technology
 
-## Technik
-
-| Baustein | Technik |
+| Building block | Technology |
 | --- | --- |
-| Kern | Rust (`crates/`) |
-| Datenabgleich | [Automerge](https://automerge.org) (CRDT) + [iroh](https://iroh.computer) (P2P) |
+| Core | Rust (`crates/`) |
+| Sync | [Automerge](https://automerge.org) (CRDT) + [iroh](https://iroh.computer) (P2P) |
 | App | [Tauri 2](https://tauri.app) + [Svelte 5](https://svelte.dev) + TypeScript (`apps/mentalibra`) |
-| Lokale KI | llama.cpp, whisper.cpp (austauschbar) |
-| Plattformen | Android und Windows (iOS, Linux, macOS später) |
+| Local AI | llama.cpp, whisper.cpp (pluggable) |
+| Platforms | Android and Windows (iOS, Linux, macOS later) |
 
-## Repo-Aufbau
+## Repository layout
 
 ```text
 crates/
-  core/        Datenmodell, Regel-Engine, Fairness
-  store/       Verschlüsselung, Schlüssel, Speicher
-  sync/        iroh + Automerge, Kopplung
-  dav/         CalDAV, CardDAV (später IMAP)
-  ai/          Anbindung für Sprachmodell und Spracherkennung
+  core/        data model, rule engine, fairness
+  store/       encryption, keys, storage
+  sync/        iroh + Automerge, device pairing
+  dav/         CalDAV, CardDAV (IMAP later)
+  ai/          interface to language and speech models
 apps/
-  mentalibra/  Tauri-App für Android und Windows
+  mentalibra/  Tauri app for Android and Windows
 plugins/
-  android/     systemnahe Android-Funktionen
-catalog/       offener Aufgabenkatalog als Daten
+  android/     Android-specific functionality
+catalog/       open catalog of household tasks (data)
 docs/
-  adr/         Architektur-Entscheidungen
+  adr/         architecture decision records
 ```
 
-## Entwickeln
+## Development
 
-Voraussetzungen: [Rust](https://rustup.rs) (stable), Node.js 22, pnpm 10 und die [Tauri-Voraussetzungen](https://tauri.app/start/prerequisites/) für dein System. Für Android zusätzlich Android Studio mit SDK und NDK.
+Requirements: [Rust](https://rustup.rs) (stable), Node.js 22, pnpm 10 and the [Tauri prerequisites](https://tauri.app/start/prerequisites/) for your system. For Android, also Android Studio with SDK and NDK.
 
 ```sh
 pnpm install
-pnpm dev                    # Desktop-App mit Live-Reload
-pnpm tauri android dev      # auf einem angeschlossenen Android-Gerät
+pnpm dev                    # desktop app with live reload
+pnpm tauri android dev      # on a connected Android device
 
-pnpm lint && pnpm check && pnpm test      # Frontend prüfen
-cargo clippy --workspace --all-targets    # Rust prüfen
+pnpm lint && pnpm check && pnpm test      # frontend checks
+cargo clippy --workspace --all-targets    # Rust checks
 cargo test --workspace
-cargo mutants                             # Mutation-Tests für den Kern
+cargo mutants                             # mutation tests for the core
 ```
 
-Mehr dazu in [CONTRIBUTING.md](CONTRIBUTING.md).
+See [CONTRIBUTING.md](CONTRIBUTING.md) for more.
 
 ## Releases
 
-- **Nightly:** täglicher Vorab-Build aus `main` unter [Releases → nightly](https://github.com/mentalibra/mentalibra/releases/tag/nightly).
-- **Stable:** signierte Versionen mit Windows-Installer und Android-APK unter [Releases](https://github.com/mentalibra/mentalibra/releases). Android-Updates ohne Play Store z. B. mit [Obtainium](https://obtainium.imranr.dev).
+- **Nightly:** daily pre-release from `main` under [Releases → nightly](https://github.com/mentalibra/mentalibra/releases/tag/nightly).
+- **Stable:** signed versions with a Windows installer and an Android APK under [Releases](https://github.com/mentalibra/mentalibra/releases). Android updates without the Play Store, e.g. via [Obtainium](https://obtainium.imranr.dev).
 
-## Lizenz
+## License
 
-[GNU Affero General Public License v3.0 oder später](LICENSE). Mentalibra ist und bleibt freie Software und wird über Spenden getragen.
+[GNU Affero General Public License v3.0 or later](LICENSE). Mentalibra is and stays free software, funded by donations.

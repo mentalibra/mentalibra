@@ -1,3 +1,3 @@
-//! Abgleich mit CalDAV/CardDAV (mailbox.org), später IMAP.
+//! Sync with CalDAV/CardDAV (e.g. mailbox.org), IMAP later.
 //!
-//! Noch leer – siehe Umsetzungsplan, Meilenstein M3.
+//! Empty for now – see the implementation plan, milestone M3.

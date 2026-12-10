@@ -1,6 +1,6 @@
 [package]
 name = "mentalibra-dav"
-description = "Mentalibra: CalDAV/CardDAV-Anbindung (später IMAP)"
+description = "Mentalibra: CalDAV/CardDAV integration (IMAP later)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

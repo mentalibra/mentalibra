@@ -1,6 +1,6 @@
 [package]
 name = "mentalibra-store"
-description = "Mentalibra: verschlüsselter Speicher und Schlüsselverwaltung"
+description = "Mentalibra: encrypted storage and key management"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

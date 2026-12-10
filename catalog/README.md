@@ -1,3 +1,3 @@
-# Aufgabenkatalog
+# Task catalog
 
-Offener Katalog typischer Haushalts- und Familienaufgaben als Daten (YAML), mit Gewichtung nach Aufwand und Denkarbeit. Grundlage für das Rollen-Onboarding (Meilenstein M6). Beiträge willkommen – auch ohne Programmierkenntnisse.
+An open catalog of typical household and family tasks as data (YAML), weighted by effort and mental load. It is the basis for the role onboarding (milestone M6). Contributions welcome – no programming skills needed.

@@ -1,3 +1,3 @@
-# Android-Plugins
+# Android plugins
 
-Systemnahe Funktionen als Tauri-Plugins: lokale Benachrichtigungen, WorkManager für Hintergrundarbeit, UnifiedPush, später Kamera-Scan. Entsteht ab Meilenstein M0/M2.
+OS-level features as Tauri plugins: local notifications, WorkManager for background work, UnifiedPush, and later camera scanning. Work starts in milestones M0/M2.

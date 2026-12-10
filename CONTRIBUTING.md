@@ -1,22 +1,24 @@
-# Mitmachen bei Mentalibra
+# Contributing to Mentalibra
 
-Schön, dass du helfen willst! Mentalibra ist in einer frühen Phase; Rückmeldungen, Ideen und Tests auf echten Geräten sind genauso wertvoll wie Code.
+Thanks for wanting to help! Mentalibra is at an early stage; feedback, ideas and testing on real devices are just as valuable as code.
 
-## Ablauf
+The project language is **English**: code, comments, commit messages, issues, pull requests and documentation.
 
-1. Für größere Änderungen zuerst ein Issue öffnen und die Idee kurz abstimmen.
-2. Branch von `main` anlegen, Änderung mit Tests umsetzen.
-3. Pull Request öffnen. Die CI prüft automatisch Formatierung, Lint, Typen, Tests, Mutation-Tests für geänderten Rust-Code, Abhängigkeiten und Probe-Builds für Windows und Android.
+## Workflow
 
-## Grundsätze für Code
+1. For larger changes, open an issue first and briefly align on the idea.
+2. Create a branch from `main` and implement the change with tests.
+3. Open a pull request. CI automatically checks formatting, lint, types, tests, mutation tests for changed Rust code, dependencies, and test builds for Windows and Android.
 
-- **Test zuerst:** Neue Logik im Kern kommt mit Tests. `cargo mutants` zeigt, ob die Tests Fehler wirklich bemerken.
-- **Keine echten Familiendaten** in Tests, Beispielen oder Issues. Testdaten werden erzeugt.
-- **Logik in den Kern:** Fachliche Regeln gehören in `crates/core` (ohne Ein-/Ausgabe, deterministisch), nicht in die Oberfläche.
-- **Günstige Geräte mitdenken:** Speicher und Rechenzeit sparsam einsetzen; die App muss ohne KI vollständig nutzbar sein.
-- **Entscheidungen festhalten:** Architektur-Entscheidungen als kurze Datei in `docs/adr/`.
+## Code principles
 
-## Prüfen vor dem Pull Request
+- **Test first:** new core logic comes with tests. `cargo mutants` shows whether the tests really catch bugs.
+- **No real family data** in tests, examples or issues. Test data is generated.
+- **Logic belongs in the core:** domain rules go into `crates/core` (no I/O, deterministic), not into the UI.
+- **Think of cheap devices:** use memory and CPU sparingly; the app must be fully usable without AI.
+- **Record decisions:** architecture decisions as a short file in `docs/adr/`.
+
+## Before opening a pull request
 
 ```sh
 pnpm lint && pnpm check && pnpm test
@@ -25,10 +27,10 @@ cargo test --workspace
 cargo deny check
 ```
 
-## Lizenz der Beiträge
+## Licensing of contributions
 
-Mit einem Beitrag stimmst du zu, dass er unter der [AGPL-3.0-or-later](LICENSE) veröffentlicht wird.
+By contributing, you agree that your contribution is published under the [AGPL-3.0-or-later](LICENSE).
 
-## Verhalten
+## Conduct
 
-Es gilt unser [Verhaltenskodex](CODE_OF_CONDUCT.md).
+Our [Code of Conduct](CODE_OF_CONDUCT.md) applies.

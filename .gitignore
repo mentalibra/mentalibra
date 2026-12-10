@@ -9,7 +9,7 @@ node_modules/
 .idea/
 *.swp
 
-# Secrets – niemals einchecken
+# Secrets – never commit
 *.jks
 *.keystore
 *.pfx

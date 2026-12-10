@@ -14,8 +14,8 @@ val tauriProperties = Properties().apply {
     }
 }
 
-// Release-Signatur: CI schreibt keystore.properties aus GitHub-Secrets.
-// Fehlt die Datei (z. B. lokal oder in PR-Checks), bleibt das Release-APK unsigniert.
+// Release signing: CI writes keystore.properties from GitHub secrets.
+// Without that file (e.g. locally or in PR checks) the release APK stays unsigned.
 val keystorePropertiesFile = rootProject.file("keystore.properties")
 val keystoreProperties = Properties().apply {
     if (keystorePropertiesFile.exists()) {

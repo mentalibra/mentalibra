@@ -1,6 +1,6 @@
 [package]
 name = "mentalibra-core"
-description = "Mentalibra: Datenmodell, Regel-Engine und Fairness"
+description = "Mentalibra: data model, rule engine and fairness"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -1,19 +1,19 @@
 name: Setup
-description: Node, pnpm und Rust einrichten, Abhängigkeiten installieren (mit Cache)
+description: Set up Node, pnpm and Rust and install dependencies (cached)
 inputs:
   linux-deps:
-    description: Systembibliotheken für Tauri unter Linux installieren
+    description: Install the system libraries Tauri needs on Linux
     default: "false"
   rust-targets:
-    description: Zusätzliche Rust-Ziele (durch Leerzeichen getrennt)
+    description: Additional Rust targets (space-separated)
     default: ""
   cache-key:
-    description: Schlüssel für den Rust-Cache
+    description: Key for the Rust cache
     default: ""
 runs:
   using: composite
   steps:
-    - name: Linux-Systembibliotheken
+    - name: Linux system libraries
       if: inputs.linux-deps == 'true' && runner.os == 'Linux'
       shell: bash
       run: |
@@ -27,7 +27,7 @@ runs:
         node-version: 22
         cache: pnpm
 
-    - name: Rust (Version aus rust-toolchain.toml)
+    - name: Rust (version from rust-toolchain.toml)
       shell: bash
       run: |
         rustup show active-toolchain || rustup toolchain install
@@ -38,6 +38,6 @@ runs:
         key: ${{ inputs.cache-key }}
         save-if: ${{ github.ref == 'refs/heads/main' }}
 
-    - name: Abhängigkeiten installieren
+    - name: Install dependencies
       shell: bash
       run: pnpm install --frozen-lockfile

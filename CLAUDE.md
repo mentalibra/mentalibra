@@ -1,8 +1,8 @@
-# Hinweise für KI-Assistenten
+# Notes for AI assistants
 
-- Sprache im Projekt: Deutsch (Code-Bezeichner Englisch).
-- Test zuerst; Kern-Logik in `crates/core` muss `cargo mutants` ohne übersehene Mutanten bestehen.
-- Vor jedem Commit: `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `pnpm lint && pnpm check && pnpm test`.
-- Keine echten Familiendaten in Tests oder Beispielen.
-- Architektur-Entscheidungen stehen in `docs/adr/`; neue Entscheidungen dort als ADR festhalten.
-- `apps/mentalibra/src-tauri/gen/android` ist generiert, aber eingecheckt (Signier-Konfiguration in `app/build.gradle.kts`).
+- Project language is English: identifiers, comments, commit messages, docs, issues and pull requests (ADR 0006). UI texts live in `apps/mentalibra/src/lib/i18n.ts` (English source, German translation).
+- Test first; core logic in `crates/core` must pass `cargo mutants` with no missed mutants.
+- Before every commit: `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `pnpm lint && pnpm check && pnpm test`.
+- No real family data in tests or examples.
+- Architecture decisions live in `docs/adr/`; record new decisions there as an ADR.
+- `apps/mentalibra/src-tauri/gen/android` is generated but committed (signing config in `app/build.gradle.kts`).

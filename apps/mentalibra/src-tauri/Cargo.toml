@@ -1,6 +1,6 @@
 [package]
 name = "mentalibra-app"
-description = "Mentalibra – Tauri-App für Android und Windows"
+description = "Mentalibra app for Android and Windows (Tauri)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,8 +10,8 @@ authors.workspace = true
 publish = false
 
 [lib]
-# Der Suffix `_lib` verhindert Namenskonflikte mit dem Binary unter Windows,
-# siehe https://github.com/rust-lang/cargo/issues/8519
+# The `_lib` suffix avoids a name clash with the binary on Windows,
+# see https://github.com/rust-lang/cargo/issues/8519
 name = "mentalibra_app_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 

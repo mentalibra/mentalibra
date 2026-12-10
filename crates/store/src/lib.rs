@@ -1,3 +1,3 @@
-//! Verschlüsselter Speicher: Schlüssel je Bereich, Tresor mit App-PIN (XChaCha20-Poly1305).
+//! Encrypted storage: keys per area, vault unlocked with an app PIN (XChaCha20-Poly1305).
 //!
-//! Noch leer – siehe Umsetzungsplan, Meilenstein M1.
+//! Empty for now – see the implementation plan, milestone M1.

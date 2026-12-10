@@ -1,9 +1,10 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
-  import { greeting } from "$lib/greeting";
+  import { greetingKey, pickLocale, t } from "$lib/i18n";
 
   type AppInfo = { version: string; core_version: string };
 
+  const locale = pickLocale(navigator.language);
   let info = $state<AppInfo | null>(null);
 
   $effect(() => {
@@ -14,11 +15,11 @@
 </script>
 
 <main>
-  <h1>{greeting(new Date())}</h1>
-  <p class="lead">Heute ist nichts zu tun. Mentalibra entsteht gerade.</p>
+  <h1>{t(locale, greetingKey(new Date()))}</h1>
+  <p class="lead">{t(locale, "nothingToday")}</p>
 
   {#if info}
-    <p class="meta">Version {info.version}</p>
+    <p class="meta">{t(locale, "version")} {info.version}</p>
   {/if}
 </main>
 

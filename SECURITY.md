@@ -1,13 +1,13 @@
-# Sicherheit
+# Security
 
-Mentalibra verwaltet sehr persönliche Familiendaten. Sicherheitslücken nehmen wir ernst.
+Mentalibra handles very personal family data. We take security issues seriously.
 
-## Lücke melden
+## Reporting a vulnerability
 
-Bitte **kein öffentliches Issue** anlegen. Nutze stattdessen [„Report a vulnerability“](https://github.com/mentalibra/mentalibra/security/advisories/new) (GitHub Private Vulnerability Reporting) oder schreibe an **security@mentalibra.org**.
+Please **do not open a public issue**. Use ["Report a vulnerability"](https://github.com/mentalibra/mentalibra/security/advisories/new) (GitHub private vulnerability reporting) or write to **security@mentalibra.org**.
 
-Wir bestätigen den Eingang innerhalb einer Woche und halten dich über die Behebung auf dem Laufenden.
+We acknowledge reports within one week and keep you updated on the fix.
 
-## Unterstützte Versionen
+## Supported versions
 
-Bis zur Version 1.0 wird nur die jeweils neueste Version mit Sicherheitskorrekturen versorgt.
+Until version 1.0, only the latest release receives security fixes.

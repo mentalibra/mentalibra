@@ -1,9 +1,9 @@
-//! Mentalibra-Kern: Datenmodell, Regel-Engine und Fairness.
+//! Mentalibra core: data model, rule engine and fairness.
 //!
-//! Dieser Crate enthält keine Ein-/Ausgabe und keine KI. Alles hier muss
-//! deterministisch und auf jedem Gerät (auch günstigen Handys) lauffähig sein.
+//! This crate performs no I/O and contains no AI. Everything here must be
+//! deterministic and run on every device, including cheap phones.
 
 pub mod load;
 
-/// Version des Kerns, wie sie in der App angezeigt wird.
+/// Core version as shown in the app.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

@@ -1,8 +1,8 @@
-//! Einstiegspunkt der Mentalibra-App (Desktop und Android).
+//! Entry point of the Mentalibra app (desktop and Android).
 
 use serde::Serialize;
 
-/// Grundinformationen für die Oberfläche.
+/// Basic information for the UI.
 #[derive(Debug, Serialize)]
 struct AppInfo {
     version: &'static str,
@@ -22,5 +22,5 @@ pub fn run() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![app_info])
         .run(tauri::generate_context!())
-        .expect("Fehler beim Start der Mentalibra-App");
+        .expect("failed to start the Mentalibra app");
 }

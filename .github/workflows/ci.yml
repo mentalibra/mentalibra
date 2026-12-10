@@ -1,4 +1,4 @@
-# PR-Checks: läuft bei jedem Pull Request und auf main.
+# PR checks: run on every pull request and on main.
 name: CI
 
 on:
@@ -20,7 +20,7 @@ env:
 
 jobs:
   frontend:
-    name: Svelte – Lint, Typen, Tests
+    name: Svelte – lint, types, tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -31,21 +31,21 @@ jobs:
       - run: pnpm build
 
   rust:
-    name: Rust – fmt, clippy, Tests
+    name: Rust – fmt, clippy, tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
         with:
           linux-deps: "true"
-      # tauri::generate_context! braucht das gebaute Frontend.
+      # tauri::generate_context! needs the built frontend.
       - run: pnpm build
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked
       - run: cargo test --workspace --locked
 
   dependencies:
-    name: Abhängigkeiten – Sicherheit und Lizenzen
+    name: Dependencies – security and licenses
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -56,11 +56,11 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 22
-      - name: npm-Sicherheitsmeldungen (nur Laufzeit-Abhängigkeiten)
+      - name: npm advisories (runtime dependencies only)
         run: pnpm audit --prod --audit-level high
 
   mutants:
-    name: Mutation-Tests (geänderter Rust-Code)
+    name: Mutation tests (changed Rust code)
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
@@ -75,10 +75,10 @@ jobs:
         with:
           tool: cargo-mutants
       - run: pnpm build
-      - name: Mutanten im Diff testen
+      - name: Test mutants in the diff
         run: |
           git diff "origin/${{ github.base_ref }}...HEAD" -- 'crates/**/*.rs' > pr.diff
-          if [ ! -s pr.diff ]; then echo "Kein Rust-Code in crates/ geändert."; exit 0; fi
+          if [ ! -s pr.diff ]; then echo "No Rust code changed in crates/."; exit 0; fi
           cargo mutants --in-diff pr.diff --no-shuffle -vV
       - uses: actions/upload-artifact@v7
         if: always()
@@ -88,7 +88,7 @@ jobs:
           if-no-files-found: ignore
 
   build-windows:
-    name: Probe-Build Windows
+    name: Test build Windows
     needs: [frontend, rust]
     runs-on: windows-latest
     steps:
@@ -104,7 +104,7 @@ jobs:
           retention-days: 14
 
   build-android:
-    name: Probe-Build Android
+    name: Test build Android
     needs: [frontend, rust]
     runs-on: ubuntu-latest
     steps:
@@ -113,7 +113,7 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
-      - name: NDK aus dem Runner-Image verwenden
+      - name: Use the NDK from the runner image
         run: echo "NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
       - uses: ./.github/actions/setup
         with:

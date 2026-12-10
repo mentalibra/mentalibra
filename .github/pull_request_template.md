@@ -1,13 +1,13 @@
-## Was ändert sich?
+## What changes?
 
-<!-- Kurz beschreiben, was und warum. Issue verlinken: "Closes #123". -->
+<!-- Briefly describe what and why. Link the issue: "Closes #123". -->
 
-## Wie getestet?
+## How was it tested?
 
-- [ ] Tests ergänzt oder angepasst (Kern: `cargo mutants` ohne übersehene Mutanten)
-- [ ] Auf einem echten Gerät ausprobiert (falls Oberfläche/Android betroffen)
+- [ ] Tests added or updated (core: `cargo mutants` with no missed mutants)
+- [ ] Tried on a real device (if UI or Android is affected)
 
-## Checkliste
+## Checklist
 
-- [ ] Keine echten Familiendaten in Code, Tests oder Screenshots
-- [ ] Neue Architektur-Entscheidung als ADR in `docs/adr/` (falls zutreffend)
+- [ ] No real family data in code, tests or screenshots
+- [ ] New architecture decision recorded as an ADR in `docs/adr/` (if applicable)

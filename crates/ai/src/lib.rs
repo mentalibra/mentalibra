@@ -1,3 +1,3 @@
-//! Austauschbare Anbindung lokaler Sprachmodelle (llama.cpp) und Spracherkennung (whisper.cpp).
+//! Pluggable local language models (llama.cpp) and speech recognition (whisper.cpp).
 //!
-//! Noch leer – siehe Umsetzungsplan, Meilenstein M5.
+//! Empty for now – see the implementation plan, milestone M5.
