@@ -10,3 +10,4 @@ Every important decision lives in its own short file: context, decision, consequ
 | [0004](0004-local-ai-as-coordinator.md) | Local AI as coordinator, organizing always works without AI | accepted |
 | [0005](0005-ci-and-releases.md) | CI/CD with GitHub Actions, nightly and stable | accepted |
 | [0006](0006-english-in-code-and-github.md) | English in code and on GitHub | accepted |
+| [0007](0007-android-without-google-services.md) | Android without Google services, as free as possible | accepted |

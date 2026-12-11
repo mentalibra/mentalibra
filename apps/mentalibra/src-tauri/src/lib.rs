@@ -2,6 +2,7 @@
 
 use serde::Serialize;
 
+mod sync_spike;
 mod wake_spike;
 
 /// Basic information for the UI.
@@ -24,8 +25,12 @@ pub fn run() {
     tauri::Builder::default()
         // Wake-up via UnifiedPush on Android, no Google services. Spike #4.
         .plugin(tauri_plugin_unifiedpush::init())
+        .manage(sync_spike::SpikeState::default())
         .invoke_handler(tauri::generate_handler![
             app_info,
+            sync_spike::sync_spike_status,
+            sync_spike::sync_spike_set_entry,
+            sync_spike::sync_spike_sync,
             wake_spike::wake_spike_send
         ])
         .run(tauri::generate_context!())
