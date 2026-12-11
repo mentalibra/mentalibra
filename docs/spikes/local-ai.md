@@ -1,0 +1,99 @@
+# Spikes #5 and #6 – Local language model and German speech recognition
+
+Issues: [#5](https://github.com/mentalibra/mentalibra/issues/5) (llama.cpp),
+[#6](https://github.com/mentalibra/mentalibra/issues/6) (whisper.cpp)
+
+## What was built
+
+- `crates/ai` (pure Rust, mutation-tested): word error rate for German
+  (`wer`), throughput and real-time factor (`throughput`) and ten made-up
+  German test sentences (`sentences`).
+- App: page **AI test** (link on the start screen).
+  - Downloads models into the app data folder (presets below, or any https
+    URL). Nothing typed or spoken leaves the device.
+  - Language model: runs a prompt with greedy sampling and shows load time,
+    prompt and generation speed in tokens per second, memory use, and with
+    "Repeat for 5 minutes" the battery drop.
+  - Speech recognition: read the ten sentences aloud one by one; each
+    recording is resampled to 16 kHz mono and transcribed in German. The page
+    shows the transcript, the word error rate, the processing time relative
+    to the audio length and the average word error rate.
+- Bindings: [`llama-cpp-2`](https://github.com/utilityai/llama-cpp-rs)
+  (MIT/Apache-2.0) and [`whisper-rs`](https://codeberg.org/tazz4843/whisper-rs)
+  (Unlicense, now allowed in `deny.toml`). Both build llama.cpp/whisper.cpp
+  from source with CMake; no proprietary parts.
+
+## Finding: llama.cpp and whisper.cpp cannot share one binary (yet)
+
+Both binding crates compile their own copy of ggml. Linking both fails with
+hundreds of duplicate symbols (`gguf_init_empty`, `gguf_free`, …). For the
+spikes each engine therefore sits behind its own Cargo feature, `spike-llm`
+and `spike-stt`, and gets its own test build (workflow **Spike builds**).
+
+Options for the real app, to decide in #8:
+
+1. Build llama.cpp and whisper.cpp ourselves against **one** shared ggml
+   (`llama-cpp-sys-2` has `system-ggml`; whisper-rs-sys would need a patch).
+2. Load one engine as a separate dynamic library or process.
+3. Pure Rust engines (for example candle) for one or both, at some speed cost.
+
+## Model presets
+
+| Purpose | Model | Size | License |
+| --- | --- | --- | --- |
+| Language, small | Qwen3.5 2B, Q4_K_M (unsloth GGUF) | ~1.3 GB | Apache-2.0 |
+| Language, medium | Qwen3.5 4B, Q4_K_M (unsloth GGUF) | ~2.7 GB | Apache-2.0 |
+| Speech, phone | Whisper base | ~150 MB | MIT |
+| Speech, phone/PC | Whisper small | ~490 MB | MIT |
+| Speech, PC | Whisper large-v3-turbo, q5_0 | ~580 MB | MIT |
+
+The Qwen file names follow unsloth's naming scheme and could not be checked
+from the build environment (Hugging Face is not reachable there). If a
+download fails, paste the right URL into "Other model".
+
+## Not covered yet
+
+- No GPU: the builds use the CPU only (also on the Dell's RTX 3050). A
+  Vulkan build is a follow-up once CPU numbers exist.
+- Battery drain comes from the WebView's Battery Status API; if a phone does
+  not offer it, read the battery percentage before and after by hand.
+- The microphone needs the Android permission `RECORD_AUDIO`, now in the
+  manifest. If recording fails on a phone, note it in the results.
+
+## Measure on real devices
+
+1. Get the builds from the pull request's **Spike builds** run:
+   `mentalibra-android-spike-llm`, `mentalibra-android-spike-stt` and the
+   Windows equivalents. Install one, test, then install the other.
+2. Language model: download both Qwen presets. For each, run the default
+   prompt three times, then once with "Repeat for 5 minutes" (phone at
+   least 50 % charged, not plugged in).
+3. Speech: download Whisper base and small on phones, large-v3-turbo on the
+   PC. Read all ten sentences per model in a quiet room.
+
+### Results: language model (#5)
+
+| Device | Model | Load (ms) | Prompt (t/s) | Generation (t/s) | RAM (MB) | Battery / 5 min |
+| --- | --- | --- | --- | --- | --- | --- |
+| Phone 1 | 2B | | | | | |
+| Phone 1 | 4B | | | | | |
+| Phone 2 | 2B | | | | | |
+| Phone 2 | 4B | | | | | |
+| Low-end test phone | 2B | | | | | |
+| Dell XPS | 2B | | | | | – |
+| Dell XPS | 4B | | | | | – |
+
+### Results: speech recognition (#6)
+
+| Device | Model | Avg. word error rate | Time / audio | Load (ms) | RAM (MB) |
+| --- | --- | --- | --- | --- | --- |
+| Phone 1 | base | | | | |
+| Phone 1 | small | | | | |
+| Low-end test phone | base | | | | |
+| Dell XPS | large-v3-turbo | | | | |
+
+## Recommendation per device class
+
+To be written from the tables (for #8). Rough target: a reminder text of
+about 60 tokens should be ready within 10 seconds (≥ 6 tokens/s), and
+speech should be transcribed faster than it was spoken (time / audio < 1).

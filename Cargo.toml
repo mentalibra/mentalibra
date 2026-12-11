@@ -27,6 +27,15 @@ missing_debug_implementations = "warn"
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
 
+# The AI spike test builds are debug builds (installable without a release
+# key), but llama.cpp and whisper.cpp must be optimized to measure anything
+# meaningful. cmake builds them as RelWithDebInfo at this level.
+[profile.dev.package.llama-cpp-sys-2]
+opt-level = 3
+
+[profile.dev.package.whisper-rs-sys]
+opt-level = 3
+
 # Small, fast release builds (cheap phones included).
 # See https://tauri.app/concept/size/#cargo-configuration
 [profile.release]

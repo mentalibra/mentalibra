@@ -2,6 +2,8 @@
 
 use serde::Serialize;
 
+mod ai_spike;
+
 /// Basic information for the UI.
 #[derive(Debug, Serialize)]
 struct AppInfo {
@@ -20,7 +22,14 @@ fn app_info() -> AppInfo {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![app_info])
+        .manage(ai_spike::AiState::default())
+        .invoke_handler(tauri::generate_handler![
+            app_info,
+            ai_spike::ai_spike_info,
+            ai_spike::ai_spike_download,
+            ai_spike::ai_spike_llm,
+            ai_spike::ai_spike_stt,
+        ])
         .run(tauri::generate_context!())
         .expect("failed to start the Mentalibra app");
 }

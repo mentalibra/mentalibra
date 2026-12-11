@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { resolve } from "$app/paths";
   import { invoke } from "@tauri-apps/api/core";
   import { greetingKey, pickLocale, t } from "$lib/i18n";
 
@@ -21,6 +22,7 @@
   {#if info}
     <p class="meta">{t(locale, "version")} {info.version}</p>
   {/if}
+  <p class="meta"><a href={resolve("/ai-test")}>{t(locale, "aiTest")}</a></p>
 </main>
 
 <style>
@@ -52,6 +54,10 @@
     margin-top: 3rem;
     font-size: 0.8rem;
     color: #6b7579;
+  }
+
+  .meta a {
+    color: inherit;
   }
 
   @media (prefers-color-scheme: dark) {

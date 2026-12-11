@@ -1,3 +1,11 @@
-//! Pluggable local language models (llama.cpp) and speech recognition (whisper.cpp).
+//! Mentalibra: pluggable local language models and speech recognition.
 //!
-//! Empty for now – see the implementation plan, milestone M5.
+//! This crate holds the engine-independent parts: measuring speech
+//! recognition quality ([`wer`]), throughput figures ([`throughput`]) and the
+//! German test sentences of the M0 spikes ([`sentences`]). The engines
+//! themselves (llama.cpp, whisper.cpp) are wired up in the app, see
+//! `docs/spikes/local-ai.md`.
+
+pub mod sentences;
+pub mod throughput;
+pub mod wer;

@@ -31,6 +31,8 @@ allow = [
   "MIT",
   "MPL-2.0",
   "Unicode-3.0",
+  # Public-domain dedication, used by whisper-rs (speech recognition).
+  "Unlicense",
   "Zlib",
 ]
 confidence-threshold = 0.9
