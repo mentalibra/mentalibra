@@ -3,6 +3,7 @@
 use serde::Serialize;
 
 mod ai_spike;
+mod sync_spike;
 
 /// Basic information for the UI.
 #[derive(Debug, Serialize)]
@@ -23,12 +24,16 @@ fn app_info() -> AppInfo {
 pub fn run() {
     tauri::Builder::default()
         .manage(ai_spike::AiState::default())
+        .manage(sync_spike::SpikeState::default())
         .invoke_handler(tauri::generate_handler![
             app_info,
             ai_spike::ai_spike_info,
             ai_spike::ai_spike_download,
             ai_spike::ai_spike_llm,
             ai_spike::ai_spike_stt,
+            sync_spike::sync_spike_status,
+            sync_spike::sync_spike_set_entry,
+            sync_spike::sync_spike_sync,
         ])
         .run(tauri::generate_context!())
         .expect("failed to start the Mentalibra app");

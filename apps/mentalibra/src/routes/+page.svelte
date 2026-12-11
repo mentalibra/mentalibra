@@ -9,6 +9,8 @@
   let info = $state<AppInfo | null>(null);
 
   $effect(() => {
+    // Marker for the Android smoke test in CI (scripts/android-smoke-test.sh).
+    console.info("mentalibra:start-screen-rendered");
     invoke<AppInfo>("app_info")
       .then((result) => (info = result))
       .catch(() => (info = null));
@@ -22,6 +24,9 @@
   {#if info}
     <p class="meta">{t(locale, "version")} {info.version}</p>
   {/if}
+  <p class="meta">
+    <a href={resolve("/sync-test")}>{t(locale, "syncTest")}</a>
+  </p>
   <p class="meta"><a href={resolve("/ai-test")}>{t(locale, "aiTest")}</a></p>
 </main>
 
