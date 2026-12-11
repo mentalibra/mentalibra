@@ -120,8 +120,56 @@ jobs:
           rust-targets: aarch64-linux-android
           cache-key: android
       - run: pnpm tauri android build --apk --debug --target aarch64 --ci
+      # ADR 0007: no Google Play Services, Firebase or ML Kit.
+      - name: No Google services in dependencies
+        working-directory: apps/mentalibra/src-tauri/gen/android
+        run: |
+          ./gradlew --quiet :app:dependencies > "$RUNNER_TEMP/android-dependencies.txt"
+          node "$GITHUB_WORKSPACE/scripts/check-no-google-services.mjs" deps "$RUNNER_TEMP/android-dependencies.txt"
+      - name: No Google services in the APK
+        run: |
+          find apps/mentalibra/src-tauri/gen/android/app/build/outputs/apk -name '*.apk' -print0 \
+            | xargs -0 node scripts/check-no-google-services.mjs apk
       - uses: actions/upload-artifact@v7
         with:
           name: mentalibra-android-debug
           path: apps/mentalibra/src-tauri/gen/android/app/build/outputs/apk/**/*.apk
+          retention-days: 14
+
+  android-without-google:
+    name: Android without Google services (emulator)
+    needs: [frontend, rust]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Use the NDK from the runner image
+        run: echo "NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/setup
+        with:
+          rust-targets: x86_64-linux-android
+          cache-key: android-x86_64
+      - run: pnpm tauri android build --apk --debug --target x86_64 --ci
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      # "default" is the plain AOSP image: no Play Services, no Play Store.
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: default
+          arch: x86_64
+          disable-animations: true
+          script: scripts/android-smoke-test.sh "$(find apps/mentalibra/src-tauri/gen/android/app/build/outputs/apk -name '*.apk' | head -n 1)" android-smoke
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: android-without-google
+          path: android-smoke
+          if-no-files-found: ignore
           retention-days: 14

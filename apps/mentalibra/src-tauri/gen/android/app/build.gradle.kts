@@ -79,6 +79,12 @@ android {
     buildFeatures {
         buildConfig = true
     }
+    // The dependency metadata block is encrypted with a Google key and cannot
+    // be checked by anyone else; F-Droid asks apps to leave it out (ADR 0007).
+    dependenciesInfo {
+        includeInApk = false
+        includeInBundle = false
+    }
 }
 
 kotlin {
