@@ -36,8 +36,12 @@ if grep -q "FATAL EXCEPTION" "$out/logcat.txt"; then
   grep -A 20 "FATAL EXCEPTION" "$out/logcat.txt" >&2
   exit 1
 fi
-if ! grep -q "Nothing to do today" "$out/ui.xml" 2> /dev/null; then
-  echo "The start screen did not render; see ui.xml and screenshot.png." >&2
+# The start page logs this marker once it has rendered; debug builds forward
+# WebView console messages to logcat. WebView text is often missing from
+# uiautomator dumps, so the marker is the reliable signal.
+if ! grep -q "mentalibra:start-screen-rendered" "$out/logcat.txt"; then
+  echo "The start screen did not render. WebView and Tauri log lines:" >&2
+  grep -iE "Tauri|Console|chromium|WebView" "$out/logcat.txt" | tail -n 60 >&2 || true
   exit 1
 fi
 echo "The app runs and shows its start screen without Google Play Services."
