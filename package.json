@@ -11,7 +11,7 @@
     "check": "pnpm --filter mentalibra check",
     "lint": "pnpm --filter mentalibra lint",
     "format": "pnpm --filter mentalibra format",
-    "test": "pnpm --filter mentalibra test",
+    "test": "pnpm --filter mentalibra test && node --test scripts/*.test.mjs",
     "tauri": "pnpm --filter mentalibra tauri"
   }
 }
