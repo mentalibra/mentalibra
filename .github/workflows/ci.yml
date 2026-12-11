@@ -33,7 +33,15 @@ jobs:
   rust:
     name: Rust – fmt, clippy, tests
     runs-on: ubuntu-latest
+    env:
+      # Full debug info for every test binary filled the runner's disk and
+      # the linker died with a bus error. Line tables keep backtraces usable.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/lib/android
+          df -h "$HOME"
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
         with:
