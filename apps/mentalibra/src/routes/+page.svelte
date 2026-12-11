@@ -26,6 +26,7 @@
   {/if}
   <p class="meta">
     <a href={resolve("/sync-test")}>{t(locale, "syncTest")}</a>
+    <a href={resolve("/reminder-test")}>{t(locale, "reminderTest")}</a>
   </p>
   <p class="meta"><a href={resolve("/ai-test")}>{t(locale, "aiTest")}</a></p>
 </main>
