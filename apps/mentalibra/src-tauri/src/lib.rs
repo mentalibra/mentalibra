@@ -2,6 +2,8 @@
 
 use serde::Serialize;
 
+mod wake_spike;
+
 /// Basic information for the UI.
 #[derive(Debug, Serialize)]
 struct AppInfo {
@@ -20,7 +22,12 @@ fn app_info() -> AppInfo {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![app_info])
+        // Wake-up via UnifiedPush on Android, no Google services. Spike #4.
+        .plugin(tauri_plugin_unifiedpush::init())
+        .invoke_handler(tauri::generate_handler![
+            app_info,
+            wake_spike::wake_spike_send
+        ])
         .run(tauri::generate_context!())
         .expect("failed to start the Mentalibra app");
 }

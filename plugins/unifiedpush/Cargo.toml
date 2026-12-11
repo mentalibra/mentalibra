@@ -1,0 +1,22 @@
+[package]
+name = "tauri-plugin-unifiedpush"
+description = "Mentalibra: wake the Android app via UnifiedPush (no Google services)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+links = "tauri-plugin-unifiedpush"
+
+[lints]
+workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+tauri = { version = "2", features = [] }
+
+[build-dependencies]
+tauri-plugin = { version = "2.7", features = ["build"] }
