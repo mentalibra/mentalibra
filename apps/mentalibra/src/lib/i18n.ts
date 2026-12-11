@@ -10,6 +10,18 @@ export const messages = {
     evening: "Good evening",
     nothingToday: "Nothing to do today. Mentalibra is still being built.",
     version: "Version",
+    scanTest: "Scan test",
+    scanTestIntro:
+      "Test for developers: measures how fast this device finds a document in a photo. Nothing is stored or sent.",
+    runBenchmark: "Measure 20 frames",
+    measuring: "Measuring …",
+    loadTime: "Model loaded in",
+    perFrame: "Per frame (min / median / max)",
+    cpuThreads: "CPU threads",
+    pickPhoto: "Try a photo",
+    documentArea: "Document area",
+    noDocument: "No document found",
+    back: "Back",
   },
   de: {
     night: "Gute Nacht",
@@ -18,6 +30,18 @@ export const messages = {
     evening: "Guten Abend",
     nothingToday: "Heute ist nichts zu tun. Mentalibra entsteht gerade.",
     version: "Version",
+    scanTest: "Scan-Test",
+    scanTestIntro:
+      "Test für Entwickler: misst, wie schnell dieses Gerät ein Dokument auf einem Foto findet. Es wird nichts gespeichert oder gesendet.",
+    runBenchmark: "20 Bilder messen",
+    measuring: "Messe …",
+    loadTime: "Modell geladen in",
+    perFrame: "Pro Bild (min / Median / max)",
+    cpuThreads: "CPU-Threads",
+    pickPhoto: "Foto ausprobieren",
+    documentArea: "Dokumentfläche",
+    noDocument: "Kein Dokument gefunden",
+    back: "Zurück",
   },
 } as const;
 

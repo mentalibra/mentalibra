@@ -2,6 +2,8 @@
 
 use serde::Serialize;
 
+mod scan_spike;
+
 /// Basic information for the UI.
 #[derive(Debug, Serialize)]
 struct AppInfo {
@@ -20,7 +22,12 @@ fn app_info() -> AppInfo {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![app_info])
+        .manage(scan_spike::ScanState::default())
+        .invoke_handler(tauri::generate_handler![
+            app_info,
+            scan_spike::scan_spike_benchmark,
+            scan_spike::scan_spike_detect,
+        ])
         .run(tauri::generate_context!())
         .expect("failed to start the Mentalibra app");
 }
