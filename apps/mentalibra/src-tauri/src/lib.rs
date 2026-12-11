@@ -23,6 +23,9 @@ fn app_info() -> AppInfo {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // Local notifications: AlarmManager on Android (no Google services),
+        // toast notifications on Windows. Spike #3.
+        .plugin(tauri_plugin_notification::init())
         // Wake-up via UnifiedPush on Android, no Google services. Spike #4.
         .plugin(tauri_plugin_unifiedpush::init())
         .manage(sync_spike::SpikeState::default())

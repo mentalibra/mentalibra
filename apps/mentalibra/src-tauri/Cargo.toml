@@ -25,6 +25,7 @@ automerge = "0.12"
 iroh = { version = "1.7", default-features = false, features = ["portmapper", "tls-ring-ml-kem"] }
 tokio = { version = "1.54", features = ["sync"] }
 tauri = { version = "2", features = [] }
+tauri-plugin-notification = "2.3"
 tauri-plugin-unifiedpush.workspace = true
 ureq = "3.6"
 serde.workspace = true
