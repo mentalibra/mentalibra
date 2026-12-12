@@ -66,12 +66,15 @@ messages) and two real iroh endpoints syncing over loopback without internet.
 
 ## Results
 
-To be filled in after the real-device test.
+Measured on 2026-12-12 with the nightly build: Dell XPS (Windows 11) and a
+Motorola Edge 50 Neo (Android). Sync worked in both directions on Wi-Fi and
+on mobile data; the table shows one sync started on the phone per setup.
 
 | Setup | Direction | Connect (ms) | Total (ms) | Path | Notes |
 | --- | --- | --- | --- | --- | --- |
-| Same Wi-Fi | phone → laptop | | | | |
-| Same Wi-Fi | laptop → phone | | | | |
-| Mobile data | phone → laptop | | | | |
-| Mobile data | laptop → phone | | | | |
+| Same Wi-Fi | phone → laptop | 226 | 398 | direct | works both ways |
+| Mobile data | phone → laptop | 256 | 571 | via relay | works both ways |
 | Loopback (CI) | both | – | – | direct | automated test, checks correctness only |
+
+Result: well under a second even through a relay. The spike passes; the
+low-end test phone and concurrent edits (step 5) are still open.
