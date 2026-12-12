@@ -1,7 +1,9 @@
 # Releases:
 #  - Nightly: daily pre-release under the tag "nightly", only when there are new commits.
 #  - Stable:  on pushing a tag v* (e.g. v0.2.0), signed.
-# Both ship a Windows installer (NSIS) and an Android APK (arm64 + armv7).
+# Both ship a Windows installer (NSIS) and an Android APK: stable arm64 + armv7 with
+# the release key, nightly arm64 only with the public test key (docs/release-signing.md).
+# Run "Release" by hand (workflow_dispatch, option "force") for a nightly right away.
 name: Release
 
 on:
@@ -89,7 +91,12 @@ jobs:
             id=$(gh api -X POST "$api" \
               -f tag_name=nightly -f target_commitish="$GITHUB_SHA" \
               -f name="Nightly $(date -u +%Y-%m-%d)" \
-              -f body="Automatic pre-release build of \`${GITHUB_SHA::7}\` (version $VERSION). Not meant for everyday use." \
+              -f body="$(printf '%s\n' \
+                "Automatic pre-release build of \`${GITHUB_SHA::7}\` (version $VERSION). For testing only, not meant for everyday use." \
+                "" \
+                "- **Android:** \`Mentalibra_nightly_android_arm64.apk\` installs as a separate app *Mentalibra Nightly* next to stable releases. It is signed with a public test key from the repository, so it is not protected against tampering – download it only from this page." \
+                "- **Windows:** \`Mentalibra_nightly_windows_x64_setup.exe\` (not Authenticode-signed unless a certificate is configured; SmartScreen may warn)." \
+                "- Check downloads against \`SHA256SUMS.txt\`.")" \
               -F draft=true -F prerelease=true --jq .id)
           else
             id=$(gh api -X POST "$api" \
@@ -147,7 +154,7 @@ jobs:
           releaseId: ${{ needs.prepare.outputs.release_id }}
           args: --bundles nsis --config ${{ runner.temp }}/tauri.release.json
           uploadUpdaterJson: false
-          releaseAssetNamePattern: "Mentalibra_[version]_windows_[arch][_setup][ext]"
+          releaseAssetNamePattern: ${{ needs.prepare.outputs.channel == 'nightly' && 'Mentalibra_nightly_windows_[arch][_setup][ext]' || 'Mentalibra_[version]_windows_[arch][_setup][ext]' }}
 
       - uses: actions/attest-build-provenance@v4
         if: ${{ !github.event.repository.private }}
@@ -171,57 +178,74 @@ jobs:
       ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
       ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
     steps:
-      - name: Signing key available?
-        id: keys
+      - name: Choose signing key
         run: |
-          if [ -n "$ANDROID_KEYSTORE" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ]; then
-            echo "ok=true" >> "$GITHUB_OUTPUT"
-          elif [ "${{ needs.prepare.outputs.channel }}" = "stable" ]; then
-            echo "::error::Android signing secrets are missing (ANDROID_KEYSTORE, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS)."
-            exit 1
+          if [ "${{ needs.prepare.outputs.channel }}" = "stable" ]; then
+            if [ -z "$ANDROID_KEYSTORE" ] || [ -z "$ANDROID_KEYSTORE_PASSWORD" ] || [ -z "$ANDROID_KEY_ALIAS" ]; then
+              echo "::error::Android signing secrets are missing (ANDROID_KEYSTORE, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS)."
+              exit 1
+            fi
           else
-            echo "::warning::Android signing secrets are missing – nightly without APK."
-            echo "ok=false" >> "$GITHUB_OUTPUT"
+            # Nightly: always the public test key from the repository, never the
+            # release key. The app installs as a separate app ("Mentalibra Nightly").
+            echo "::notice::Nightly APK is signed with the public test key – for testing only."
           fi
 
       - uses: actions/checkout@v7
-        if: steps.keys.outputs.ok == 'true'
       - uses: actions/setup-java@v6
-        if: steps.keys.outputs.ok == 'true'
         with:
           distribution: temurin
           java-version: 17
       - name: Use the NDK from the runner image
-        if: steps.keys.outputs.ok == 'true'
         run: echo "NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
       - uses: ./.github/actions/setup
-        if: steps.keys.outputs.ok == 'true'
         with:
           rust-targets: aarch64-linux-android armv7-linux-androideabi
           cache-key: android-release
 
       - name: Write keystore
-        if: steps.keys.outputs.ok == 'true'
         run: |
-          ks="$RUNNER_TEMP/release.jks"
-          echo "$ANDROID_KEYSTORE" | base64 -d > "$ks"
-          {
-            echo "keyAlias=$ANDROID_KEY_ALIAS"
-            echo "password=$ANDROID_KEYSTORE_PASSWORD"
-            echo "storeFile=$ks"
-          } > apps/mentalibra/src-tauri/gen/android/keystore.properties
+          props=apps/mentalibra/src-tauri/gen/android/keystore.properties
+          if [ "${{ needs.prepare.outputs.channel }}" = "stable" ]; then
+            ks="$RUNNER_TEMP/release.jks"
+            echo "$ANDROID_KEYSTORE" | base64 -d > "$ks"
+            {
+              echo "keyAlias=$ANDROID_KEY_ALIAS"
+              echo "password=$ANDROID_KEYSTORE_PASSWORD"
+              echo "storeFile=$ks"
+            } > "$props"
+          else
+            {
+              echo "keyAlias=nightly-test"
+              echo "password=mentalibra-nightly"
+              echo "storeFile=$GITHUB_WORKSPACE/.github/android/nightly-test-key.p12"
+              echo "applicationIdSuffix=.nightly"
+              echo "appLabel=Mentalibra Nightly"
+            } > "$props"
+          fi
 
       - name: Build APK
-        if: steps.keys.outputs.ok == 'true'
         run: |
           node scripts/release-config.mjs "$RUNNER_TEMP/tauri.release.json"
-          pnpm tauri android build --apk --target aarch64 armv7 --ci --config "$RUNNER_TEMP/tauri.release.json"
+          if [ "${{ needs.prepare.outputs.channel }}" = "stable" ]; then
+            targets="aarch64 armv7"
+            name="Mentalibra_${MENTALIBRA_VERSION}_android.apk"
+          else
+            # Nightly: arm64 only (every phone from about 2017 on) keeps the APK
+            # small, and a fixed file name gives a permanent download link.
+            targets="aarch64"
+            name="Mentalibra_nightly_android_arm64.apk"
+          fi
+          pnpm tauri android build --apk --target $targets --ci --config "$RUNNER_TEMP/tauri.release.json"
           mkdir -p dist
-          cp apps/mentalibra/src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk \
-             "dist/Mentalibra_${MENTALIBRA_VERSION}_android.apk"
+          cp apps/mentalibra/src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk "dist/$name"
+          ls -l dist
+          echo "APK: $name, $(du -h "dist/$name" | cut -f1)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: No Google services in the APK
+        run: node scripts/check-no-google-services.mjs apk dist/*.apk
 
       - name: Upload APK
-        if: steps.keys.outputs.ok == 'true'
         run: |
           for f in dist/*.apk; do
             gh api -X POST -H "Content-Type: application/vnd.android.package-archive" \
@@ -230,7 +254,7 @@ jobs:
           done
 
       - uses: actions/attest-build-provenance@v4
-        if: steps.keys.outputs.ok == 'true' && !github.event.repository.private
+        if: ${{ !github.event.repository.private }}
         with:
           subject-path: dist/*.apk
 
