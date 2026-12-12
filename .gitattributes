@@ -4,3 +4,4 @@
 *.ico binary
 *.icns binary
 *.jar binary
+*.onnx binary

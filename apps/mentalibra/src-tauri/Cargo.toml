@@ -31,6 +31,7 @@ ureq = "3.6"
 # into the same binary, so each has its own feature (docs/spikes/local-ai.md).
 llama-cpp-2 = { version = "0.1.161", default-features = false, optional = true }
 whisper-rs = { version = "0.16", optional = true }
+mentalibra-scan.workspace = true
 tauri = { version = "2", features = [] }
 tauri-plugin-notification = "2.3"
 tauri-plugin-unifiedpush.workspace = true

@@ -89,6 +89,15 @@ export const messages = {
     errorRate: "Word error rate",
     realTime: "Time / audio length",
     average: "Average",
+    scanTest: "Scan test",
+    scanTestIntro:
+      "Test for developers: measures how fast this device finds a document in a photo. Nothing is stored or sent.",
+    runBenchmark: "Measure 20 frames",
+    measuring: "Measuring …",
+    perFrame: "Per frame (min / median / max)",
+    pickPhoto: "Try a photo",
+    documentArea: "Document area",
+    noDocument: "No document found",
     back: "Back",
   },
   de: {
@@ -177,6 +186,15 @@ export const messages = {
     errorRate: "Wortfehlerrate",
     realTime: "Zeit / Audiolänge",
     average: "Durchschnitt",
+    scanTest: "Scan-Test",
+    scanTestIntro:
+      "Test für Entwickler: misst, wie schnell dieses Gerät ein Dokument auf einem Foto findet. Es wird nichts gespeichert oder gesendet.",
+    runBenchmark: "20 Bilder messen",
+    measuring: "Messe …",
+    perFrame: "Pro Bild (min / Median / max)",
+    pickPhoto: "Foto ausprobieren",
+    documentArea: "Dokumentfläche",
+    noDocument: "Kein Dokument gefunden",
     back: "Zurück",
   },
 } as const;

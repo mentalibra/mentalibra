@@ -28,6 +28,7 @@
     <a href={resolve("/sync-test")}>{t(locale, "syncTest")}</a>
     <a href={resolve("/reminder-test")}>{t(locale, "reminderTest")}</a>
     <a href={resolve("/wake-test")}>{t(locale, "wakeTest")}</a>
+    <a href={resolve("/scan-test")}>{t(locale, "scanTest")}</a>
   </p>
   <p class="meta"><a href={resolve("/ai-test")}>{t(locale, "aiTest")}</a></p>
 </main>
