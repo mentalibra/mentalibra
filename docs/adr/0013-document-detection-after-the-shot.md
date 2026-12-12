@@ -12,15 +12,16 @@ low-end phone. Measured on real devices:
 
 | Device | Load | Per frame |
 | --- | --- | --- |
-| Cloud x86, 1 thread (opt-level 3) | 127 ms | 69 ms |
-| Dell XPS (Windows) | 818 ms | ~760 ms |
+| Cloud x86, 1 thread, release profile | 114 ms | 61 ms |
+| Dell XPS (Windows) | 818 ms | ~778 ms |
 | Xiaomi Mi 8 Lite | 3855 ms | ~1750 ms |
 
-The device builds are release builds with `opt-level = "s"` (size), while the
-cloud number came from an optimized build. A tenfold gap on a fast laptop
-points to the optimization level rather than the hardware. The "Try a photo"
-view did not show the image because the content security policy allows
-`img-src 'self' data:` only.
+A release build with the current profile (`opt-level = "s"`) is fast on a
+cloud x86 CPU, so the optimization level is not the cause. Why the Dell is
+more than ten times slower is open: possible causes are the Windows power
+mode on battery, or tract's AVX2/FMA kernels not being used in the MSVC
+build. The photo preview not showing is fixed separately (content security
+policy, PR #64).
 
 ## Proposed decision
 
@@ -31,16 +32,15 @@ view did not show the image because the content security policy allows
 - **Live preview is a later improvement**, enabled per device only when the
   measured time per frame is ≤ 100 ms (or a reduced rate of 2–3 detections
   per second looks acceptable).
-- Build tract and `crates/scan` with `opt-level = 3` in release builds
-  (per-package profile override), keep `"s"` for the rest. Re-measure the
-  Mi 8 Lite and the Dell after that change.
-- Fix the content security policy for the photo preview (allow the image
-  source the page actually uses, for example `blob:`), without opening it to
-  remote images.
+- Find the cause of the slow Dell numbers before deciding about live
+  preview: repeat on mains power with the "best performance" mode, and
+  check which tract kernels the Windows build selects. The Android numbers
+  are then re-read in that light.
 
 ## Open before acceptance
 
-- Numbers after the opt-level change; "box correct?" on real photos.
+- Cause of the Dell gap and its effect on the phone numbers; "box correct?"
+  on real photos.
 - Whether int8 becomes viable on ARM (it was slower on x86).
 
 ## Consequences
