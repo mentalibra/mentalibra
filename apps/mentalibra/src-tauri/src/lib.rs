@@ -2,6 +2,7 @@
 
 use serde::Serialize;
 
+mod ai_spike;
 mod sync_spike;
 mod wake_spike;
 
@@ -28,9 +29,14 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         // Wake-up via UnifiedPush on Android, no Google services. Spike #4.
         .plugin(tauri_plugin_unifiedpush::init())
+        .manage(ai_spike::AiState::default())
         .manage(sync_spike::SpikeState::default())
         .invoke_handler(tauri::generate_handler![
             app_info,
+            ai_spike::ai_spike_info,
+            ai_spike::ai_spike_download,
+            ai_spike::ai_spike_llm,
+            ai_spike::ai_spike_stt,
             sync_spike::sync_spike_status,
             sync_spike::sync_spike_set_entry,
             sync_spike::sync_spike_sync,

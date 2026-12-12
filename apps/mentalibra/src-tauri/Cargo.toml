@@ -24,12 +24,22 @@ mentalibra-sync.workspace = true
 automerge = "0.12"
 iroh = { version = "1.7", default-features = false, features = ["portmapper", "tls-ring-ml-kem"] }
 tokio = { version = "1.54", features = ["sync"] }
+mentalibra-ai.workspace = true
+memory-stats = "1.2"
+ureq = "3.6"
+# M0 spikes #5 and #6. Both bundle their own copy of ggml and cannot be linked
+# into the same binary, so each has its own feature (docs/spikes/local-ai.md).
+llama-cpp-2 = { version = "0.1.161", default-features = false, optional = true }
+whisper-rs = { version = "0.16", optional = true }
 tauri = { version = "2", features = [] }
 tauri-plugin-notification = "2.3"
 tauri-plugin-unifiedpush.workspace = true
-ureq = "3.6"
 serde.workspace = true
 serde_json.workspace = true
+
+[features]
+spike-llm = ["dep:llama-cpp-2"]
+spike-stt = ["dep:whisper-rs"]
 
 [lints]
 workspace = true

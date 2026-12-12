@@ -29,6 +29,7 @@
     <a href={resolve("/reminder-test")}>{t(locale, "reminderTest")}</a>
     <a href={resolve("/wake-test")}>{t(locale, "wakeTest")}</a>
   </p>
+  <p class="meta"><a href={resolve("/ai-test")}>{t(locale, "aiTest")}</a></p>
 </main>
 
 <style>
