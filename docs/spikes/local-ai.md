@@ -75,7 +75,7 @@ download fails, paste the right URL into "Other model".
 
 | Device | Model | Load (ms) | Prompt (t/s) | Generation (t/s) | RAM (MB) | Battery / 5 min |
 | --- | --- | --- | --- | --- | --- | --- |
-| Phone 1 (Motorola Edge 50 Neo) | 2B | 1000 | 19.5 | 9.1 | 1636 | 78 % → 72 % (−6 %, read by hand) | 31 runs in 5 min at 8.9 t/s |
+| Phone 1 (Motorola Edge 50 Neo) | 2B | 1000 | 19.5 | 9.1 | 1636 | repeat with the screen on | 31 runs in 5 min at 8.9 t/s |
 | Phone 1 (Motorola Edge 50 Neo) | 4B | 1138 | 7.7 | 4.0 | 3060 | |
 | Phone 2 | 2B | | | | | |
 | Phone 2 | 4B | | | | | |
@@ -98,10 +98,13 @@ Findings from the test, fixed in the spike page:
 - The model list kept the old model after a new download, so a "4B" run
   measured 2B. The page now selects the model that was just downloaded.
 - The WebView's battery value did not change during 5 minutes of load
-  (the phone was at 100 %). Read by hand from 78 %: −6 % in 5 minutes of
-  continuous generation, so roughly 1 % per 50 s of model work. Short jobs
-  (one reminder text ≈ 7 s) cost little; long batch jobs belong on a
-  charging phone or the PC.
+  (the phone was at 100 %). A repeat read by hand (78 % → 72 %) is not
+  valid: the screen went off, the app was throttled to 0.3 t/s and only 11
+  runs finished in 7.5 minutes. Repeat with the screen kept on.
+- Finding for the job design (#8): with the screen off, Android throttles
+  the app so much that local model work almost stops. AI jobs on a phone
+  need the app in the foreground or a foreground service, otherwise they
+  belong on another device.
 
 ### Results: speech recognition (#6)
 
