@@ -17,7 +17,11 @@ keytool -genkeypair -v -keystore mentalibra-release.jks -storetype PKCS12 \
 | `ANDROID_KEYSTORE_PASSWORD` | Keystore password (for PKCS12 also the key password) |
 | `ANDROID_KEY_ALIAS` | `mentalibra` |
 
-Without these secrets the nightly ships no APK and a stable release fails.
+Without these secrets a stable release fails.
+
+### Nightly test key
+
+Nightly APKs never use the release key. They are signed with the public test key `.github/android/nightly-test-key.p12` (alias `nightly-test`, password `mentalibra-nightly`, SHA-256 certificate fingerprint `5A:27:08:9C:2C:08:8D:72:7A:34:49:66:16:ED:C6:7B:B3:11:A2:E1:DF:B5:97:D8:57:7C:ED:68:B7:CA:20:83`) and install as the separate app *Mentalibra Nightly* (`org.mentalibra.app.nightly`). The key is not a secret, so a nightly is for testing only and never for real family data. See [ADR 0008](adr/0008-nightly-android-test-key.md).
 
 ## Windows (optional)
 

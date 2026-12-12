@@ -14,8 +14,11 @@ val tauriProperties = Properties().apply {
     }
 }
 
-// Release signing: CI writes keystore.properties from GitHub secrets.
+// Release signing: CI writes keystore.properties, from GitHub secrets for stable
+// releases or with the public nightly test key (see docs/release-signing.md).
 // Without that file (e.g. locally or in PR checks) the release APK stays unsigned.
+// Optional keys: applicationIdSuffix and appLabel, so nightly builds install as a
+// separate app next to stable ones.
 val keystorePropertiesFile = rootProject.file("keystore.properties")
 val keystoreProperties = Properties().apply {
     if (keystorePropertiesFile.exists()) {
@@ -28,7 +31,12 @@ android {
     namespace = "org.mentalibra.app"
     defaultConfig {
         manifestPlaceholders["usesCleartextTraffic"] = "false"
+        manifestPlaceholders["appLabel"] =
+            keystoreProperties.getProperty("appLabel", "@string/app_name")
+        manifestPlaceholders["activityLabel"] =
+            keystoreProperties.getProperty("appLabel", "@string/main_activity_title")
         applicationId = "org.mentalibra.app"
+        keystoreProperties.getProperty("applicationIdSuffix")?.let { applicationIdSuffix = it }
         minSdk = 26
         targetSdk = 37
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()

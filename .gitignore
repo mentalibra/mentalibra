@@ -19,3 +19,6 @@ keystore.properties
 .env.*
 !.env.example
 mutants.out*
+
+# Public test key for nightly APKs (not a secret, see docs/release-signing.md)
+!.github/android/nightly-test-key.p12
