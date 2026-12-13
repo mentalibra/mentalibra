@@ -3,6 +3,10 @@
 //! This crate performs no I/O and contains no AI. Everything here must be
 //! deterministic and run on every device, including cheap phones.
 
+pub mod area_codec;
+mod area_schema;
+pub mod household;
+pub mod household_document_mapper;
 pub mod load;
 
 /// Core version as shown in the app.

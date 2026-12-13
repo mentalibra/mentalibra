@@ -1,0 +1,177 @@
+//! Data types of a household: plain data without behaviour.
+
+use std::fmt;
+
+use automerge::AutoCommit;
+use serde::{Deserialize, Serialize};
+
+/// Defines a random 128-bit identifier, written as 32 lowercase hex digits.
+macro_rules! id_type {
+    ($(#[$doc:meta])* $name:ident) => {
+        $(#[$doc])*
+        #[derive(
+            Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+        )]
+        pub struct $name([u8; 16]);
+
+        impl $name {
+            pub const fn from_bytes(bytes: [u8; 16]) -> Self {
+                Self(bytes)
+            }
+
+            pub const fn to_bytes(self) -> [u8; 16] {
+                self.0
+            }
+
+            /// Reads the form written by [`fmt::Display`], nothing else.
+            pub fn parse(text: &str) -> Option<Self> {
+                let id = Self(u128::from_str_radix(text, 16).ok()?.to_be_bytes());
+                (id.to_string() == text).then_some(id)
+            }
+        }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(f, "{:032x}", u128::from_be_bytes(self.0))
+            }
+        }
+    };
+}
+
+id_type!(
+    /// Identifies a household.
+    HouseholdId
+);
+id_type!(
+    /// Identifies a person in the household.
+    MemberId
+);
+id_type!(
+    /// Identifies a phone or computer of the household.
+    DeviceId
+);
+id_type!(
+    /// Identifies an area: everything the same people may read.
+    AreaId
+);
+
+/// A point in time in milliseconds since 1970-01-01 UTC.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct Timestamp {
+    pub unix_millis: i64,
+}
+
+/// What the user typed to found a household. Never stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HouseholdDraft {
+    pub household_name: String,
+    pub member_name: String,
+    pub device_name: String,
+}
+
+/// The identifiers drawn when a household is founded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewHouseholdIds {
+    pub household_id: HouseholdId,
+    pub member_id: MemberId,
+    pub device_id: DeviceId,
+    pub family_area_id: AreaId,
+    pub private_area_id: AreaId,
+    pub device_public_keys: DevicePublicKeys,
+}
+
+/// The public halves of a device's two key pairs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DevicePublicKeys {
+    /// Identifies the device when it connects (iroh).
+    pub endpoint: [u8; 32],
+    /// Others wrap area keys for the device with it (X25519).
+    pub sealing: [u8; 32],
+}
+
+/// The readable state of a household, taken from its family document.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Household {
+    pub household_id: HouseholdId,
+    pub name: String,
+    pub founded_at: Timestamp,
+    pub members: Vec<Member>,
+    pub devices: Vec<Device>,
+    /// The private area of each member. The family area is not listed.
+    pub areas: Vec<Area>,
+}
+
+/// A person with access to the household.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Member {
+    pub member_id: MemberId,
+    pub name: String,
+}
+
+/// A device and the person it belongs to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Device {
+    pub device_id: DeviceId,
+    pub member_id: MemberId,
+    pub name: String,
+    pub public_keys: DevicePublicKeys,
+}
+
+/// A private area and its owner.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Area {
+    pub area_id: AreaId,
+    pub member_id: MemberId,
+}
+
+/// The Automerge document that holds everything in one area.
+///
+/// Every area document is created exactly once, by the founding device. Other
+/// devices receive it through sync: two documents that were created
+/// independently would each bring their own lists, and Automerge would show
+/// only one of them.
+#[derive(Debug, Clone)]
+pub struct AreaDocument {
+    pub area_id: AreaId,
+    pub document: AutoCommit,
+}
+
+/// Why the stored household cannot be read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoreProblem {
+    KeystoreUnavailable,
+    KeyringDamaged,
+    AreaMissing(AreaId),
+    AreaDamaged(AreaId),
+    UnknownFormat,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn id_survives_text_form() {
+        let mut bytes = [0; 16];
+        bytes[0] = 0x0a;
+        bytes[15] = 0xff;
+        let id = AreaId::from_bytes(bytes);
+        assert_eq!(id.to_string(), "0a0000000000000000000000000000ff");
+        assert_eq!(AreaId::parse(&id.to_string()), Some(id));
+        assert_eq!(id.to_bytes(), bytes);
+    }
+
+    #[test]
+    fn only_the_written_form_is_an_id() {
+        for text in [
+            "",
+            "0a",
+            "0A0000000000000000000000000000FF",
+            "+a0000000000000000000000000000ff",
+            "0a0000000000000000000000000000ff0",
+            "xa0000000000000000000000000000ff",
+        ] {
+            assert_eq!(AreaId::parse(text), None, "{text:?}");
+        }
+    }
+}

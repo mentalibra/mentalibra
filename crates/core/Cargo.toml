@@ -13,4 +13,5 @@ publish = false
 workspace = true
 
 [dependencies]
+automerge.workspace = true
 serde.workspace = true

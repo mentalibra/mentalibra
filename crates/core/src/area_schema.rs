@@ -1,0 +1,35 @@
+//! Keys of the area documents, version 0 of the household data model.
+//!
+//! Everything that several devices may add at the same time is a map keyed by
+//! its identifier, so that Automerge keeps every addition.
+//!
+//! ```text
+//! family area                         private area
+//!   schema, area_id, kind               schema, area_id, kind
+//!   household  { id, name, founded_at } member_id
+//!   members    { <id>: { name } }       created_at
+//!   devices    { <id>: { member_id, name, endpoint_key, sealing_key } }
+//!   areas      { <id>: { member_id } }
+//! ```
+
+/// Version of this layout. Raise it only for changes older apps cannot read.
+pub(crate) const SCHEMA_VERSION: i64 = 0;
+
+pub(crate) const SCHEMA: &str = "schema";
+pub(crate) const AREA_ID: &str = "area_id";
+pub(crate) const KIND: &str = "kind";
+pub(crate) const KIND_FAMILY: &str = "family";
+pub(crate) const KIND_PRIVATE: &str = "private";
+
+pub(crate) const HOUSEHOLD: &str = "household";
+pub(crate) const MEMBERS: &str = "members";
+pub(crate) const DEVICES: &str = "devices";
+pub(crate) const AREAS: &str = "areas";
+
+pub(crate) const ID: &str = "id";
+pub(crate) const NAME: &str = "name";
+pub(crate) const FOUNDED_AT: &str = "founded_at";
+pub(crate) const CREATED_AT: &str = "created_at";
+pub(crate) const MEMBER_ID: &str = "member_id";
+pub(crate) const ENDPOINT_KEY: &str = "endpoint_key";
+pub(crate) const SEALING_KEY: &str = "sealing_key";

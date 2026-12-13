@@ -13,7 +13,7 @@ publish = false
 workspace = true
 
 [dependencies]
-automerge = "0.12"
+automerge.workspace = true
 # Default features minus the Apple-only datapath; ring with ML-KEM keeps the
 # build free of C toolchains beyond what Android and Windows already need.
 iroh = { version = "1.7", default-features = false, features = ["portmapper", "tls-ring-ml-kem"] }
