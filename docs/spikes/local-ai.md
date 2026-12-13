@@ -75,13 +75,36 @@ download fails, paste the right URL into "Other model".
 
 | Device | Model | Load (ms) | Prompt (t/s) | Generation (t/s) | RAM (MB) | Battery / 5 min |
 | --- | --- | --- | --- | --- | --- | --- |
-| Phone 1 | 2B | | | | | |
-| Phone 1 | 4B | | | | | |
+| Phone 1 (Motorola Edge 50 Neo) | 2B | 1000 | 19.5 | 9.1 | 1636 | repeat with the screen on | 31 runs in 5 min at 8.9 t/s |
+| Phone 1 (Motorola Edge 50 Neo) | 4B | 1138 | 7.7 | 4.0 | 3060 | |
 | Phone 2 | 2B | | | | | |
 | Phone 2 | 4B | | | | | |
 | Low-end test phone | 2B | | | | | |
-| Dell XPS | 2B | | | | | – |
-| Dell XPS | 4B | | | | | – |
+| Dell XPS | 2B | 1067 | 66.2 | 21.0 | 1861 | – |
+| Dell XPS | 4B | 2265 | 20.5 | 9.4 | 4106 | – |
+
+Measured on 2026-12-12, CPU only, 23 prompt tokens, third run of each.
+The low-end test phone could not download a model yet (see below).
+
+Findings from the test, fixed in the spike page:
+
+- After pressing a download button nothing showed for several seconds; the
+  page now shows the download at once.
+- Hugging Face answered `HTTP 429` after about 7 GB from one home address,
+  and a network switch broke a download. Downloads now resume the `.part`
+  file with a `Range` request and retry up to 8 times (server's
+  `Retry-After`, else 2 s, 4 s, 8 s …, at most 5 min). The real app needs
+  the same, and maybe a mirror.
+- The model list kept the old model after a new download, so a "4B" run
+  measured 2B. The page now selects the model that was just downloaded.
+- The WebView's battery value did not change during 5 minutes of load
+  (the phone was at 100 %). A repeat read by hand (78 % → 72 %) is not
+  valid: the screen went off, the app was throttled to 0.3 t/s and only 11
+  runs finished in 7.5 minutes. Repeat with the screen kept on.
+- Finding for the job design (#8): with the screen off, Android throttles
+  the app so much that local model work almost stops. AI jobs on a phone
+  need the app in the foreground or a foreground service, otherwise they
+  belong on another device.
 
 ### Results: speech recognition (#6)
 

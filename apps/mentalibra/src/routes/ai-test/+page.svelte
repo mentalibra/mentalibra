@@ -34,7 +34,14 @@
     text: string;
     word_error_rate: number | null;
   };
-  type Progress = { file: string; done: number; total: number | null };
+  type Progress = {
+    file: string;
+    done: number;
+    total: number | null;
+    attempt: number;
+    waiting_s: number | null;
+    last_error: string | null;
+  };
 
   // Same ten sentences as mentalibra_ai::sentences (made-up names).
   const sentences = [
@@ -113,9 +120,21 @@
   async function download(url: string, file: string) {
     error = "";
     busy = true;
+    // Show at once that something happens: the first bytes can take a while.
+    progress = {
+      file,
+      done: 0,
+      total: null,
+      attempt: 1,
+      waiting_s: null,
+      last_error: null,
+    };
     try {
       await invoke("ai_spike_download", { url, file });
       await refresh();
+      // Select what was just downloaded, not the model picked before.
+      if (file.endsWith(".gguf")) llmModel = file;
+      if (file.endsWith(".bin")) sttModel = file;
     } catch (e) {
       error = String(e);
     } finally {
@@ -250,7 +269,16 @@
           {progress.file}: {mb(progress.done)}{progress.total
             ? ` / ${mb(progress.total)}`
             : ""}
+          {#if progress.attempt > 1}
+            · {t(locale, "attempt")} {progress.attempt}
+          {/if}
         </p>
+        {#if progress.waiting_s != null}
+          <p class="meta">
+            {progress.last_error} · {t(locale, "retryIn")}
+            {progress.waiting_s} s
+          </p>
+        {/if}
       {/if}
     </section>
 

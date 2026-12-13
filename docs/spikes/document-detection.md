@@ -46,8 +46,20 @@ Issue: [#7](https://github.com/mentalibra/mentalibra/issues/7)
 | --- | --- | --- | --- |
 | Phone 1 | | | |
 | Phone 2 | | | |
-| Low-end test phone | | | |
-| Dell XPS (Windows) | | | |
+| Low-end test phone (Mi 8 Lite) | 3855 | ~1750 | – (photo not shown, see below) |
+| Dell XPS (Windows) | 818 | 778 (runs: 722, 761, 778) | 54 % area for a sheet held up to the webcam; photo not shown |
+
+Measured on 2026-12-12 with the nightly build.
+
+- The picked photo and the green box did not show: the app's CSP did not
+  allow `blob:` images. Fixed; the box has to be checked again.
+- The Dell is about 11× slower than the cloud measurement (69 ms). The size
+  optimized release profile is **not** the cause: a release build with the
+  same profile runs at 61 ms per frame on a cloud x86 CPU. Open: repeat on
+  mains power with Windows' "best performance" mode, and check whether
+  tract's AVX2/FMA kernels are used in the Windows build.
+- A photo of a window was taken for a document (32 % area). Expected for a
+  segmentation model without a confidence threshold; M1 needs one.
 
 ## Decision: live preview or after the shot
 
