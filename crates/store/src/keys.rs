@@ -56,6 +56,31 @@ pub struct AreaKey {
     pub secret: Secret,
 }
 
+/// Random symbols in an invitation, worth five bits each.
+pub const INVITATION_SYMBOLS: usize = 15;
+
+/// Lets an invited device find the inviting one.
+#[derive(Clone, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
+pub struct InvitationSecret([u8; INVITATION_SYMBOLS]);
+
+impl InvitationSecret {
+    /// Every symbol is below 32.
+    pub const fn new(symbols: [u8; INVITATION_SYMBOLS]) -> Self {
+        Self(symbols)
+    }
+
+    /// The symbols themselves. Never log or store them.
+    pub const fn expose(&self) -> &[u8; INVITATION_SYMBOLS] {
+        &self.0
+    }
+}
+
+impl fmt::Debug for InvitationSecret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("InvitationSecret(hidden)")
+    }
+}
+
 /// An area document with the key that encrypts it.
 #[derive(Debug, Clone)]
 pub struct KeyedArea {
@@ -131,6 +156,12 @@ pub struct EncryptedArea {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn debug_output_hides_the_invitation() {
+        let secret = InvitationSecret::new([7; INVITATION_SYMBOLS]);
+        assert_eq!(format!("{secret:?}"), "InvitationSecret(hidden)");
+    }
 
     #[test]
     fn debug_output_hides_the_secret() {
