@@ -63,6 +63,7 @@ impl HouseholdDocumentMapper {
                 area_id: ids.private_area_id,
                 member_id: ids.member_id,
             }],
+            recovery: None,
         }
     }
 
@@ -176,6 +177,8 @@ fn household_in(document: &AutoCommit) -> Option<Household> {
         members: entries(document, schema::MEMBERS, member_in),
         devices: entries(document, schema::DEVICES, device_in),
         areas: entries(document, schema::AREAS, area_in),
+        // Recovery sheets are written and read from issue #24 on.
+        recovery: None,
     })
 }
 
@@ -402,6 +405,7 @@ mod tests {
                     area_id: ids.private_area_id,
                     member_id: ids.member_id,
                 }],
+                recovery: None,
             }
         );
     }

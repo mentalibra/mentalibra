@@ -1,0 +1,289 @@
+//! What the setup pages can do: start, found a household, unlock.
+
+use std::path::Path;
+
+use mentalibra_core::{
+    household::{HouseholdDraft, StoreProblem},
+    household_document_mapper::HouseholdDocumentMapper,
+};
+use mentalibra_store::{
+    area_store::AreaStore,
+    household_file_provider::HouseholdFileProvider,
+    household_store::HouseholdStore,
+    key_wrapper::{KeyWrapper, WrongPin},
+    keyring_protector::KeyringProtector,
+    keyring_store::{KeyringStore, LoadedKeyring},
+    keystore_provider::KeystoreProvider,
+    pin_key_deriver::PinKeyDeriver,
+    save_error::SaveError,
+    secret_provider::SecretProvider,
+};
+
+use crate::{
+    clock_provider::ClockProvider,
+    dialog::{HouseholdSummary, InputProblem},
+    session::{OpenHousehold, Session},
+    setup_rules::{SetupRules, SetupState},
+};
+
+/// What the app finds when it starts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StartOutcome {
+    /// Ask for the app PIN.
+    Locked,
+    /// Offer to found or join a household.
+    NoHousehold,
+    Unreadable(StoreProblem),
+}
+
+/// What became of founding a household.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CreateOutcome {
+    Created(HouseholdSummary),
+    Invalid(Vec<InputProblem>),
+}
+
+/// What became of entering the app PIN.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UnlockOutcome {
+    Ready(HouseholdSummary),
+    /// Setup is not finished: go on with the recovery sheet.
+    SheetMissing(HouseholdSummary),
+    WrongPin,
+    Unreadable(StoreProblem),
+}
+
+/// The interactions of the setup pages.
+#[derive(Debug)]
+pub struct SetupInteractors {
+    keyrings: KeyringStore,
+    areas: AreaStore,
+    households: HouseholdStore,
+    session: Session,
+}
+
+impl SetupInteractors {
+    /// Works on the household in `folder`.
+    pub fn new(folder: &Path, keystore: KeystoreProvider) -> Self {
+        let files = HouseholdFileProvider::new(folder);
+        let keyrings = KeyringStore::new(files.clone(), KeyringProtector::new(keystore));
+        let areas = AreaStore::new(files);
+        Self {
+            households: HouseholdStore::new(areas.clone(), keyrings.clone()),
+            keyrings,
+            areas,
+            session: Session::default(),
+        }
+    }
+
+    /// Looks for a household. Loads no documents, to keep the start short.
+    pub fn start(&mut self) -> StartOutcome {
+        match self.keyrings.load_keyring() {
+            LoadedKeyring::Found(keyring) => {
+                self.session.hold_locked_keyring(keyring);
+                StartOutcome::Locked
+            }
+            LoadedKeyring::Missing => StartOutcome::NoHousehold,
+            LoadedKeyring::Unreadable(problem) => StartOutcome::Unreadable(problem),
+        }
+    }
+
+    /// Founds a household with its first member and opens it.
+    ///
+    /// Slow on purpose, like every use of the PIN: run it off the UI thread.
+    pub fn create_household(
+        &mut self,
+        draft: &HouseholdDraft,
+        pin: &str,
+    ) -> Result<CreateOutcome, SaveError> {
+        let draft = match SetupRules::check_input(draft, pin) {
+            Ok(draft) => draft,
+            Err(problems) => return Ok(CreateOutcome::Invalid(problems)),
+        };
+        let keys = SecretProvider::draw_new_household_keys();
+        let now = ClockProvider::read_clock();
+        let documents = HouseholdDocumentMapper::create_household_documents(&draft, &keys.ids, now);
+        let keyring = self
+            .households
+            .persist_household(pin, &keys, documents.clone())?;
+        let household = HouseholdDocumentMapper::read_household(&documents);
+        self.session.open_session(OpenHousehold {
+            keyring,
+            area_keys: vec![keys.family_key, keys.personal_key],
+            documents,
+        });
+        Ok(CreateOutcome::Created(SetupRules::summarize_household(
+            &household,
+        )))
+    }
+
+    /// Opens the household with the app PIN. Slow on purpose.
+    ///
+    /// # Panics
+    /// If [`SetupInteractors::start`] did not find a household before.
+    pub fn unlock_app(&mut self, pin: &str) -> UnlockOutcome {
+        let keyring = self.session.read_locked_keyring();
+        let pin_key = PinKeyDeriver::derive_pin_key(pin, &keyring.pin_parameters);
+        let area_keys = match KeyWrapper::unlock_area_keys(keyring, &pin_key) {
+            Ok(area_keys) => area_keys,
+            Err(WrongPin) => return UnlockOutcome::WrongPin,
+        };
+        let documents = match self.areas.load_areas(&area_keys) {
+            Ok(documents) => documents,
+            Err(problem) => return UnlockOutcome::Unreadable(problem),
+        };
+        let household = HouseholdDocumentMapper::read_household(&documents);
+        let keyring = keyring.clone();
+        self.session.open_session(OpenHousehold {
+            keyring,
+            area_keys,
+            documents,
+        });
+        match SetupRules::determine_setup_state(&household) {
+            SetupState::Ready(summary) => UnlockOutcome::Ready(summary),
+            SetupState::SheetMissing(summary) => UnlockOutcome::SheetMissing(summary),
+        }
+    }
+}
+
+/// The interactions on real files, with every object dropped in between.
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use mentalibra_store::keystore_provider::test_data::memory_keystore;
+    use tempfile::{TempDir, tempdir};
+
+    use super::*;
+
+    const PIN: &str = "123456";
+
+    struct Device {
+        folder: TempDir,
+        keystore: KeystoreProvider,
+    }
+
+    impl Device {
+        fn new() -> Self {
+            Self {
+                folder: tempdir().unwrap(),
+                keystore: memory_keystore(),
+            }
+        }
+
+        fn launch_app(&self) -> SetupInteractors {
+            SetupInteractors::new(self.folder.path(), self.keystore.clone())
+        }
+    }
+
+    fn draft() -> HouseholdDraft {
+        HouseholdDraft {
+            household_name: "Sample household".into(),
+            member_name: "Alex".into(),
+            device_name: "Test phone".into(),
+        }
+    }
+
+    fn summary() -> HouseholdSummary {
+        HouseholdSummary {
+            household_name: "Sample household".into(),
+            member_names: vec!["Alex".into()],
+        }
+    }
+
+    #[test]
+    fn new_device_has_no_household() {
+        assert_eq!(
+            Device::new().launch_app().start(),
+            StartOutcome::NoHousehold
+        );
+    }
+
+    #[test]
+    fn household_opens_with_the_pin_after_a_restart() {
+        let device = Device::new();
+        let created = device.launch_app().create_household(&draft(), PIN).unwrap();
+        assert_eq!(created, CreateOutcome::Created(summary()));
+
+        let mut app = device.launch_app();
+        assert_eq!(app.start(), StartOutcome::Locked);
+        assert_eq!(app.unlock_app(PIN), UnlockOutcome::SheetMissing(summary()));
+        assert_eq!(app.session.read_open_household().documents.len(), 2);
+    }
+
+    #[test]
+    fn wrong_pin_opens_nothing_and_can_be_corrected() {
+        let device = Device::new();
+        device.launch_app().create_household(&draft(), PIN).unwrap();
+
+        let mut app = device.launch_app();
+        app.start();
+        assert_eq!(app.unlock_app("654321"), UnlockOutcome::WrongPin);
+        assert!(!app.session.is_open());
+        assert_eq!(app.unlock_app(PIN), UnlockOutcome::SheetMissing(summary()));
+        assert!(app.session.is_open());
+        // A second tap on the button must not harm.
+        assert_eq!(app.unlock_app(PIN), UnlockOutcome::SheetMissing(summary()));
+    }
+
+    #[test]
+    fn founding_opens_the_household() {
+        let device = Device::new();
+        let mut app = device.launch_app();
+        app.create_household(&draft(), PIN).unwrap();
+        let open = app.session.read_open_household();
+        assert_eq!(open.area_keys.len(), 2);
+        assert_eq!(open.documents.len(), 2);
+    }
+
+    #[test]
+    fn invalid_input_saves_nothing() {
+        let device = Device::new();
+        let mut app = device.launch_app();
+        let outcome = app.create_household(&draft(), "12345").unwrap();
+        assert_eq!(
+            outcome,
+            CreateOutcome::Invalid(vec![InputProblem::PinTooShort])
+        );
+        assert_eq!(fs::read_dir(device.folder.path()).unwrap().count(), 0);
+        assert!(!app.session.is_open());
+    }
+
+    #[test]
+    fn existing_household_is_never_overwritten() {
+        let device = Device::new();
+        let mut app = device.launch_app();
+        app.create_household(&draft(), PIN).unwrap();
+        let mut second = draft();
+        second.household_name = "Other household".into();
+        assert!(matches!(
+            app.create_household(&second, PIN),
+            Err(SaveError::HouseholdExists)
+        ));
+
+        let mut app = device.launch_app();
+        app.start();
+        assert_eq!(app.unlock_app(PIN), UnlockOutcome::SheetMissing(summary()));
+    }
+
+    #[test]
+    fn damaged_files_are_reported() {
+        let device = Device::new();
+        device.launch_app().create_household(&draft(), PIN).unwrap();
+
+        let mut app = device.launch_app();
+        app.start();
+        fs::remove_dir_all(device.folder.path().join("areas")).unwrap();
+        assert!(matches!(
+            app.unlock_app(PIN),
+            UnlockOutcome::Unreadable(StoreProblem::AreaMissing(_))
+        ));
+        assert!(!app.session.is_open());
+
+        fs::write(device.folder.path().join("keyring"), b"").unwrap();
+        assert_eq!(
+            device.launch_app().start(),
+            StartOutcome::Unreadable(StoreProblem::KeyringDamaged)
+        );
+    }
+}

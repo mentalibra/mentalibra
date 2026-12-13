@@ -1,0 +1,22 @@
+[package]
+name = "mentalibra-household"
+description = "Mentalibra: what the app can do with a household, free of any UI"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+mentalibra-core.workspace = true
+mentalibra-store.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+mentalibra-store = { workspace = true, features = ["test-data"] }
+tempfile = "3"
+
+[lints]
+workspace = true

@@ -3285,6 +3285,16 @@ name = "mentalibra-dav"
 version = "0.1.0"
 
 [[package]]
+name = "mentalibra-household"
+version = "0.1.0"
+dependencies = [
+ "mentalibra-core",
+ "mentalibra-store",
+ "serde",
+ "tempfile",
+]
+
+[[package]]
 name = "mentalibra-scan"
 version = "0.1.0"
 dependencies = [

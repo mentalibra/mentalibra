@@ -5,7 +5,7 @@ use mentalibra_core::household::AreaDocument;
 use crate::{
     area_store::AreaStore,
     key_matcher::KeyMatcher,
-    keyring_store::KeyringStore,
+    keyring_store::{KeyringStore, LoadedKeyring},
     keys::{Keyring, NewHouseholdKeys},
     save_error::SaveError,
 };
@@ -24,12 +24,16 @@ impl HouseholdStore {
 
     /// Saves the areas first and the keyring last. If this is interrupted,
     /// there is no keyring yet, and the app correctly finds no household.
+    /// A household that is already there, readable or not, is never replaced.
     pub fn persist_household(
         &self,
         pin: &str,
         keys: &NewHouseholdKeys,
         documents: Vec<AreaDocument>,
     ) -> Result<Keyring, SaveError> {
+        if !matches!(self.keyring.load_keyring(), LoadedKeyring::Missing) {
+            return Err(SaveError::HouseholdExists);
+        }
         let area_keys = [keys.family_key.clone(), keys.personal_key.clone()];
         let mut areas = KeyMatcher::match_keys_to_areas(documents, &area_keys);
         self.areas.save_areas(&mut areas)?;
@@ -82,7 +86,6 @@ mod tests {
         household_file_provider::HouseholdFileProvider,
         key_wrapper::{KeyWrapper, WrongPin},
         keyring_protector::KeyringProtector,
-        keyring_store::LoadedKeyring,
         keys::AreaKey,
         keystore_provider::{
             KeystoreProvider,
@@ -246,6 +249,22 @@ mod tests {
 
         fs::write(device.folder.path().join("keyring"), b"").unwrap();
         assert_eq!(problem(&device), StoreProblem::KeyringDamaged);
+    }
+
+    #[test]
+    fn household_is_not_replaced_even_if_unreadable() {
+        let device = Device::new(memory_keystore());
+        let keys = device.found_household().unwrap();
+        let path = device.folder.path().join("keyring");
+        for content in [fs::read(&path).unwrap(), Vec::new()] {
+            fs::write(&path, &content).unwrap();
+            assert!(matches!(
+                device.found_household(),
+                Err(SaveError::HouseholdExists)
+            ));
+            assert_eq!(fs::read(&path).unwrap(), content);
+            assert!(device.areas().load_area(&keys.family_key).is_ok());
+        }
     }
 
     #[test]
