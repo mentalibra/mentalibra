@@ -1,7 +1,8 @@
 //! Wraps area keys so that only the right PIN or device opens them.
 
+use ed25519_dalek::SigningKey;
 use hkdf::Hkdf;
-use mentalibra_core::household::AreaId;
+use mentalibra_core::household::{AreaId, RecoveryCode, RecoveryWrap, SheetId, Timestamp};
 use sha2::Sha256;
 use x25519_dalek::{PublicKey, SharedSecret, StaticSecret};
 use zeroize::Zeroizing;
@@ -17,6 +18,8 @@ use crate::{
 
 const PIN_CONTEXT: &[u8] = b"mentalibra pin wrap 1";
 const DEVICE_CONTEXT: &[u8] = b"mentalibra device wrap 1";
+const RECOVERY_CONTEXT: &[u8] = b"mentalibra recovery wrap 1";
+const PROOF_CONTEXT: &[u8] = b"mentalibra recovery proof 1";
 
 /// The app PIN does not open the personal key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,6 +28,10 @@ pub struct WrongPin;
 /// The key was wrapped for another device or altered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NotForThisDevice;
+
+/// The code is from another recovery sheet, or the wrapped key was altered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WrongCode;
 
 /// Wraps and unwraps area keys.
 #[derive(Debug)]
@@ -112,11 +119,76 @@ impl KeyWrapper {
             secret,
         })
     }
+
+    /// Wraps the key for whoever holds the recovery sheet with this code.
+    pub fn wrap_with_recovery_code(
+        code: &RecoveryCode,
+        key: &AreaKey,
+        now: Timestamp,
+    ) -> RecoveryWrap {
+        let sheet_id = SheetId::from_bytes(draw_bytes());
+        let salt = draw_bytes();
+        let header = recovery_header(sheet_id, key.area_id, key.version);
+        let wrapping_key = derive_from_code(code, Some(&salt), RECOVERY_CONTEXT);
+        let (nonce, wrapped_key) = aead::seal(&wrapping_key, &header, key.secret.expose());
+        RecoveryWrap {
+            sheet_id,
+            area_id: key.area_id,
+            key_version: key.version,
+            salt,
+            nonce,
+            wrapped_key,
+            proof_public_key: derive_proof_public_key(code),
+            created_at: now,
+        }
+    }
+
+    /// Opens a key wrapped by [`KeyWrapper::wrap_with_recovery_code`].
+    pub fn unwrap_with_recovery_code(
+        code: &RecoveryCode,
+        wrap: &RecoveryWrap,
+    ) -> Result<AreaKey, WrongCode> {
+        let wrapping_key = derive_from_code(code, Some(&wrap.salt), RECOVERY_CONTEXT);
+        let header = recovery_header(wrap.sheet_id, wrap.area_id, wrap.key_version);
+        let secret =
+            open_secret(&wrapping_key, &header, &wrap.nonce, &wrap.wrapped_key).ok_or(WrongCode)?;
+        Ok(AreaKey {
+            area_id: wrap.area_id,
+            version: wrap.key_version,
+            secret,
+        })
+    }
 }
 
 /// Binds the purpose, the area and the version to a wrapped key.
 fn header(context: &[u8], area_id: AreaId, version: u32) -> Vec<u8> {
     [context, &area_id.to_bytes(), &version.to_be_bytes()].concat()
+}
+
+fn recovery_header(sheet_id: SheetId, area_id: AreaId, version: u32) -> Vec<u8> {
+    let mut header = header(RECOVERY_CONTEXT, area_id, version);
+    header.extend(sheet_id.to_bytes());
+    header
+}
+
+/// The code holds 249 random bits, so no slow derivation is needed.
+fn derive_from_code(code: &RecoveryCode, salt: Option<&[u8]>, context: &[u8]) -> Secret {
+    let digits: Zeroizing<String> =
+        Zeroizing::new(code.lines.iter().map(|line| line.digits.as_str()).collect());
+    let mut key = Zeroizing::new([0; 32]);
+    Hkdf::<Sha256>::new(salt, digits.as_bytes())
+        .expand(context, key.as_mut())
+        .expect("32 bytes are within HKDF's limit");
+    Secret::new(*key)
+}
+
+/// Lets a new device prove that it knows the code without sending it. Without
+/// a salt, because that device has nothing but the code.
+fn derive_proof_public_key(code: &RecoveryCode) -> [u8; 32] {
+    let seed = derive_from_code(code, None, PROOF_CONTEXT);
+    SigningKey::from_bytes(seed.expose())
+        .verifying_key()
+        .to_bytes()
 }
 
 /// The key both sides compute, bound to the two public keys involved.
@@ -150,6 +222,8 @@ fn open_secret(
 
 #[cfg(test)]
 mod tests {
+    use mentalibra_core::household::CodeLine;
+
     use super::*;
     use crate::{pin_key_deriver::test_data::cheap_parameters, secret_provider::SecretProvider};
 
@@ -269,5 +343,70 @@ mod tests {
         let other = KeyWrapper::wrap_for_device(&keys.family_key, &public);
         assert_ne!(one.ephemeral_public, other.ephemeral_public);
         assert_ne!(one.ciphertext, other.ciphertext);
+    }
+
+    fn recovery_code() -> RecoveryCode {
+        let digits: String = SecretProvider::draw_recovery_digits()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        RecoveryCode {
+            lines: vec![CodeLine {
+                line_number: 1,
+                digits,
+            }],
+        }
+    }
+
+    const NOW: Timestamp = Timestamp { unix_millis: 5 };
+
+    #[test]
+    fn only_its_own_code_opens_a_recovery_wrap() {
+        let (keys, _) = keyring(&pin_key());
+        let code = recovery_code();
+        let wrap = KeyWrapper::wrap_with_recovery_code(&code, &keys.family_key, NOW);
+        assert_eq!(wrap.created_at, NOW);
+        let opened = KeyWrapper::unwrap_with_recovery_code(&code, &wrap).unwrap();
+        assert_same_key(&opened, &keys.family_key);
+        assert_eq!(
+            KeyWrapper::unwrap_with_recovery_code(&recovery_code(), &wrap).err(),
+            Some(WrongCode)
+        );
+    }
+
+    #[test]
+    fn every_part_of_a_recovery_wrap_is_protected() {
+        let (keys, _) = keyring(&pin_key());
+        let code = recovery_code();
+        let changes: [fn(&mut RecoveryWrap); 6] = [
+            |w| w.sheet_id = SheetId::from_bytes([0; 16]),
+            |w| w.area_id = AreaId::from_bytes([0; 16]),
+            |w| w.key_version += 1,
+            |w| w.salt[0] ^= 1,
+            |w| w.nonce[0] ^= 1,
+            |w| w.wrapped_key[0] ^= 1,
+        ];
+        for (index, change) in changes.into_iter().enumerate() {
+            let mut wrap = KeyWrapper::wrap_with_recovery_code(&code, &keys.family_key, NOW);
+            change(&mut wrap);
+            assert!(
+                KeyWrapper::unwrap_with_recovery_code(&code, &wrap).is_err(),
+                "change {index}"
+            );
+        }
+    }
+
+    #[test]
+    fn proof_key_depends_on_nothing_but_the_code() {
+        let code = recovery_code();
+        let wrap = |code| {
+            let (keys, _) = keyring(&pin_key());
+            KeyWrapper::wrap_with_recovery_code(code, &keys.family_key, NOW)
+        };
+        let (one, again, other) = (wrap(&code), wrap(&code), wrap(&recovery_code()));
+        assert_eq!(one.proof_public_key, again.proof_public_key);
+        assert_ne!(one.proof_public_key, other.proof_public_key);
+        assert_ne!(one.sheet_id, again.sheet_id);
+        assert_ne!(one.salt, again.salt);
     }
 }

@@ -8,7 +8,7 @@ use crate::{
     area_schema as schema,
     household::{
         Area, AreaDocument, AreaId, Device, DeviceId, DevicePublicKeys, Household, HouseholdDraft,
-        HouseholdId, Member, MemberId, NewHouseholdIds, Timestamp,
+        HouseholdId, Member, MemberId, NewHouseholdIds, RecoveryWrap, SheetId, Timestamp,
     },
 };
 
@@ -137,6 +137,12 @@ impl HouseholdDocumentMapper {
         area
     }
 
+    /// Makes a recovery sheet the valid one in the family document.
+    pub fn record_recovery_wrap(mut area: AreaDocument, wrap: &RecoveryWrap) -> AreaDocument {
+        put_recovery(&mut area.document, wrap);
+        area
+    }
+
     /// Brings the changes of both copies of an area together.
     pub fn merge_areas(
         mut mine: AreaDocument,
@@ -177,8 +183,7 @@ fn household_in(document: &AutoCommit) -> Option<Household> {
         members: entries(document, schema::MEMBERS, member_in),
         devices: entries(document, schema::DEVICES, device_in),
         areas: entries(document, schema::AREAS, area_in),
-        // Recovery sheets are written and read from issue #24 on.
-        recovery: None,
+        recovery: recovery_in(document),
     })
 }
 
@@ -205,6 +210,24 @@ fn area_in(document: &AutoCommit, id: &str, entry: &ObjId) -> Option<Area> {
     Some(Area {
         area_id: AreaId::parse(id)?,
         member_id: MemberId::parse(&text(document, entry, schema::MEMBER_ID)?)?,
+    })
+}
+
+fn recovery_in(document: &AutoCommit) -> Option<RecoveryWrap> {
+    let entry = child(document, &ROOT, schema::RECOVERY)?;
+    Some(RecoveryWrap {
+        sheet_id: SheetId::parse(&text(document, &entry, schema::ID)?)?,
+        area_id: AreaId::parse(&text(document, &entry, schema::AREA_ID)?)?,
+        key_version: number(document, &entry, schema::KEY_VERSION)?
+            .try_into()
+            .ok()?,
+        salt: key(document, &entry, schema::SALT)?,
+        nonce: key(document, &entry, schema::NONCE)?,
+        wrapped_key: bytes(document, &entry, schema::WRAPPED_KEY)?,
+        proof_public_key: key(document, &entry, schema::PROOF_KEY)?,
+        created_at: Timestamp {
+            unix_millis: number(document, &entry, schema::CREATED_AT)?,
+        },
     })
 }
 
@@ -250,6 +273,23 @@ fn put_area(document: &mut AutoCommit, area: &Area) {
     );
 }
 
+/// Always a new map: if two devices confirm a sheet at the same time, one of
+/// them wins as a whole.
+fn put_recovery(document: &mut AutoCommit, wrap: &RecoveryWrap) {
+    let entry = document
+        .put_object(ROOT, schema::RECOVERY, ObjType::Map)
+        .expect("a map takes any object");
+    let mut put = |key, value: ScalarValue| put(document, &entry, key, value);
+    put(schema::ID, wrap.sheet_id.to_string().into());
+    put(schema::AREA_ID, wrap.area_id.to_string().into());
+    put(schema::KEY_VERSION, i64::from(wrap.key_version).into());
+    put(schema::SALT, wrap.salt.to_vec().into());
+    put(schema::NONCE, wrap.nonce.to_vec().into());
+    put(schema::WRAPPED_KEY, wrap.wrapped_key.clone().into());
+    put(schema::PROOF_KEY, wrap.proof_public_key.to_vec().into());
+    put(schema::CREATED_AT, wrap.created_at.unix_millis.into());
+}
+
 // Writing: only ever to maps found or created here, which Automerge accepts.
 
 fn put(document: &mut AutoCommit, map: &ObjId, key: &str, value: impl Into<ScalarValue>) {
@@ -288,12 +328,12 @@ fn number(document: &AutoCommit, map: &ObjId, key: &str) -> Option<i64> {
     scalar(document, map, key)?.as_i64()
 }
 
-fn key(document: &AutoCommit, map: &ObjId, key: &str) -> Option<[u8; 32]> {
-    scalar(document, map, key)?
-        .into_bytes()
-        .ok()?
-        .try_into()
-        .ok()
+fn key<const N: usize>(document: &AutoCommit, map: &ObjId, key: &str) -> Option<[u8; N]> {
+    bytes(document, map, key)?.try_into().ok()
+}
+
+fn bytes(document: &AutoCommit, map: &ObjId, key: &str) -> Option<Vec<u8>> {
+    scalar(document, map, key)?.into_bytes().ok()
 }
 
 fn child(document: &AutoCommit, parent: &ObjId, key: &str) -> Option<ObjId> {
@@ -347,6 +387,19 @@ pub(crate) mod test_data {
         }
     }
 
+    pub fn recovery(number: u8) -> RecoveryWrap {
+        RecoveryWrap {
+            sheet_id: SheetId::from_bytes([number; 16]),
+            area_id: ids().family_area_id,
+            key_version: 3,
+            salt: [number + 1; 32],
+            nonce: [number + 2; 24],
+            wrapped_key: vec![number + 3; 48],
+            proof_public_key: [number + 4; 32],
+            created_at: NOW,
+        }
+    }
+
     pub fn device(number: u8) -> Device {
         Device {
             device_id: DeviceId::from_bytes([number; 16]),
@@ -368,6 +421,49 @@ mod tests {
     use crate::area_codec::AreaCodec;
 
     type Mapper = HouseholdDocumentMapper;
+
+    fn family() -> AreaDocument {
+        Mapper::create_household_documents(&draft(), &ids(), NOW).remove(0)
+    }
+
+    fn recovery_of(area: AreaDocument) -> Option<RecoveryWrap> {
+        Mapper::read_household(&[area]).recovery
+    }
+
+    #[test]
+    fn newest_recovery_wrap_is_read_back() {
+        assert_eq!(recovery_of(family()), None);
+        let mut area = family();
+        for number in [1, 10] {
+            area = Mapper::record_recovery_wrap(area, &recovery(number));
+            assert_eq!(recovery_of(area.clone()), Some(recovery(number)));
+        }
+    }
+
+    #[test]
+    fn recovery_wraps_confirmed_at_the_same_time_never_mix() {
+        let mut one = family();
+        let other = AreaDocument {
+            area_id: one.area_id,
+            document: one.document.fork(),
+        };
+        let one = Mapper::record_recovery_wrap(one, &recovery(1));
+        let other = Mapper::record_recovery_wrap(other, &recovery(10));
+        let merged = recovery_of(Mapper::merge_areas(one.clone(), other.clone()).unwrap());
+        assert!([Some(recovery(1)), Some(recovery(10))].contains(&merged));
+        let swapped = recovery_of(Mapper::merge_areas(other, one).unwrap());
+        assert_eq!(merged, swapped);
+    }
+
+    #[test]
+    fn incomplete_recovery_wrap_does_not_count() {
+        for key in [schema::SALT, schema::KEY_VERSION, schema::WRAPPED_KEY] {
+            let mut area = Mapper::record_recovery_wrap(family(), &recovery(1));
+            let (_, entry) = area.document.get(ROOT, schema::RECOVERY).unwrap().unwrap();
+            area.document.delete(&entry, key).unwrap();
+            assert_eq!(recovery_of(area), None, "{key}");
+        }
+    }
 
     fn documents() -> (AreaDocument, AreaDocument) {
         let mut areas = Mapper::create_household_documents(&draft(), &ids(), NOW);

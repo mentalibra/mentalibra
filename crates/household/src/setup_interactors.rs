@@ -67,8 +67,8 @@ pub struct SetupInteractors {
 }
 
 impl SetupInteractors {
-    /// Works on the household in `folder`.
-    pub fn new(folder: &Path, keystore: KeystoreProvider) -> Self {
+    /// Works on the household in `folder` and opens it in `session`.
+    pub fn new(folder: &Path, keystore: KeystoreProvider, session: Session) -> Self {
         let files = HouseholdFileProvider::new(folder);
         let keyrings = KeyringStore::new(files.clone(), KeyringProtector::new(keystore));
         let areas = AreaStore::new(files);
@@ -76,7 +76,7 @@ impl SetupInteractors {
             households: HouseholdStore::new(areas.clone(), keyrings.clone()),
             keyrings,
             areas,
-            session: Session::default(),
+            session,
         }
     }
 
@@ -128,7 +128,7 @@ impl SetupInteractors {
     pub fn unlock_app(&mut self, pin: &str) -> UnlockOutcome {
         let keyring = self.session.read_locked_keyring();
         let pin_key = PinKeyDeriver::derive_pin_key(pin, &keyring.pin_parameters);
-        let area_keys = match KeyWrapper::unlock_area_keys(keyring, &pin_key) {
+        let area_keys = match KeyWrapper::unlock_area_keys(&keyring, &pin_key) {
             Ok(area_keys) => area_keys,
             Err(WrongPin) => return UnlockOutcome::WrongPin,
         };
@@ -137,7 +137,6 @@ impl SetupInteractors {
             Err(problem) => return UnlockOutcome::Unreadable(problem),
         };
         let household = HouseholdDocumentMapper::read_household(&documents);
-        let keyring = keyring.clone();
         self.session.open_session(OpenHousehold {
             keyring,
             area_keys,
@@ -150,37 +149,35 @@ impl SetupInteractors {
     }
 }
 
-/// The interactions on real files, with every object dropped in between.
+/// A device with made-up data, also for the tests of other interactors.
 #[cfg(test)]
-mod tests {
-    use std::fs;
-
+pub(crate) mod test_data {
     use mentalibra_store::keystore_provider::test_data::memory_keystore;
     use tempfile::{TempDir, tempdir};
 
     use super::*;
 
-    const PIN: &str = "123456";
+    pub const PIN: &str = "123456";
 
-    struct Device {
-        folder: TempDir,
+    pub struct TestDevice {
+        pub folder: TempDir,
         keystore: KeystoreProvider,
     }
 
-    impl Device {
-        fn new() -> Self {
+    impl TestDevice {
+        pub fn new() -> Self {
             Self {
                 folder: tempdir().unwrap(),
                 keystore: memory_keystore(),
             }
         }
 
-        fn launch_app(&self) -> SetupInteractors {
-            SetupInteractors::new(self.folder.path(), self.keystore.clone())
+        pub fn launch_app(&self, session: &Session) -> SetupInteractors {
+            SetupInteractors::new(self.folder.path(), self.keystore.clone(), session.clone())
         }
     }
 
-    fn draft() -> HouseholdDraft {
+    pub fn draft() -> HouseholdDraft {
         HouseholdDraft {
             household_name: "Sample household".into(),
             member_name: "Alex".into(),
@@ -188,28 +185,40 @@ mod tests {
         }
     }
 
-    fn summary() -> HouseholdSummary {
+    pub fn summary() -> HouseholdSummary {
         HouseholdSummary {
             household_name: "Sample household".into(),
             member_names: vec!["Alex".into()],
         }
     }
+}
+
+/// The interactions on real files, with every object dropped in between.
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::{test_data::*, *};
+
+    fn launch(device: &TestDevice) -> SetupInteractors {
+        device.launch_app(&Session::default())
+    }
 
     #[test]
     fn new_device_has_no_household() {
         assert_eq!(
-            Device::new().launch_app().start(),
+            launch(&TestDevice::new()).start(),
             StartOutcome::NoHousehold
         );
     }
 
     #[test]
     fn household_opens_with_the_pin_after_a_restart() {
-        let device = Device::new();
-        let created = device.launch_app().create_household(&draft(), PIN).unwrap();
+        let device = TestDevice::new();
+        let created = launch(&device).create_household(&draft(), PIN).unwrap();
         assert_eq!(created, CreateOutcome::Created(summary()));
 
-        let mut app = device.launch_app();
+        let mut app = launch(&device);
         assert_eq!(app.start(), StartOutcome::Locked);
         assert_eq!(app.unlock_app(PIN), UnlockOutcome::SheetMissing(summary()));
         assert_eq!(app.session.read_open_household().documents.len(), 2);
@@ -217,10 +226,10 @@ mod tests {
 
     #[test]
     fn wrong_pin_opens_nothing_and_can_be_corrected() {
-        let device = Device::new();
-        device.launch_app().create_household(&draft(), PIN).unwrap();
+        let device = TestDevice::new();
+        launch(&device).create_household(&draft(), PIN).unwrap();
 
-        let mut app = device.launch_app();
+        let mut app = launch(&device);
         app.start();
         assert_eq!(app.unlock_app("654321"), UnlockOutcome::WrongPin);
         assert!(!app.session.is_open());
@@ -232,8 +241,8 @@ mod tests {
 
     #[test]
     fn founding_opens_the_household() {
-        let device = Device::new();
-        let mut app = device.launch_app();
+        let device = TestDevice::new();
+        let mut app = launch(&device);
         app.create_household(&draft(), PIN).unwrap();
         let open = app.session.read_open_household();
         assert_eq!(open.area_keys.len(), 2);
@@ -242,8 +251,8 @@ mod tests {
 
     #[test]
     fn invalid_input_saves_nothing() {
-        let device = Device::new();
-        let mut app = device.launch_app();
+        let device = TestDevice::new();
+        let mut app = launch(&device);
         let outcome = app.create_household(&draft(), "12345").unwrap();
         assert_eq!(
             outcome,
@@ -255,8 +264,8 @@ mod tests {
 
     #[test]
     fn existing_household_is_never_overwritten() {
-        let device = Device::new();
-        let mut app = device.launch_app();
+        let device = TestDevice::new();
+        let mut app = launch(&device);
         app.create_household(&draft(), PIN).unwrap();
         let mut second = draft();
         second.household_name = "Other household".into();
@@ -265,17 +274,17 @@ mod tests {
             Err(SaveError::HouseholdExists)
         ));
 
-        let mut app = device.launch_app();
+        let mut app = launch(&device);
         app.start();
         assert_eq!(app.unlock_app(PIN), UnlockOutcome::SheetMissing(summary()));
     }
 
     #[test]
     fn damaged_files_are_reported() {
-        let device = Device::new();
-        device.launch_app().create_household(&draft(), PIN).unwrap();
+        let device = TestDevice::new();
+        launch(&device).create_household(&draft(), PIN).unwrap();
 
-        let mut app = device.launch_app();
+        let mut app = launch(&device);
         app.start();
         fs::remove_dir_all(device.folder.path().join("areas")).unwrap();
         assert!(matches!(
@@ -286,7 +295,7 @@ mod tests {
 
         fs::write(device.folder.path().join("keyring"), b"").unwrap();
         assert_eq!(
-            device.launch_app().start(),
+            launch(&device).start(),
             StartOutcome::Unreadable(StoreProblem::KeyringDamaged)
         );
     }

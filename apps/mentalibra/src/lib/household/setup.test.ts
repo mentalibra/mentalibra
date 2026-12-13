@@ -24,11 +24,10 @@ describe("pageAfterStart", () => {
 });
 
 describe("pageAfterCreate", () => {
-  it("goes on once the household exists", () => {
+  it("goes on with the recovery sheet", () => {
     expect(pageAfterCreate({ kind: "Created", value: household })).toEqual({
-      name: "today",
+      name: "recoverySheet",
       household,
-      sheetMissing: true,
     });
   });
 
@@ -44,13 +43,11 @@ describe("pageAfterUnlock", () => {
     expect(pageAfterUnlock({ kind: "Ready", value: household })).toEqual({
       name: "today",
       household,
-      sheetMissing: false,
     });
     expect(pageAfterUnlock({ kind: "SheetMissing", value: household })).toEqual(
       {
-        name: "today",
+        name: "recoverySheet",
         household,
-        sheetMissing: true,
       },
     );
   });

@@ -3,6 +3,8 @@
 use serde::Serialize;
 
 mod ai_spike;
+mod interactors;
+mod recovery;
 mod scan_spike;
 mod setup;
 mod sync_spike;
@@ -34,13 +36,15 @@ pub fn run() {
         .manage(ai_spike::AiState::default())
         .manage(scan_spike::ScanState::default())
         .manage(sync_spike::SpikeState::default())
-        .manage(setup::Setup::default())
+        .manage(interactors::SharedInteractors::default())
         .invoke_handler(tauri::generate_handler![
             app_info,
             ai_spike::ai_spike_info,
             ai_spike::ai_spike_download,
             ai_spike::ai_spike_llm,
             ai_spike::ai_spike_stt,
+            recovery::create_recovery_sheet,
+            recovery::verify_test_line,
             scan_spike::scan_spike_benchmark,
             scan_spike::scan_spike_detect,
             setup::create_household,

@@ -1,5 +1,7 @@
 //! The source of randomness: the operating system.
 
+use std::iter;
+
 use ed25519_dalek::SigningKey;
 use mentalibra_core::household::{
     AreaId, DeviceId, DevicePublicKeys, HouseholdId, MemberId, NewHouseholdIds,
@@ -10,6 +12,9 @@ use crate::keys::{AreaKey, DeviceSecrets, NewHouseholdKeys, PinParameters, Secre
 
 /// Version of an area's first key.
 const FIRST_KEY_VERSION: u32 = 1;
+
+/// Five lines of 15 digits.
+const RECOVERY_DIGITS: usize = 75;
 
 /// Draws keys, identifiers and salts.
 #[derive(Debug)]
@@ -53,6 +58,18 @@ impl SecretProvider {
             lanes: 4,
         }
     }
+
+    /// Random digits for a recovery code: 75 of them hold 249 bits.
+    pub fn draw_recovery_digits() -> [u8; RECOVERY_DIGITS] {
+        let fair_digits = iter::repeat_with(draw_bytes::<RECOVERY_DIGITS>)
+            .flatten()
+            .filter_map(fair_digit);
+        let mut digits = [0; RECOVERY_DIGITS];
+        for (digit, drawn) in digits.iter_mut().zip(fair_digits) {
+            *digit = drawn;
+        }
+        digits
+    }
 }
 
 fn draw_area_key(area_id: AreaId) -> AreaKey {
@@ -61,6 +78,12 @@ fn draw_area_key(area_id: AreaId) -> AreaKey {
         version: FIRST_KEY_VERSION,
         secret: Secret::new(draw_bytes()),
     }
+}
+
+/// A digit from a random byte. 250 to 255 give none: they would make the
+/// digits 0 to 5 more likely than the rest.
+fn fair_digit(byte: u8) -> Option<u8> {
+    (byte < 250).then_some(byte % 10)
 }
 
 /// Random bytes for a key, nonce, salt or identifier.
@@ -78,6 +101,35 @@ mod tests {
     use std::collections::HashSet;
 
     use super::*;
+
+    #[test]
+    fn each_digit_has_the_same_number_of_bytes() {
+        for digit in 0..10 {
+            let bytes = (0..=u8::MAX).filter(|&byte| fair_digit(byte) == Some(digit));
+            assert_eq!(bytes.count(), 25, "{digit}");
+        }
+    }
+
+    #[test]
+    fn every_recovery_digit_is_equally_likely() {
+        let draws = 4_000;
+        let mut counts = [0_u32; 10];
+        for _ in 0..draws {
+            for digit in SecretProvider::draw_recovery_digits() {
+                counts[usize::from(digit)] += 1;
+            }
+        }
+        // 30,000 of each digit are expected, with a standard deviation of 164.
+        // Taking any byte modulo 10 would give 30,469 and 29,297.
+        assert!(
+            counts.iter().all(|count| count.abs_diff(30_000) < 1_200),
+            "{counts:?}"
+        );
+        assert_ne!(
+            SecretProvider::draw_recovery_digits(),
+            SecretProvider::draw_recovery_digits()
+        );
+    }
 
     #[test]
     fn nothing_is_drawn_twice() {

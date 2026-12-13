@@ -108,6 +108,38 @@ pub struct Household {
     pub recovery: Option<RecoveryWrap>,
 }
 
+/// The secret printed on a recovery sheet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecoveryCode {
+    pub lines: Vec<CodeLine>,
+}
+
+/// A numbered line of a recovery code.
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct CodeLine {
+    pub line_number: u8,
+    pub digits: String,
+}
+
+/// A line the user copied from the sheet.
+#[derive(Clone, PartialEq, Eq, Deserialize)]
+pub struct TestLine {
+    pub line_number: u8,
+    pub digits: String,
+}
+
+impl fmt::Debug for CodeLine {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "CodeLine({}, hidden)", self.line_number)
+    }
+}
+
+impl fmt::Debug for TestLine {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "TestLine({}, hidden)", self.line_number)
+    }
+}
+
 /// The family key, wrapped so that the code on the recovery sheet opens it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecoveryWrap {
@@ -171,6 +203,20 @@ pub enum StoreProblem {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn debug_output_hides_the_code() {
+        let line = CodeLine {
+            line_number: 2,
+            digits: "123".into(),
+        };
+        let typed = TestLine {
+            line_number: 3,
+            digits: "123".into(),
+        };
+        assert_eq!(format!("{line:?}"), "CodeLine(2, hidden)");
+        assert_eq!(format!("{typed:?}"), "TestLine(3, hidden)");
+    }
 
     #[test]
     fn id_survives_text_form() {

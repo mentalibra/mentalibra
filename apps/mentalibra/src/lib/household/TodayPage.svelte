@@ -6,9 +6,8 @@
   import type { HouseholdSummary } from "./setup.ts";
 
   type AppInfo = { version: string; core_version: string };
-  type Props = { household: HouseholdSummary; sheetMissing: boolean };
 
-  let { household, sheetMissing }: Props = $props();
+  let { household }: { household: HouseholdSummary } = $props();
 
   const locale = pickLocale(navigator.language);
   let info = $state<AppInfo | null>(null);
@@ -23,9 +22,6 @@
 <PageFrame title={t(locale, greetingKey(new Date()))}>
   <p>{household.household_name}: {household.member_names.join(", ")}</p>
   <p>{t(locale, "nothingToday")}</p>
-  {#if sheetMissing}
-    <p role="note">{t(locale, "sheetMissing")}</p>
-  {/if}
 
   <footer>
     {#if info}
