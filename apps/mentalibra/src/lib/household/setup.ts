@@ -47,7 +47,8 @@ export type Page =
   | { name: "setup" }
   | { name: "unlock" }
   | { name: "storageProblem"; problem: StoreProblem }
-  | { name: "today"; household: HouseholdSummary; sheetMissing: boolean };
+  | { name: "recoverySheet"; household: HouseholdSummary }
+  | { name: "today"; household: HouseholdSummary };
 
 export const startApp = () => invoke<StartOutcome>("start_app");
 
@@ -71,10 +72,8 @@ export function pageAfterStart(outcome: StartOutcome): Page {
 
 /** The next page, or null to stay and show what is wrong with the input. */
 export function pageAfterCreate(outcome: CreateOutcome): Page | null {
-  // The recovery sheet page comes with issue #24. Until then, Today says that
-  // the sheet is missing.
   return outcome.kind === "Created"
-    ? { name: "today", household: outcome.value, sheetMissing: true }
+    ? { name: "recoverySheet", household: outcome.value }
     : null;
 }
 
@@ -82,9 +81,9 @@ export function pageAfterCreate(outcome: CreateOutcome): Page | null {
 export function pageAfterUnlock(outcome: UnlockOutcome): Page | null {
   switch (outcome.kind) {
     case "Ready":
-      return { name: "today", household: outcome.value, sheetMissing: false };
+      return { name: "today", household: outcome.value };
     case "SheetMissing":
-      return { name: "today", household: outcome.value, sheetMissing: true };
+      return { name: "recoverySheet", household: outcome.value };
     case "WrongPin":
       return null;
     case "Unreadable":

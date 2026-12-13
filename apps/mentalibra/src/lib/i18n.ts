@@ -129,8 +129,34 @@ export const messages = {
       "Your household was saved by a newer version of Mentalibra. Please update the app.",
     nothingChanged: "Mentalibra has not deleted or changed anything.",
     tryAgain: "Try again",
-    sheetMissing:
-      "There is no recovery sheet for this household yet. Until you can create one, do not keep anything here that you cannot afford to lose.",
+    sheetTitle: "Recovery sheet",
+    sheetPurpose:
+      "The recovery sheet helps if nobody in your household can unlock the app anymore. Without it, your data would be lost for good.",
+    sheetPaper: "It only exists on paper. Have a pen ready, or a printer.",
+    createSheet: "Create recovery sheet",
+    sheetHousehold: "Household",
+    sheetNumber: "Sheet",
+    sheetCreated: "Created on",
+    sheetKeepSafe:
+      "Keep this sheet like an important document. Together with a device of the household, it opens your family’s data.",
+    sheetNotSaved:
+      "Mentalibra does not save these digits. If you close the app before confirming the sheet, you will get a new one and this one is worthless.",
+    sheetPrintNote:
+      "When printing, your system may keep a temporary copy. Copying the digits by hand avoids that.",
+    printSheet: "Print",
+    sheetCopied: "I have the sheet on paper",
+    testLineTitle: "Confirm the recovery sheet",
+    testLineIntro:
+      "Type one line from your paper. This makes sure that your sheet can be read.",
+    testLine: "Line",
+    lineTypo:
+      "This line has a typo. Compare it with your paper digit by digit.",
+    lineMismatch:
+      "This line is from another sheet. Check the sheet number on your paper.",
+    sheetNotConfirmed:
+      "The confirmation could not be saved on this device. Check the free storage and try again.",
+    confirmSheet: "Confirm",
+    showSheetAgain: "Show the sheet again",
   },
   de: {
     night: "Gute Nacht",
@@ -261,8 +287,35 @@ export const messages = {
       "Dein Haushalt wurde mit einer neueren Version von Mentalibra gespeichert. Bitte aktualisiere die App.",
     nothingChanged: "Mentalibra hat nichts gelöscht oder verändert.",
     tryAgain: "Erneut versuchen",
-    sheetMissing:
-      "Für diesen Haushalt gibt es noch kein Notfallblatt. Speichere hier nichts, was du nicht verlieren darfst, bis du eines erstellen kannst.",
+    sheetTitle: "Notfallblatt",
+    sheetPurpose:
+      "Das Notfallblatt hilft, wenn niemand in deinem Haushalt die App noch entsperren kann. Ohne das Blatt wären eure Daten dann endgültig verloren.",
+    sheetPaper:
+      "Es gibt das Blatt nur auf Papier. Lege einen Stift bereit oder nutze einen Drucker.",
+    createSheet: "Notfallblatt erstellen",
+    sheetHousehold: "Haushalt",
+    sheetNumber: "Blatt",
+    sheetCreated: "Erstellt am",
+    sheetKeepSafe:
+      "Bewahre dieses Blatt wie ein wichtiges Dokument auf. Zusammen mit einem Gerät des Haushalts öffnet es die Daten deiner Familie.",
+    sheetNotSaved:
+      "Mentalibra speichert diese Ziffern nicht. Schließt du die App, bevor du das Blatt bestätigt hast, bekommst du ein neues, und dieses ist wertlos.",
+    sheetPrintNote:
+      "Beim Drucken kann dein System eine Zwischenkopie behalten. Schreibst du die Ziffern von Hand ab, passiert das nicht.",
+    printSheet: "Drucken",
+    sheetCopied: "Ich habe das Blatt auf Papier",
+    testLineTitle: "Notfallblatt bestätigen",
+    testLineIntro:
+      "Tippe eine Zeile von deinem Papier ab. So ist sicher, dass das Blatt lesbar ist.",
+    testLine: "Zeile",
+    lineTypo:
+      "In dieser Zeile steckt ein Tippfehler. Vergleiche sie Ziffer für Ziffer mit deinem Papier.",
+    lineMismatch:
+      "Diese Zeile gehört zu einem anderen Blatt. Prüfe die Blattnummer auf deinem Papier.",
+    sheetNotConfirmed:
+      "Die Bestätigung konnte auf diesem Gerät nicht gespeichert werden. Prüfe den freien Speicherplatz und versuche es noch einmal.",
+    confirmSheet: "Bestätigen",
+    showSheetAgain: "Blatt noch einmal zeigen",
   },
 } as const;
 

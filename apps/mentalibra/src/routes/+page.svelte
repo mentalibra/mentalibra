@@ -1,10 +1,11 @@
 <script lang="ts">
-  import { current } from "#lib/setup/current-page.svelte.ts";
-  import { pageAfterStart, startApp } from "#lib/setup/setup.ts";
-  import SetupPage from "#lib/setup/SetupPage.svelte";
-  import StorageProblemPage from "#lib/setup/StorageProblemPage.svelte";
-  import TodayPage from "#lib/setup/TodayPage.svelte";
-  import UnlockPage from "#lib/setup/UnlockPage.svelte";
+  import { current } from "#lib/household/current-page.svelte.ts";
+  import { pageAfterStart, startApp } from "#lib/household/setup.ts";
+  import RecoverySheetPage from "#lib/household/RecoverySheetPage.svelte";
+  import SetupPage from "#lib/household/SetupPage.svelte";
+  import StorageProblemPage from "#lib/household/StorageProblemPage.svelte";
+  import TodayPage from "#lib/household/TodayPage.svelte";
+  import UnlockPage from "#lib/household/UnlockPage.svelte";
 
   const page = $derived(current.page);
 
@@ -24,6 +25,8 @@
   <UnlockPage />
 {:else if page.name === "storageProblem"}
   <StorageProblemPage problem={page.problem} />
+{:else if page.name === "recoverySheet"}
+  <RecoverySheetPage household={page.household} />
 {:else if page.name === "today"}
-  <TodayPage household={page.household} sheetMissing={page.sheetMissing} />
+  <TodayPage household={page.household} />
 {/if}

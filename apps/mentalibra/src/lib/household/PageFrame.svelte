@@ -38,12 +38,18 @@
     font: inherit;
     font-weight: 600;
     min-height: 3rem;
-    margin-top: 1.75rem;
+    margin: 1.75rem 0.75rem 0 0;
     padding: 0.6rem 1.4rem;
     border: 0;
     border-radius: 0.4rem;
     color: #ffffff;
     background: #24515c;
+  }
+
+  main :global(button.quiet) {
+    color: inherit;
+    background: transparent;
+    border: 1px solid currentColor;
   }
 
   main :global(button:disabled) {
