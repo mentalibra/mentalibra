@@ -19,6 +19,21 @@ pub struct RecoverySheet {
     pub lines: Vec<CodeLine>,
 }
 
+/// An invitation to show to the invited device.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ShareableInvitation {
+    pub invitation_code: String,
+    pub qr_image: QrImage,
+    pub expires_at: Timestamp,
+}
+
+/// A QR code: `size` rows of `size` modules, `true` for dark ones.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct QrImage {
+    pub size: usize,
+    pub modules: Vec<bool>,
+}
+
 /// Why a household cannot be founded with this input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum InputProblem {

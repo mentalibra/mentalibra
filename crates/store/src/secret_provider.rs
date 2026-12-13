@@ -8,7 +8,9 @@ use mentalibra_core::household::{
 };
 use x25519_dalek::{PublicKey, StaticSecret};
 
-use crate::keys::{AreaKey, DeviceSecrets, NewHouseholdKeys, PinParameters, Secret};
+use crate::keys::{
+    AreaKey, DeviceSecrets, InvitationSecret, NewHouseholdKeys, PinParameters, Secret,
+};
 
 /// Version of an area's first key.
 const FIRST_KEY_VERSION: u32 = 1;
@@ -57,6 +59,11 @@ impl SecretProvider {
             iterations: 3,
             lanes: 4,
         }
+    }
+
+    /// The secret of a new invitation.
+    pub fn draw_invitation_secret() -> InvitationSecret {
+        InvitationSecret::new(draw_bytes().map(|byte| byte % 32))
     }
 
     /// Random digits for a recovery code: 75 of them hold 249 bits.
@@ -108,6 +115,15 @@ mod tests {
             let bytes = (0..=u8::MAX).filter(|&byte| fair_digit(byte) == Some(digit));
             assert_eq!(bytes.count(), 25, "{digit}");
         }
+    }
+
+    #[test]
+    fn invitation_secrets_use_every_symbol() {
+        let symbols: HashSet<u8> = (0..200)
+            .flat_map(|_| *SecretProvider::draw_invitation_secret().expose())
+            .collect();
+        // 3,000 draws miss one of 32 symbols with a chance below 10^-38.
+        assert_eq!(symbols, (0..32).collect());
     }
 
     #[test]
