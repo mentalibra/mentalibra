@@ -1,0 +1,117 @@
+//! Data types for keys: plain data without behaviour.
+
+use std::fmt;
+
+use mentalibra_core::household::{AreaId, DeviceId, NewHouseholdIds};
+use serde::{Deserialize, Serialize};
+use zeroize::{Zeroize, ZeroizeOnDrop};
+
+use crate::aead::NONCE_LENGTH;
+
+/// 32 secret bytes. Overwritten when dropped and never printed.
+#[derive(Clone, Zeroize, ZeroizeOnDrop, Serialize, Deserialize)]
+pub struct Secret([u8; 32]);
+
+impl Secret {
+    pub const fn new(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+
+    /// The bytes themselves. Never log or store them unencrypted.
+    pub const fn expose(&self) -> &[u8; 32] {
+        &self.0
+    }
+}
+
+impl fmt::Debug for Secret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Secret(hidden)")
+    }
+}
+
+/// Everything drawn at random when a household is founded.
+#[derive(Debug, Clone)]
+pub struct NewHouseholdKeys {
+    pub ids: NewHouseholdIds,
+    pub device_secrets: DeviceSecrets,
+    pub family_key: AreaKey,
+    pub personal_key: AreaKey,
+}
+
+/// The secret halves of a device's two key pairs.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeviceSecrets {
+    /// Proves the device's identity when it connects (iroh).
+    pub endpoint: Secret,
+    /// Opens area keys wrapped for the device (X25519).
+    pub sealing: Secret,
+}
+
+/// Encrypts one area.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AreaKey {
+    pub area_id: AreaId,
+    /// Counts up whenever the key of the area is replaced.
+    pub version: u32,
+    pub secret: Secret,
+}
+
+/// Derived from the app PIN.
+#[derive(Debug, Clone)]
+pub struct PinKey(pub Secret);
+
+/// How the key is derived from the PIN (Argon2id).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PinParameters {
+    pub salt: [u8; 16],
+    pub memory_kib: u32,
+    pub iterations: u32,
+    pub lanes: u32,
+}
+
+/// The keys of this device.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Keyring {
+    pub device_id: DeviceId,
+    pub device_secrets: DeviceSecrets,
+    pub family_key: AreaKey,
+    pub personal_key_wrapped: PinWrappedKey,
+    pub pin_parameters: PinParameters,
+}
+
+/// An area key that only the app PIN opens.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PinWrappedKey {
+    pub area_id: AreaId,
+    pub version: u32,
+    pub nonce: [u8; NONCE_LENGTH],
+    pub ciphertext: Vec<u8>,
+}
+
+/// An area key that only one device opens.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WrappedKey {
+    pub area_id: AreaId,
+    pub version: u32,
+    /// Public half of the key pair used for this one wrapping.
+    pub ephemeral_public: [u8; 32],
+    pub nonce: [u8; NONCE_LENGTH],
+    pub ciphertext: Vec<u8>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debug_output_hides_the_secret() {
+        let key = AreaKey {
+            area_id: AreaId::from_bytes([1; 16]),
+            version: 1,
+            secret: Secret::new([0xab; 32]),
+        };
+        let printed = format!("{key:?}");
+        assert!(printed.contains("Secret(hidden)"), "{printed}");
+        assert!(!printed.contains("171"), "{printed}");
+    }
+}
