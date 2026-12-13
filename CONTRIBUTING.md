@@ -15,6 +15,7 @@ The project language is **English**: code, comments, commit messages, issues, pu
 - **Test first:** new core logic comes with tests. `cargo mutants` shows whether the tests really catch bugs.
 - **No real family data** in tests, examples or issues. Test data is generated.
 - **Logic belongs in the core:** domain rules go into `crates/core` (no I/O, deterministic), not into the UI.
+- **Pages only show and ask:** a page (`…Page.svelte`) shows data and calls an interaction (`…Interactors` in Rust). Each outcome of the interaction leads to one page.
 - **Think of cheap devices:** use memory and CPU sparingly; the app must be fully usable without AI.
 - **Record decisions:** architecture decisions as a short file in `docs/adr/`.
 

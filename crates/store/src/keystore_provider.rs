@@ -102,8 +102,8 @@ const ENTRY_OPTIONS: &[(&str, &str)] = &[("persistence", "Local")];
 #[cfg(not(windows))]
 const ENTRY_OPTIONS: &[(&str, &str)] = &[];
 
-#[cfg(test)]
-pub(crate) mod test_data {
+#[cfg(any(test, feature = "test-data"))]
+pub mod test_data {
     use super::*;
 
     /// A key store that lives in memory.

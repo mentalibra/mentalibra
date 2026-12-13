@@ -3259,7 +3259,9 @@ dependencies = [
  "memory-stats",
  "mentalibra-ai",
  "mentalibra-core",
+ "mentalibra-household",
  "mentalibra-scan",
+ "mentalibra-store",
  "mentalibra-sync",
  "serde",
  "serde_json",
@@ -3283,6 +3285,16 @@ dependencies = [
 [[package]]
 name = "mentalibra-dav"
 version = "0.1.0"
+
+[[package]]
+name = "mentalibra-household"
+version = "0.1.0"
+dependencies = [
+ "mentalibra-core",
+ "mentalibra-store",
+ "serde",
+ "tempfile",
+]
 
 [[package]]
 name = "mentalibra-scan"

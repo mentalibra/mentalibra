@@ -55,6 +55,11 @@ id_type!(
     AreaId
 );
 
+id_type!(
+    /// Identifies a printed recovery sheet.
+    SheetId
+);
+
 /// A point in time in milliseconds since 1970-01-01 UTC.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Timestamp {
@@ -62,7 +67,7 @@ pub struct Timestamp {
 }
 
 /// What the user typed to found a household. Never stored.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct HouseholdDraft {
     pub household_name: String,
     pub member_name: String,
@@ -99,6 +104,22 @@ pub struct Household {
     pub devices: Vec<Device>,
     /// The private area of each member. The family area is not listed.
     pub areas: Vec<Area>,
+    /// Set once a recovery sheet was confirmed.
+    pub recovery: Option<RecoveryWrap>,
+}
+
+/// The family key, wrapped so that the code on the recovery sheet opens it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecoveryWrap {
+    pub sheet_id: SheetId,
+    pub area_id: AreaId,
+    pub key_version: u32,
+    pub salt: [u8; 32],
+    pub nonce: [u8; 24],
+    pub wrapped_key: Vec<u8>,
+    /// Checks a proof that someone holds the sheet (Ed25519).
+    pub proof_public_key: [u8; 32],
+    pub created_at: Timestamp,
 }
 
 /// A person with access to the household.
@@ -137,7 +158,8 @@ pub struct AreaDocument {
 }
 
 /// Why the stored household cannot be read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", content = "area_id")]
 pub enum StoreProblem {
     KeystoreUnavailable,
     KeyringDamaged,

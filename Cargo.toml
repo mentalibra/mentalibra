@@ -13,6 +13,7 @@ authors = ["Mentalibra contributors"]
 
 [workspace.dependencies]
 mentalibra-core = { path = "crates/core" }
+mentalibra-household = { path = "crates/household" }
 mentalibra-store = { path = "crates/store" }
 mentalibra-sync = { path = "crates/sync" }
 mentalibra-dav = { path = "crates/dav" }

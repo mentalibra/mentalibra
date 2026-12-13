@@ -101,6 +101,36 @@ export const messages = {
     documentArea: "Document area",
     noDocument: "No document found",
     back: "Back",
+    setupTitle: "Create a household",
+    setupIntro: "Everything you enter stays encrypted on your own devices.",
+    householdName: "Name of the household",
+    memberName: "Your name",
+    deviceName: "Name of this device",
+    newPin: "App PIN, at least 6 digits",
+    repeatPin: "Repeat the app PIN",
+    nameMissing: "Please enter a name.",
+    pinTooShort: "The app PIN needs at least 6 digits.",
+    pinsDiffer: "The two entries differ. Please type the app PIN again.",
+    createHousehold: "Create household",
+    creatingHousehold: "Creating …",
+    householdNotSaved:
+      "The household could not be saved on this device. Check the free storage and try again.",
+    unlockTitle: "Unlock Mentalibra",
+    pin: "App PIN",
+    unlock: "Unlock",
+    unlocking: "Unlocking …",
+    wrongPin: "That is not the right app PIN. Please try again.",
+    storageProblemTitle: "Your household cannot be opened",
+    keystoreUnavailable:
+      "The key that protects your household is not available from this device’s system. Restart the device and try again.",
+    householdDamaged:
+      "Files of your household on this device are missing or damaged.",
+    unknownFormat:
+      "Your household was saved by a newer version of Mentalibra. Please update the app.",
+    nothingChanged: "Mentalibra has not deleted or changed anything.",
+    tryAgain: "Try again",
+    sheetMissing:
+      "There is no recovery sheet for this household yet. Until you can create one, do not keep anything here that you cannot afford to lose.",
   },
   de: {
     night: "Gute Nacht",
@@ -200,6 +230,39 @@ export const messages = {
     documentArea: "Dokumentfläche",
     noDocument: "Kein Dokument gefunden",
     back: "Zurück",
+    setupTitle: "Haushalt gründen",
+    setupIntro:
+      "Alles, was du eingibst, bleibt verschlüsselt auf deinen eigenen Geräten.",
+    householdName: "Name des Haushalts",
+    memberName: "Dein Name",
+    deviceName: "Name dieses Geräts",
+    newPin: "App-PIN, mindestens 6 Ziffern",
+    repeatPin: "App-PIN wiederholen",
+    nameMissing: "Bitte einen Namen eingeben.",
+    pinTooShort: "Die App-PIN braucht mindestens 6 Ziffern.",
+    pinsDiffer:
+      "Die beiden Eingaben sind verschieden. Bitte die App-PIN noch einmal eingeben.",
+    createHousehold: "Haushalt gründen",
+    creatingHousehold: "Haushalt wird gegründet …",
+    householdNotSaved:
+      "Der Haushalt konnte auf diesem Gerät nicht gespeichert werden. Prüfe den freien Speicherplatz und versuche es noch einmal.",
+    unlockTitle: "Mentalibra entsperren",
+    pin: "App-PIN",
+    unlock: "Entsperren",
+    unlocking: "Wird entsperrt …",
+    wrongPin:
+      "Das ist nicht die richtige App-PIN. Bitte versuche es noch einmal.",
+    storageProblemTitle: "Dein Haushalt lässt sich nicht öffnen",
+    keystoreUnavailable:
+      "Das System gibt den Schlüssel nicht heraus, der deinen Haushalt schützt. Starte das Gerät neu und versuche es noch einmal.",
+    householdDamaged:
+      "Dateien deines Haushalts fehlen auf diesem Gerät oder sind beschädigt.",
+    unknownFormat:
+      "Dein Haushalt wurde mit einer neueren Version von Mentalibra gespeichert. Bitte aktualisiere die App.",
+    nothingChanged: "Mentalibra hat nichts gelöscht oder verändert.",
+    tryAgain: "Erneut versuchen",
+    sheetMissing:
+      "Für diesen Haushalt gibt es noch kein Notfallblatt. Speichere hier nichts, was du nicht verlieren darfst, bis du eines erstellen kannst.",
   },
 } as const;
 
