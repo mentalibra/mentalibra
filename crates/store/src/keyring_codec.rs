@@ -44,14 +44,16 @@ mod tests {
         key_wrapper::KeyWrapper,
         keys::{PinKey, Secret},
         pin_key_deriver::test_data::cheap_parameters,
-        secret_provider::SecretProvider,
+        secret_provider::{SecretProvider, draw_bytes},
     };
 
-    const PIN_KEY: PinKey = PinKey(Secret::new([1; 32]));
+    fn pin_key() -> PinKey {
+        PinKey(Secret::new(draw_bytes()))
+    }
 
-    fn keyring() -> Keyring {
+    fn keyring(pin_key: &PinKey) -> Keyring {
         KeyWrapper::assemble_keyring(
-            &PIN_KEY,
+            pin_key,
             cheap_parameters(),
             &SecretProvider::draw_new_household_keys(),
         )
@@ -68,7 +70,8 @@ mod tests {
 
     #[test]
     fn decoded_keyring_opens_the_same_keys() {
-        let keyring = keyring();
+        let pin_key = pin_key();
+        let keyring = keyring(&pin_key);
         let bytes = KeyringCodec::encode_keyring(&keyring);
         assert!(bytes.len() < CAPACITY, "{}", bytes.len());
 
@@ -76,7 +79,7 @@ mod tests {
         assert_eq!(decoded.device_id, keyring.device_id);
         assert_eq!(decoded.pin_parameters, keyring.pin_parameters);
         let secrets = |k: &Keyring| {
-            let keys = KeyWrapper::unlock_area_keys(k, &PIN_KEY).unwrap();
+            let keys = KeyWrapper::unlock_area_keys(k, &pin_key).unwrap();
             [
                 *k.device_secrets.endpoint.expose(),
                 *k.device_secrets.sealing.expose(),
@@ -89,7 +92,7 @@ mod tests {
 
     #[test]
     fn truncated_or_extended_bytes_are_rejected() {
-        let bytes = KeyringCodec::encode_keyring(&keyring());
+        let bytes = KeyringCodec::encode_keyring(&keyring(&pin_key()));
         for length in 0..bytes.len() {
             assert_unknown_format(&bytes[..length]);
         }
@@ -100,14 +103,14 @@ mod tests {
 
     #[test]
     fn other_format_is_rejected() {
-        let mut bytes = KeyringCodec::encode_keyring(&keyring());
+        let mut bytes = KeyringCodec::encode_keyring(&keyring(&pin_key()));
         bytes[0] = FORMAT + 1;
         assert_unknown_format(&bytes);
     }
 
     #[test]
     fn impossible_pin_cost_is_rejected() {
-        let mut keyring = keyring();
+        let mut keyring = keyring(&pin_key());
         keyring.pin_parameters.iterations = 0;
         assert_unknown_format(&KeyringCodec::encode_keyring(&keyring));
     }

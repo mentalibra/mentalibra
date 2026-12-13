@@ -153,11 +153,13 @@ mod tests {
     use super::*;
     use crate::{pin_key_deriver::test_data::cheap_parameters, secret_provider::SecretProvider};
 
-    const PIN_KEY: PinKey = PinKey(Secret::new([1; 32]));
+    fn pin_key() -> PinKey {
+        PinKey(Secret::new(draw_bytes()))
+    }
 
-    fn keyring() -> (NewHouseholdKeys, Keyring) {
+    fn keyring(pin_key: &PinKey) -> (NewHouseholdKeys, Keyring) {
         let keys = SecretProvider::draw_new_household_keys();
-        let keyring = KeyWrapper::assemble_keyring(&PIN_KEY, cheap_parameters(), &keys);
+        let keyring = KeyWrapper::assemble_keyring(pin_key, cheap_parameters(), &keys);
         (keys, keyring)
     }
 
@@ -168,11 +170,12 @@ mod tests {
 
     #[test]
     fn right_pin_opens_both_area_keys() {
-        let (keys, keyring) = keyring();
+        let pin_key = pin_key();
+        let (keys, keyring) = keyring(&pin_key);
         assert_eq!(keyring.device_id, keys.ids.device_id);
         assert_eq!(keyring.pin_parameters, cheap_parameters());
 
-        let unlocked = KeyWrapper::unlock_area_keys(&keyring, &PIN_KEY).unwrap();
+        let unlocked = KeyWrapper::unlock_area_keys(&keyring, &pin_key).unwrap();
         assert_eq!(unlocked.len(), 2);
         assert_same_key(&unlocked[0], &keys.family_key);
         assert_same_key(&unlocked[1], &keys.personal_key);
@@ -180,10 +183,9 @@ mod tests {
 
     #[test]
     fn wrong_pin_opens_nothing() {
-        let (_, keyring) = keyring();
-        let other = PinKey(Secret::new([2; 32]));
+        let (_, keyring) = keyring(&pin_key());
         assert_eq!(
-            KeyWrapper::unlock_area_keys(&keyring, &other).err(),
+            KeyWrapper::unlock_area_keys(&keyring, &pin_key()).err(),
             Some(WrongPin)
         );
     }
@@ -197,10 +199,11 @@ mod tests {
             |w| w.ciphertext[0] ^= 1,
         ];
         for (index, change) in changes.into_iter().enumerate() {
-            let (_, mut keyring) = keyring();
+            let pin_key = pin_key();
+            let (_, mut keyring) = keyring(&pin_key);
             change(&mut keyring.personal_key_wrapped);
             assert!(
-                KeyWrapper::unlock_area_keys(&keyring, &PIN_KEY).is_err(),
+                KeyWrapper::unlock_area_keys(&keyring, &pin_key).is_err(),
                 "change {index}"
             );
         }
@@ -208,7 +211,7 @@ mod tests {
 
     #[test]
     fn wrapped_personal_key_does_not_show_the_key() {
-        let (keys, keyring) = keyring();
+        let (keys, keyring) = keyring(&pin_key());
         let secret = keys.personal_key.secret.expose();
         assert!(
             !keyring
@@ -221,7 +224,7 @@ mod tests {
 
     #[test]
     fn only_the_addressed_device_unwraps() {
-        let (keys, _) = keyring();
+        let (keys, _) = keyring(&pin_key());
         let wrapped =
             KeyWrapper::wrap_for_device(&keys.family_key, &keys.ids.device_public_keys.sealing);
         let opened =
@@ -239,7 +242,7 @@ mod tests {
 
     #[test]
     fn every_part_of_a_device_wrapped_key_is_protected() {
-        let (keys, _) = keyring();
+        let (keys, _) = keyring(&pin_key());
         let changes: [fn(&mut WrappedKey); 5] = [
             |w| w.area_id = AreaId::from_bytes([0; 16]),
             |w| w.version += 1,
@@ -260,7 +263,7 @@ mod tests {
 
     #[test]
     fn each_wrapping_uses_a_new_key_pair() {
-        let (keys, _) = keyring();
+        let (keys, _) = keyring(&pin_key());
         let public = keys.ids.device_public_keys.sealing;
         let one = KeyWrapper::wrap_for_device(&keys.family_key, &public);
         let other = KeyWrapper::wrap_for_device(&keys.family_key, &public);
