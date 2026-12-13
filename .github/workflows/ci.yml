@@ -124,6 +124,7 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
+          cache: gradle # Maven Central refuses runners that download everything each time
       - name: Use the NDK from the runner image
         run: echo "NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
       - uses: ./.github/actions/setup
@@ -161,6 +162,7 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
+          cache: gradle # Maven Central refuses runners that download everything each time
       - name: Use the NDK from the runner image
         run: echo "NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
       - uses: ./.github/actions/setup
