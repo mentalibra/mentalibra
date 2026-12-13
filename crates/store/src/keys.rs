@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use mentalibra_core::household::{AreaId, DeviceId, NewHouseholdIds};
+use mentalibra_core::household::{AreaDocument, AreaId, DeviceId, NewHouseholdIds};
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
@@ -56,6 +56,13 @@ pub struct AreaKey {
     pub secret: Secret,
 }
 
+/// An area document with the key that encrypts it.
+#[derive(Debug, Clone)]
+pub struct KeyedArea {
+    pub document: AreaDocument,
+    pub key: AreaKey,
+}
+
 /// Derived from the app PIN.
 #[derive(Debug, Clone)]
 pub struct PinKey(pub Secret);
@@ -95,6 +102,28 @@ pub struct WrappedKey {
     pub version: u32,
     /// Public half of the key pair used for this one wrapping.
     pub ephemeral_public: [u8; 32],
+    pub nonce: [u8; NONCE_LENGTH],
+    pub ciphertext: Vec<u8>,
+}
+
+/// Protects the keyring. Kept in the key store of the operating system.
+#[derive(Debug, Clone)]
+pub struct MasterKey(pub Secret);
+
+/// The encrypted keyring as it lies on disk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProtectedBlob {
+    pub format: u8,
+    pub nonce: [u8; NONCE_LENGTH],
+    pub ciphertext: Vec<u8>,
+}
+
+/// An encrypted area document as it lies on disk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EncryptedArea {
+    pub format: u8,
+    pub area_id: AreaId,
+    pub key_version: u32,
     pub nonce: [u8; NONCE_LENGTH],
     pub ciphertext: Vec<u8>,
 }
