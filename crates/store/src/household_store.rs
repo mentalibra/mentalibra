@@ -1,0 +1,278 @@
+//! Saves a newly founded household.
+
+use mentalibra_core::household::AreaDocument;
+
+use crate::{
+    area_store::AreaStore,
+    key_matcher::KeyMatcher,
+    keyring_store::KeyringStore,
+    keys::{Keyring, NewHouseholdKeys},
+    save_error::SaveError,
+};
+
+/// Saves everything a new household needs on this device.
+#[derive(Debug, Clone)]
+pub struct HouseholdStore {
+    areas: AreaStore,
+    keyring: KeyringStore,
+}
+
+impl HouseholdStore {
+    pub const fn new(areas: AreaStore, keyring: KeyringStore) -> Self {
+        Self { areas, keyring }
+    }
+
+    /// Saves the areas first and the keyring last. If this is interrupted,
+    /// there is no keyring yet, and the app correctly finds no household.
+    pub fn persist_household(
+        &self,
+        pin: &str,
+        keys: &NewHouseholdKeys,
+        documents: Vec<AreaDocument>,
+    ) -> Result<Keyring, SaveError> {
+        let area_keys = [keys.family_key.clone(), keys.personal_key.clone()];
+        let mut areas = KeyMatcher::match_keys_to_areas(documents, &area_keys);
+        self.areas.save_areas(&mut areas)?;
+        self.keyring.save_keyring(pin, keys)
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod test_data {
+    use mentalibra_core::{
+        household::{AreaDocument, HouseholdDraft, Timestamp},
+        household_document_mapper::HouseholdDocumentMapper,
+    };
+
+    use crate::keys::NewHouseholdKeys;
+
+    pub const HOUSEHOLD_NAME: &str = "Sample household";
+    pub const MEMBER_NAME: &str = "Sample member";
+
+    pub fn founding_documents(keys: &NewHouseholdKeys) -> Vec<AreaDocument> {
+        HouseholdDocumentMapper::create_household_documents(
+            &HouseholdDraft {
+                household_name: HOUSEHOLD_NAME.into(),
+                member_name: MEMBER_NAME.into(),
+                device_name: "Test phone".into(),
+            },
+            &keys.ids,
+            Timestamp {
+                unix_millis: 1_800_000_000_000,
+            },
+        )
+    }
+}
+
+/// The stores working together on real files.
+#[cfg(test)]
+mod tests {
+    use std::{fs, path::Path};
+
+    use mentalibra_core::{
+        household::StoreProblem, household_document_mapper::HouseholdDocumentMapper,
+    };
+    use tempfile::{TempDir, tempdir};
+
+    use super::{
+        test_data::{HOUSEHOLD_NAME, MEMBER_NAME, founding_documents},
+        *,
+    };
+    use crate::{
+        household_file_provider::HouseholdFileProvider,
+        key_wrapper::{KeyWrapper, WrongPin},
+        keyring_protector::KeyringProtector,
+        keyring_store::LoadedKeyring,
+        keys::AreaKey,
+        keystore_provider::{
+            KeystoreProvider,
+            test_data::{memory_keystore, no_keystore},
+        },
+        pin_key_deriver::PinKeyDeriver,
+        secret_provider::SecretProvider,
+    };
+
+    const PIN: &str = "123456";
+
+    struct Device {
+        folder: TempDir,
+        keystore: KeystoreProvider,
+    }
+
+    impl Device {
+        fn new(keystore: KeystoreProvider) -> Self {
+            Self {
+                folder: tempdir().unwrap(),
+                keystore,
+            }
+        }
+
+        /// New store objects each time, as after a restart of the app.
+        fn areas(&self) -> AreaStore {
+            AreaStore::new(HouseholdFileProvider::new(self.folder.path()))
+        }
+
+        fn keyring(&self) -> KeyringStore {
+            KeyringStore::new(
+                HouseholdFileProvider::new(self.folder.path()),
+                KeyringProtector::new(self.keystore.clone()),
+            )
+        }
+
+        fn found_household(&self) -> Result<NewHouseholdKeys, SaveError> {
+            let keys = SecretProvider::draw_new_household_keys();
+            let documents = founding_documents(&keys);
+            let keyring = HouseholdStore::new(self.areas(), self.keyring())
+                .persist_household(PIN, &keys, documents)?;
+            assert_eq!(keyring.device_id, keys.ids.device_id);
+            Ok(keys)
+        }
+
+        fn unlock(&self, pin: &str) -> Result<Vec<AreaKey>, WrongPin> {
+            let LoadedKeyring::Found(keyring) = self.keyring().load_keyring() else {
+                panic!("the keyring was saved");
+            };
+            let pin_key = PinKeyDeriver::derive_pin_key(pin, &keyring.pin_parameters);
+            KeyWrapper::unlock_area_keys(&keyring, &pin_key)
+        }
+    }
+
+    fn all_files(folder: &Path) -> Vec<Vec<u8>> {
+        let mut files = Vec::new();
+        for entry in fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                files.extend(all_files(&path));
+            } else {
+                files.push(fs::read(path).unwrap());
+            }
+        }
+        files
+    }
+
+    #[test]
+    fn household_is_back_after_a_restart() {
+        let device = Device::new(memory_keystore());
+        let keys = device.found_household().unwrap();
+
+        let unlocked = device.unlock(PIN).unwrap();
+        let areas = device.areas().load_areas(&unlocked).unwrap();
+        assert_eq!(
+            areas.iter().map(|area| area.area_id).collect::<Vec<_>>(),
+            [keys.ids.family_area_id, keys.ids.private_area_id]
+        );
+        let household = HouseholdDocumentMapper::read_household(&areas);
+        assert_eq!(household.name, HOUSEHOLD_NAME);
+        assert_eq!(household.household_id, keys.ids.household_id);
+    }
+
+    #[test]
+    fn wrong_pin_opens_no_area_key() {
+        let device = Device::new(memory_keystore());
+        device.found_household().unwrap();
+        assert_eq!(device.unlock("654321").err(), Some(WrongPin));
+    }
+
+    #[test]
+    fn nothing_on_disk_is_readable() {
+        let device = Device::new(memory_keystore());
+        let keys = device.found_household().unwrap();
+        let files = all_files(device.folder.path());
+        assert_eq!(files.len(), 3);
+
+        let searched: [(&str, &[u8]); 6] = [
+            ("household name", HOUSEHOLD_NAME.as_bytes()),
+            ("member name", MEMBER_NAME.as_bytes()),
+            ("endpoint secret", keys.device_secrets.endpoint.expose()),
+            ("sealing secret", keys.device_secrets.sealing.expose()),
+            ("family key", keys.family_key.secret.expose()),
+            ("personal key", keys.personal_key.secret.expose()),
+        ];
+        for (name, content) in searched {
+            for file in &files {
+                let found = file.windows(content.len()).any(|part| part == content);
+                assert!(!found, "{name} is readable");
+            }
+        }
+    }
+
+    #[test]
+    fn interrupted_founding_leaves_no_household() {
+        // Without a key store, saving stops after the areas.
+        let device = Device::new(no_keystore());
+        assert!(matches!(
+            device.found_household(),
+            Err(SaveError::Keystore(_))
+        ));
+        assert_eq!(all_files(device.folder.path()).len(), 2);
+        assert!(matches!(
+            device.keyring().load_keyring(),
+            LoadedKeyring::Missing
+        ));
+    }
+
+    #[test]
+    fn areas_that_cannot_be_written_stop_the_founding() {
+        let device = Device::new(memory_keystore());
+        // A file where the folder for areas belongs.
+        fs::write(device.folder.path().join("areas"), b"").unwrap();
+        assert!(matches!(device.found_household(), Err(SaveError::File(_))));
+        assert!(matches!(
+            device.keyring().load_keyring(),
+            LoadedKeyring::Missing
+        ));
+    }
+
+    #[test]
+    fn unreadable_keyring_is_never_a_fresh_start() {
+        let mut device = Device::new(memory_keystore());
+        device.found_household().unwrap();
+
+        let problem = |device: &Device| match device.keyring().load_keyring() {
+            LoadedKeyring::Unreadable(problem) => problem,
+            other => panic!("{other:?}"),
+        };
+        let keystore = std::mem::replace(&mut device.keystore, memory_keystore());
+        assert_eq!(problem(&device), StoreProblem::KeystoreUnavailable);
+
+        // Opens, but holds no keyring.
+        device.keystore = keystore;
+        let blob = KeyringProtector::new(device.keystore.clone())
+            .protect_bytes(b"something else")
+            .unwrap();
+        let files = HouseholdFileProvider::new(device.folder.path());
+        files.write_keyring_file(&blob).unwrap();
+        assert_eq!(problem(&device), StoreProblem::UnknownFormat);
+
+        fs::write(device.folder.path().join("keyring"), b"").unwrap();
+        assert_eq!(problem(&device), StoreProblem::KeyringDamaged);
+    }
+
+    #[test]
+    fn swapped_or_missing_area_files_are_noticed() {
+        let device = Device::new(memory_keystore());
+        let keys = device.found_household().unwrap();
+        let (family, private) = (keys.ids.family_area_id, keys.ids.private_area_id);
+        let path = |id| {
+            device
+                .folder
+                .path()
+                .join("areas")
+                .join(format!("{id}.area"))
+        };
+
+        fs::copy(path(private), path(family)).unwrap();
+        assert_eq!(
+            device.areas().load_area(&keys.family_key).err(),
+            Some(StoreProblem::AreaDamaged(family))
+        );
+        fs::remove_file(path(family)).unwrap();
+        assert_eq!(
+            device
+                .areas()
+                .load_areas(&[keys.personal_key, keys.family_key])
+                .err(),
+            Some(StoreProblem::AreaMissing(family))
+        );
+    }
+}

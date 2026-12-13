@@ -3,3 +3,9 @@
 # The app shell (Tauri) holds hardly any logic and needs system libraries to build.
 exclude_globs = ["apps/**"]
 test_workspace = false
+
+exclude_re = [
+  # One version per operating system; tests only ever build one of them. The
+  # Windows version is covered by a test that runs on Windows.
+  "replace system_store ",
+]

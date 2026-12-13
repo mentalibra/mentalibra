@@ -5,8 +5,17 @@
 //! with the device, the personal key only with the app PIN.
 
 mod aead;
+pub mod area_store;
+pub mod encryptor;
+pub mod household_file_provider;
+pub mod household_store;
+pub mod key_matcher;
 pub mod key_wrapper;
 pub mod keyring_codec;
+pub mod keyring_protector;
+pub mod keyring_store;
 pub mod keys;
+pub mod keystore_provider;
 pub mod pin_key_deriver;
+pub mod save_error;
 pub mod secret_provider;
