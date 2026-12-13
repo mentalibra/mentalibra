@@ -10,6 +10,8 @@
 //!   members    { <id>: { name } }       created_at
 //!   devices    { <id>: { member_id, name, endpoint_key, sealing_key } }
 //!   areas      { <id>: { member_id } }
+//!   recovery   { id, area_id, key_version, salt, nonce, wrapped_key,
+//!                proof_key, created_at }
 //! ```
 
 /// Version of this layout. Raise it only for changes older apps cannot read.
@@ -26,6 +28,8 @@ pub(crate) const MEMBERS: &str = "members";
 pub(crate) const DEVICES: &str = "devices";
 pub(crate) const AREAS: &str = "areas";
 
+pub(crate) const RECOVERY: &str = "recovery";
+
 pub(crate) const ID: &str = "id";
 pub(crate) const NAME: &str = "name";
 pub(crate) const FOUNDED_AT: &str = "founded_at";
@@ -33,3 +37,8 @@ pub(crate) const CREATED_AT: &str = "created_at";
 pub(crate) const MEMBER_ID: &str = "member_id";
 pub(crate) const ENDPOINT_KEY: &str = "endpoint_key";
 pub(crate) const SEALING_KEY: &str = "sealing_key";
+pub(crate) const KEY_VERSION: &str = "key_version";
+pub(crate) const SALT: &str = "salt";
+pub(crate) const NONCE: &str = "nonce";
+pub(crate) const WRAPPED_KEY: &str = "wrapped_key";
+pub(crate) const PROOF_KEY: &str = "proof_key";

@@ -1,7 +1,12 @@
 //! What the app can do with a household. Knows nothing about the UI.
 
+pub mod area_committer;
 pub mod clock_provider;
 pub mod dialog;
+pub mod pending_sheet;
+pub mod recovery_code_rules;
+pub mod recovery_interactors;
 pub mod session;
 pub mod setup_interactors;
 pub mod setup_rules;
+pub mod sheet_composer;
