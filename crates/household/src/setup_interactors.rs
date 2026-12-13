@@ -18,6 +18,7 @@ use mentalibra_store::{
     save_error::SaveError,
     secret_provider::SecretProvider,
 };
+use serde::Serialize;
 
 use crate::{
     clock_provider::ClockProvider,
@@ -27,7 +28,8 @@ use crate::{
 };
 
 /// What the app finds when it starts.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", content = "value")]
 pub enum StartOutcome {
     /// Ask for the app PIN.
     Locked,
@@ -37,14 +39,16 @@ pub enum StartOutcome {
 }
 
 /// What became of founding a household.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", content = "value")]
 pub enum CreateOutcome {
     Created(HouseholdSummary),
     Invalid(Vec<InputProblem>),
 }
 
 /// What became of entering the app PIN.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", content = "value")]
 pub enum UnlockOutcome {
     Ready(HouseholdSummary),
     /// Setup is not finished: go on with the recovery sheet.

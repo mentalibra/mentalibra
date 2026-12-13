@@ -67,7 +67,7 @@ pub struct Timestamp {
 }
 
 /// What the user typed to found a household. Never stored.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct HouseholdDraft {
     pub household_name: String,
     pub member_name: String,
@@ -158,7 +158,8 @@ pub struct AreaDocument {
 }
 
 /// Why the stored household cannot be read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", content = "area_id")]
 pub enum StoreProblem {
     KeystoreUnavailable,
     KeyringDamaged,

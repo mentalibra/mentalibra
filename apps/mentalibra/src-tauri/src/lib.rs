@@ -4,6 +4,7 @@ use serde::Serialize;
 
 mod ai_spike;
 mod scan_spike;
+mod setup;
 mod sync_spike;
 mod wake_spike;
 
@@ -33,6 +34,7 @@ pub fn run() {
         .manage(ai_spike::AiState::default())
         .manage(scan_spike::ScanState::default())
         .manage(sync_spike::SpikeState::default())
+        .manage(setup::Setup::default())
         .invoke_handler(tauri::generate_handler![
             app_info,
             ai_spike::ai_spike_info,
@@ -41,6 +43,9 @@ pub fn run() {
             ai_spike::ai_spike_stt,
             scan_spike::scan_spike_benchmark,
             scan_spike::scan_spike_detect,
+            setup::create_household,
+            setup::start_app,
+            setup::unlock_app,
             sync_spike::sync_spike_status,
             sync_spike::sync_spike_set_entry,
             sync_spike::sync_spike_sync,
