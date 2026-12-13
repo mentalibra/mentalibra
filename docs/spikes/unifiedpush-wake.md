@@ -57,7 +57,7 @@ reminders (#3).
 | Case | Sent | Received | Delay | Notes |
 | --- | --- | --- | --- | --- |
 | Wi-Fi, app closed | 12:08:5x | 12:08:54 | a few seconds | Motorola Edge 50 Neo, ntfy (ntfy.sh), sent from the Dell |
-| Idle 1 h | | | | open: measure after a night of idle |
+| After the night (13.12. ~10:00) | | | arrived | phone was used now and then, so not a strict idle test |
 | Mobile data | 12:10 | 12:10 | < 1 s | same second |
 
 Measured on 2026-12-12. Question from the test: can the distributor be built
