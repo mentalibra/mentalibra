@@ -82,32 +82,36 @@ fn area_header(format: u8, area_id: AreaId, key_version: u32) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::keys::Secret;
+    use crate::{keys::Secret, secret_provider::draw_bytes};
 
-    const MASTER_KEY: MasterKey = MasterKey(Secret::new([1; 32]));
     const PLAINTEXT: &[u8] = b"made-up test content";
+
+    fn master_key() -> MasterKey {
+        MasterKey(Secret::new(draw_bytes()))
+    }
 
     fn area_key() -> AreaKey {
         AreaKey {
             area_id: AreaId::from_bytes([2; 16]),
             version: 7,
-            secret: Secret::new([3; 32]),
+            secret: Secret::new(draw_bytes()),
         }
     }
 
     #[test]
     fn sealed_bytes_open_again() {
-        let blob = Encryptor::seal_bytes(PLAINTEXT, &MASTER_KEY);
-        let opened = Encryptor::open_sealed_bytes(&blob, &MASTER_KEY).unwrap();
+        let key = master_key();
+        let blob = Encryptor::seal_bytes(PLAINTEXT, &key);
+        let opened = Encryptor::open_sealed_bytes(&blob, &key).unwrap();
         assert_eq!(opened.as_slice(), PLAINTEXT);
     }
 
     #[test]
     fn other_device_or_altered_blob_is_damaged() {
-        let other = MasterKey(Secret::new([2; 32]));
-        let blob = Encryptor::seal_bytes(PLAINTEXT, &MASTER_KEY);
+        let key = master_key();
+        let blob = Encryptor::seal_bytes(PLAINTEXT, &key);
         assert_eq!(
-            Encryptor::open_sealed_bytes(&blob, &other).err(),
+            Encryptor::open_sealed_bytes(&blob, &master_key()).err(),
             Some(StoreProblem::KeyringDamaged)
         );
         let changes: [fn(&mut ProtectedBlob); 3] = [
@@ -119,7 +123,7 @@ mod tests {
             let mut changed = blob.clone();
             change(&mut changed);
             assert_eq!(
-                Encryptor::open_sealed_bytes(&changed, &MASTER_KEY).err(),
+                Encryptor::open_sealed_bytes(&changed, &key).err(),
                 Some(StoreProblem::KeyringDamaged),
                 "change {index}"
             );
@@ -128,15 +132,17 @@ mod tests {
 
     #[test]
     fn encrypted_area_opens_again() {
-        let area = Encryptor::encrypt_area(&area_key(), PLAINTEXT);
-        assert_eq!((area.area_id, area.key_version), (area_key().area_id, 7));
-        let opened = Encryptor::decrypt_area(&area_key(), &area).unwrap();
+        let key = area_key();
+        let area = Encryptor::encrypt_area(&key, PLAINTEXT);
+        assert_eq!((area.area_id, area.key_version), (key.area_id, 7));
+        let opened = Encryptor::decrypt_area(&key, &area).unwrap();
         assert_eq!(opened.as_slice(), PLAINTEXT);
     }
 
     #[test]
     fn every_part_of_an_encrypted_area_is_protected() {
-        let damaged = Some(StoreProblem::AreaDamaged(area_key().area_id));
+        let key = area_key();
+        let damaged = Some(StoreProblem::AreaDamaged(key.area_id));
         let changes: [fn(&mut EncryptedArea); 5] = [
             |a| a.format += 1,
             |a| a.area_id = AreaId::from_bytes([9; 16]),
@@ -145,24 +151,23 @@ mod tests {
             |a| a.ciphertext[0] ^= 1,
         ];
         for (index, change) in changes.into_iter().enumerate() {
-            let mut area = Encryptor::encrypt_area(&area_key(), PLAINTEXT);
+            let mut area = Encryptor::encrypt_area(&key, PLAINTEXT);
             change(&mut area);
             assert_eq!(
-                Encryptor::decrypt_area(&area_key(), &area).err(),
+                Encryptor::decrypt_area(&key, &area).err(),
                 damaged,
                 "change {index}"
             );
         }
-        let mut other_key = area_key();
-        other_key.secret = Secret::new([4; 32]);
-        let area = Encryptor::encrypt_area(&area_key(), PLAINTEXT);
-        assert_eq!(Encryptor::decrypt_area(&other_key, &area).err(), damaged);
+        let area = Encryptor::encrypt_area(&key, PLAINTEXT);
+        assert_eq!(Encryptor::decrypt_area(&area_key(), &area).err(), damaged);
     }
 
     #[test]
     fn same_content_never_looks_the_same() {
-        let one = Encryptor::encrypt_area(&area_key(), PLAINTEXT);
-        let other = Encryptor::encrypt_area(&area_key(), PLAINTEXT);
+        let key = area_key();
+        let one = Encryptor::encrypt_area(&key, PLAINTEXT);
+        let other = Encryptor::encrypt_area(&key, PLAINTEXT);
         assert_ne!(one.nonce, other.nonce);
         assert_ne!(one.ciphertext, other.ciphertext);
     }
