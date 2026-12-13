@@ -2,7 +2,7 @@
   import { resolve } from "$app/paths";
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
-  import { pickLocale, t, type MessageKey } from "$lib/i18n";
+  import { pickLocale, t, type MessageKey } from "#lib/i18n.ts";
 
   type Status = { endpoint_id: string; entry: string };
   type Report = {

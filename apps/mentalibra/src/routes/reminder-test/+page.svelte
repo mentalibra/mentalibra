@@ -8,12 +8,12 @@
     Schedule,
     sendNotification,
   } from "@tauri-apps/plugin-notification";
-  import { pickLocale, t } from "$lib/i18n";
+  import { pickLocale, t } from "#lib/i18n.ts";
   import {
     planTestReminders,
     reminderStatus,
     type TestReminder,
-  } from "$lib/spike/reminders";
+  } from "#lib/spike/reminders.ts";
 
   const STORAGE_KEY = "reminder-test-plan";
   const locale = pickLocale(navigator.language);

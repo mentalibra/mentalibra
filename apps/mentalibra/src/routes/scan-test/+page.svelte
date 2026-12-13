@@ -1,7 +1,7 @@
 <script lang="ts">
   import { resolve } from "$app/paths";
   import { invoke } from "@tauri-apps/api/core";
-  import { pickLocale, t } from "$lib/i18n";
+  import { pickLocale, t } from "#lib/i18n.ts";
 
   type Benchmark = {
     load_ms: number;

@@ -2,12 +2,12 @@
   import { resolve } from "$app/paths";
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
-  import { pickLocale, t } from "$lib/i18n";
+  import { pickLocale, t } from "#lib/i18n.ts";
   import {
     batteryLevel,
     modelPresets,
     toWhisperSamples,
-  } from "$lib/spike/audio";
+  } from "#lib/spike/audio.ts";
 
   type Info = {
     llm: boolean;
