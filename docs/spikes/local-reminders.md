@@ -57,7 +57,16 @@ guarantee a time, so it suits background sync (#15), not reminders.
 | --- | --- | --- | --- | --- | --- | --- |
 | Phone 1 | | | | | | |
 | Phone 2 | | | | | | |
-| Low-end test phone | | | | | | |
+| Low-end test phone (Mi 8 Lite, MIUI 12) | Android 10 | arrived | arrived | arrived | unknown | started 2026-12-12 ~20:45, unplugged, autostart on, battery "no restrictions"; exact times not read; the battery ran empty before the 24 h reminder could be checked | |
+
+Findings from the first run (Mi 8 Lite):
+
+- The 2, 30 minute and 8 hour reminders arrived with the screen off and the
+  app untouched, despite MIUI. The 24 hour one is unknown; repeat with the
+  phone charged to 100 % and read the time in the notification shade.
+- The reminder did not turn the screen on: the plugin posts on the channel
+  `default` with default importance. Real reminders need a channel with high
+  importance (sound, heads-up).
 
 Deviation in minutes (`+` = late). The spike passes if all reminders
 arrive within ±1 minute, or the deviation is measured and explained.
