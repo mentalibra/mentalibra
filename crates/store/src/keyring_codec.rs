@@ -3,10 +3,19 @@
 use mentalibra_core::household::StoreProblem;
 use zeroize::Zeroizing;
 
-use crate::{keys::Keyring, pin_key_deriver::argon2_cost};
+use mentalibra_core::household::DeviceId;
+use serde::Deserialize;
+
+use crate::{
+    keys::{AreaKey, DeviceSecrets, Keyring, PinAttemptRecord, PinParameters, PinWrappedKey},
+    pin_key_deriver::argon2_cost,
+};
 
 /// First byte of every encoded keyring. Raise it when the layout changes.
-const FORMAT: u8 = 1;
+const FORMAT: u8 = 2;
+
+/// Format 1 had no PIN attempts. Nightly builds wrote it until December 2026.
+const FORMAT_WITHOUT_ATTEMPTS: u8 = 1;
 
 /// Larger than any keyring, so that no partial copy is left in memory.
 const CAPACITY: usize = 1024;
@@ -27,22 +36,59 @@ impl KeyringCodec {
 
     /// Reads what [`KeyringCodec::encode_keyring`] wrote.
     pub fn decode_keyring(bytes: &[u8]) -> Result<Keyring, StoreProblem> {
-        let Some((&FORMAT, content)) = bytes.split_first() else {
-            return Err(StoreProblem::UnknownFormat);
+        let keyring = match bytes.split_first() {
+            Some((&FORMAT, content)) => decode_whole::<Keyring>(content),
+            Some((&FORMAT_WITHOUT_ATTEMPTS, content)) => {
+                decode_whole::<KeyringWithoutAttempts>(content).map(Keyring::from)
+            }
+            _ => None,
         };
-        match postcard::take_from_bytes::<Keyring>(content) {
-            Ok((keyring, [])) if argon2_cost(&keyring.pin_parameters).is_some() => Ok(keyring),
+        match keyring {
+            Some(keyring) if argon2_cost(&keyring.pin_parameters).is_some() => Ok(keyring),
             _ => Err(StoreProblem::UnknownFormat),
+        }
+    }
+}
+
+/// `None` unless `content` is exactly one `T`.
+fn decode_whole<'a, T: Deserialize<'a>>(content: &'a [u8]) -> Option<T> {
+    match postcard::take_from_bytes::<T>(content) {
+        Ok((value, [])) => Some(value),
+        _ => None,
+    }
+}
+
+/// The keyring as format 1 stored it.
+#[derive(Deserialize)]
+struct KeyringWithoutAttempts {
+    device_id: DeviceId,
+    device_secrets: DeviceSecrets,
+    family_key: AreaKey,
+    personal_key_wrapped: PinWrappedKey,
+    pin_parameters: PinParameters,
+}
+
+impl From<KeyringWithoutAttempts> for Keyring {
+    fn from(old: KeyringWithoutAttempts) -> Self {
+        Self {
+            device_id: old.device_id,
+            device_secrets: old.device_secrets,
+            family_key: old.family_key,
+            personal_key_wrapped: old.personal_key_wrapped,
+            pin_parameters: old.pin_parameters,
+            pin_attempts: PinAttemptRecord::default(),
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use mentalibra_core::household::Timestamp;
+
     use super::*;
     use crate::{
         key_wrapper::KeyWrapper,
-        keys::{PinKey, Secret},
+        keys::{PinAttemptRecord, PinKey, Secret},
         pin_key_deriver::test_data::cheap_parameters,
         secret_provider::{SecretProvider, draw_bytes},
     };
@@ -99,6 +145,36 @@ mod tests {
         let mut extended = bytes.to_vec();
         extended.push(0);
         assert_unknown_format(&extended);
+    }
+
+    #[test]
+    fn keyring_of_format_1_is_read_without_attempts() {
+        let pin_key = pin_key();
+        let mut keyring = keyring(&pin_key);
+        keyring.pin_attempts.failed = 3;
+        let mut bytes = KeyringCodec::encode_keyring(&keyring).to_vec();
+        // Format 1 ended before the attempts: no failures, no wait.
+        bytes.truncate(bytes.len() - 2);
+        bytes[0] = 1;
+
+        let decoded = KeyringCodec::decode_keyring(&bytes).unwrap();
+        assert_eq!(decoded.pin_attempts, PinAttemptRecord::default());
+        assert_eq!(decoded.device_id, keyring.device_id);
+        assert!(KeyWrapper::unlock_personal_key(&decoded, &pin_key).is_ok());
+    }
+
+    #[test]
+    fn attempts_survive_encoding() {
+        let mut keyring = keyring(&pin_key());
+        keyring.pin_attempts = PinAttemptRecord {
+            failed: 7,
+            wait_until: Some(Timestamp {
+                unix_millis: 1_800_000_000_000,
+            }),
+        };
+        let bytes = KeyringCodec::encode_keyring(&keyring);
+        let decoded = KeyringCodec::decode_keyring(&bytes).unwrap();
+        assert_eq!(decoded.pin_attempts, keyring.pin_attempts);
     }
 
     #[test]

@@ -40,10 +40,17 @@ impl KeyringStore {
         let parameters = SecretProvider::draw_pin_parameters();
         let pin_key = PinKeyDeriver::derive_pin_key(pin, &parameters);
         let keyring = KeyWrapper::assemble_keyring(&pin_key, parameters, keys);
-        let bytes = KeyringCodec::encode_keyring(&keyring);
+        self.rewrite_keyring(&keyring)?;
+        Ok(keyring)
+    }
+
+    /// Saves a changed keyring in place of the old one. Asks for no PIN: the
+    /// personal key in it stays wrapped as it is.
+    pub fn rewrite_keyring(&self, keyring: &Keyring) -> Result<(), SaveError> {
+        let bytes = KeyringCodec::encode_keyring(keyring);
         let blob = self.protector.protect_bytes(&bytes)?;
         self.files.write_keyring_file(&blob)?;
-        Ok(keyring)
+        Ok(())
     }
 
     /// The saved keyring. The personal key in it still needs the app PIN.

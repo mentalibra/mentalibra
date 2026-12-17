@@ -170,6 +170,43 @@ mod tests {
     }
 
     #[test]
+    fn rewritten_keyring_keeps_its_keys_and_the_change() {
+        let device = Device::new(memory_keystore());
+        device.found_household().unwrap();
+        let before = device.unlock(PIN).unwrap();
+        let LoadedKeyring::Found(mut keyring) = device.keyring().load_keyring() else {
+            panic!("the keyring was saved");
+        };
+        keyring.pin_attempts.failed = 4;
+        device.keyring().rewrite_keyring(&keyring).unwrap();
+
+        let LoadedKeyring::Found(reloaded) = device.keyring().load_keyring() else {
+            panic!("the keyring was rewritten");
+        };
+        assert_eq!(reloaded.pin_attempts.failed, 4);
+        let secrets = |keys: Vec<AreaKey>| {
+            keys.iter()
+                .map(|key| *key.secret.expose())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(secrets(device.unlock(PIN).unwrap()), secrets(before));
+    }
+
+    #[test]
+    fn rewriting_without_the_system_key_store_fails() {
+        let device = Device::new(memory_keystore());
+        device.found_household().unwrap();
+        let LoadedKeyring::Found(keyring) = device.keyring().load_keyring() else {
+            panic!("the keyring was saved");
+        };
+        let without = KeyringStore::new(
+            HouseholdFileProvider::new(device.folder.path()),
+            KeyringProtector::new(no_keystore()),
+        );
+        assert!(without.rewrite_keyring(&keyring).is_err());
+    }
+
+    #[test]
     fn wrong_pin_opens_no_area_key() {
         let device = Device::new(memory_keystore());
         device.found_household().unwrap();
