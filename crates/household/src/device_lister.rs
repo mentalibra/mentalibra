@@ -1,0 +1,125 @@
+//! Which devices belong to the household, and whose they are.
+
+use mentalibra_core::household::{DeviceId, Household};
+
+use crate::dialog::DeviceSummary;
+
+/// Turns the devices of a household into what the page shows.
+#[derive(Debug)]
+pub struct DeviceLister;
+
+impl DeviceLister {
+    /// In the order the household knows them. A device whose member is
+    /// missing, which should not happen, shows an empty member name.
+    pub fn list_devices(household: &Household, this_device: DeviceId) -> Vec<DeviceSummary> {
+        household
+            .devices
+            .iter()
+            .map(|device| DeviceSummary {
+                device_id: device.device_id.to_string(),
+                device_name: device.name.clone(),
+                member_name: household
+                    .members
+                    .iter()
+                    .find(|member| member.member_id == device.member_id)
+                    .map(|member| member.name.clone())
+                    .unwrap_or_default(),
+                is_this_device: device.device_id == this_device,
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mentalibra_core::household::{
+        Device, DevicePublicKeys, HouseholdId, Member, MemberId, Timestamp,
+    };
+
+    use super::*;
+
+    fn member(number: u8, name: &str) -> Member {
+        Member {
+            member_id: MemberId::from_bytes([number; 16]),
+            name: name.into(),
+        }
+    }
+
+    fn device(number: u8, owner: &Member, name: &str) -> Device {
+        Device {
+            device_id: DeviceId::from_bytes([number; 16]),
+            member_id: owner.member_id,
+            name: name.into(),
+            public_keys: DevicePublicKeys {
+                endpoint: [number; 32],
+                sealing: [number; 32],
+            },
+        }
+    }
+
+    fn household(members: Vec<Member>, devices: Vec<Device>) -> Household {
+        Household {
+            household_id: HouseholdId::from_bytes([9; 16]),
+            name: "Sample household".into(),
+            founded_at: Timestamp {
+                unix_millis: 1_800_000_000_000,
+            },
+            members,
+            devices,
+            areas: Vec::new(),
+            recovery: None,
+        }
+    }
+
+    fn summary(device: &Device, member_name: &str, is_this_device: bool) -> DeviceSummary {
+        DeviceSummary {
+            device_id: device.device_id.to_string(),
+            device_name: device.name.clone(),
+            member_name: member_name.into(),
+            is_this_device,
+        }
+    }
+
+    #[test]
+    fn household_without_devices_lists_nothing() {
+        let alex = member(1, "Alex");
+        let listed = DeviceLister::list_devices(
+            &household(vec![alex], Vec::new()),
+            DeviceId::from_bytes([1; 16]),
+        );
+        assert_eq!(listed, []);
+    }
+
+    #[test]
+    fn device_of_an_unknown_member_shows_no_name() {
+        let alex = member(1, "Alex");
+        let stranger = member(2, "Not in the household");
+        let phone = device(3, &stranger, "Phone");
+        let listed = DeviceLister::list_devices(
+            &household(vec![alex], vec![phone.clone()]),
+            phone.device_id,
+        );
+        assert_eq!(listed, [summary(&phone, "", true)]);
+    }
+
+    #[test]
+    fn every_device_with_its_owner_and_this_one_marked() {
+        let alex = member(1, "Alex");
+        let robin = member(2, "Robin");
+        let phone = device(3, &alex, "Alex phone");
+        let laptop = device(4, &alex, "Laptop");
+        let tablet = device(5, &robin, "Robin tablet");
+        let all = household(
+            vec![alex, robin],
+            vec![phone.clone(), laptop.clone(), tablet.clone()],
+        );
+        assert_eq!(
+            DeviceLister::list_devices(&all, laptop.device_id),
+            [
+                summary(&phone, "Alex", false),
+                summary(&laptop, "Alex", true),
+                summary(&tablet, "Robin", false),
+            ]
+        );
+    }
+}

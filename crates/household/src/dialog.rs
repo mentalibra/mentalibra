@@ -10,6 +10,16 @@ pub struct HouseholdSummary {
     pub member_names: Vec<String>,
 }
 
+/// One device of the household as the device page shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DeviceSummary {
+    /// Hexadecimal, as the page hands it back to remove the device.
+    pub device_id: String,
+    pub device_name: String,
+    pub member_name: String,
+    pub is_this_device: bool,
+}
+
 /// A recovery sheet to print or copy by hand.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RecoverySheet {

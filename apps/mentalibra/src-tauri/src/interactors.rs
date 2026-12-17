@@ -3,6 +3,7 @@
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use mentalibra_household::{
+    open_invitations::OpenInvitations, pairing_interactors::PairingInteractors,
     private_interactors::PrivateInteractors, recovery_interactors::RecoveryInteractors,
     session::Session, setup_interactors::SetupInteractors,
 };
@@ -15,6 +16,7 @@ pub struct Interactors {
     pub setup: SetupInteractors,
     pub recovery: RecoveryInteractors,
     pub private: PrivateInteractors,
+    pub pairing: PairingInteractors,
 }
 
 impl Interactors {
@@ -29,7 +31,8 @@ impl Interactors {
         Self {
             setup: SetupInteractors::new(&folder, keystore.clone(), session.clone()),
             recovery: RecoveryInteractors::new(&folder, session.clone()),
-            private: PrivateInteractors::new(&folder, keystore, session),
+            private: PrivateInteractors::new(&folder, keystore, session.clone()),
+            pairing: PairingInteractors::new(OpenInvitations::default(), session),
         }
     }
 }
