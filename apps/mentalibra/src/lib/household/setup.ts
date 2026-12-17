@@ -50,7 +50,8 @@ export type Page =
   | { name: "storageProblem"; problem: StoreProblem }
   | { name: "recoverySheet"; household: HouseholdSummary }
   | { name: "today"; household: HouseholdSummary }
-  | { name: "private"; household: HouseholdSummary };
+  | { name: "private"; household: HouseholdSummary }
+  | { name: "pairing"; household: HouseholdSummary };
 
 export const startApp = () => invoke<StartOutcome>("start_app");
 

@@ -29,6 +29,12 @@
   >
     {t(locale, "privateTitle")}
   </button>
+  <button
+    class="quiet"
+    onclick={() => (current.page = { name: "pairing", household })}
+  >
+    {t(locale, "devicesTitle")}
+  </button>
 
   <footer>
     {#if info}

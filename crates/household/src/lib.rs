@@ -2,6 +2,7 @@
 
 pub mod area_committer;
 pub mod clock_provider;
+pub mod device_lister;
 pub mod dialog;
 pub mod invitation_codec;
 pub mod invitation_issuer;

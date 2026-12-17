@@ -132,6 +132,9 @@ export const messages = {
     opening: "Opening …",
     lockNow: "Lock now",
     backToToday: "Back to today",
+    devicesTitle: "Devices",
+    thisDeviceMark: "this device",
+    unknownMember: "unknown person",
     storageProblemTitle: "Your household cannot be opened",
     keystoreUnavailable:
       "The key that protects your household is not available from this device’s system. Restart the device and try again.",
@@ -303,6 +306,9 @@ export const messages = {
     opening: "Wird geöffnet …",
     lockNow: "Jetzt sperren",
     backToToday: "Zurück zu Heute",
+    devicesTitle: "Geräte",
+    thisDeviceMark: "dieses Gerät",
+    unknownMember: "unbekannte Person",
     storageProblemTitle: "Dein Haushalt lässt sich nicht öffnen",
     keystoreUnavailable:
       "Das System gibt den Schlüssel nicht heraus, der deinen Haushalt schützt. Starte das Gerät neu und versuche es noch einmal.",

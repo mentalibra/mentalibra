@@ -1,6 +1,7 @@
 <script lang="ts">
   import { current } from "#lib/household/current-page.svelte.ts";
   import { pageAfterStart, startApp } from "#lib/household/setup.ts";
+  import PairingPage from "#lib/household/PairingPage.svelte";
   import PrivatePage from "#lib/household/PrivatePage.svelte";
   import { lockPrivate } from "#lib/household/private-area.svelte.ts";
   import { createAutoLock } from "#lib/household/private.ts";
@@ -55,4 +56,6 @@
   <TodayPage household={page.household} />
 {:else if page.name === "private"}
   <PrivatePage household={page.household} />
+{:else if page.name === "pairing"}
+  <PairingPage household={page.household} />
 {/if}
