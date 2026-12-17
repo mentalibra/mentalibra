@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use mentalibra_core::household::{AreaDocument, AreaId, DeviceId, NewHouseholdIds};
+use mentalibra_core::household::{AreaDocument, AreaId, DeviceId, NewHouseholdIds, Timestamp};
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
@@ -109,6 +109,16 @@ pub struct Keyring {
     pub family_key: AreaKey,
     pub personal_key_wrapped: PinWrappedKey,
     pub pin_parameters: PinParameters,
+    pub pin_attempts: PinAttemptRecord,
+}
+
+/// Failed PIN attempts since the last right one. Kept in the keyring, so
+/// that a restart does not end a wait.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PinAttemptRecord {
+    pub failed: u32,
+    /// No attempt before this time.
+    pub wait_until: Option<Timestamp>,
 }
 
 /// An area key that only the app PIN opens.

@@ -10,11 +10,9 @@ use mentalibra_store::{
     area_store::AreaStore,
     household_file_provider::HouseholdFileProvider,
     household_store::HouseholdStore,
-    key_wrapper::{KeyWrapper, WrongPin},
     keyring_protector::KeyringProtector,
     keyring_store::{KeyringStore, LoadedKeyring},
     keystore_provider::KeystoreProvider,
-    pin_key_deriver::PinKeyDeriver,
     save_error::SaveError,
     secret_provider::SecretProvider,
 };
@@ -23,6 +21,7 @@ use serde::Serialize;
 use crate::{
     clock_provider::ClockProvider,
     dialog::{HouseholdSummary, InputProblem},
+    personal_key_unlocker::{PersonalKeyUnlocker, PinCheck},
     session::{OpenHousehold, Session},
     setup_rules::{SetupRules, SetupState},
 };
@@ -54,6 +53,8 @@ pub enum UnlockOutcome {
     /// Setup is not finished: go on with the recovery sheet.
     SheetMissing(HouseholdSummary),
     WrongPin,
+    /// Too many failed attempts: try again in this many seconds.
+    Wait(u32),
     Unreadable(StoreProblem),
 }
 
@@ -61,6 +62,7 @@ pub enum UnlockOutcome {
 #[derive(Debug)]
 pub struct SetupInteractors {
     keyrings: KeyringStore,
+    unlocker: PersonalKeyUnlocker,
     areas: AreaStore,
     households: HouseholdStore,
     session: Session,
@@ -74,6 +76,7 @@ impl SetupInteractors {
         let areas = AreaStore::new(files);
         Self {
             households: HouseholdStore::new(areas.clone(), keyrings.clone()),
+            unlocker: PersonalKeyUnlocker::new(keyrings.clone(), session.clone()),
             keyrings,
             areas,
             session,
@@ -125,16 +128,17 @@ impl SetupInteractors {
     ///
     /// # Panics
     /// If [`SetupInteractors::start`] did not find a household before.
-    pub fn unlock_app(&mut self, pin: &str) -> UnlockOutcome {
-        let keyring = self.session.read_locked_keyring();
-        let pin_key = PinKeyDeriver::derive_pin_key(pin, &keyring.pin_parameters);
-        let area_keys = match KeyWrapper::unlock_area_keys(&keyring, &pin_key) {
-            Ok(area_keys) => area_keys,
-            Err(WrongPin) => return UnlockOutcome::WrongPin,
+    pub fn unlock_app(&mut self, pin: &str) -> Result<UnlockOutcome, SaveError> {
+        let personal_key = match self.unlocker.unlock_personal_key(pin)? {
+            PinCheck::Unlocked(key) => key,
+            PinCheck::WrongPin => return Ok(UnlockOutcome::WrongPin),
+            PinCheck::Wait(seconds) => return Ok(UnlockOutcome::Wait(seconds)),
         };
+        let keyring = self.session.read_locked_keyring();
+        let area_keys = vec![keyring.family_key.clone(), personal_key];
         let documents = match self.areas.load_areas(&area_keys) {
             Ok(documents) => documents,
-            Err(problem) => return UnlockOutcome::Unreadable(problem),
+            Err(problem) => return Ok(UnlockOutcome::Unreadable(problem)),
         };
         let household = HouseholdDocumentMapper::read_household(&documents);
         self.session.open_session(OpenHousehold {
@@ -142,10 +146,10 @@ impl SetupInteractors {
             area_keys,
             documents,
         });
-        match SetupRules::determine_setup_state(&household) {
+        Ok(match SetupRules::determine_setup_state(&household) {
             SetupState::Ready(summary) => UnlockOutcome::Ready(summary),
             SetupState::SheetMissing(summary) => UnlockOutcome::SheetMissing(summary),
-        }
+        })
     }
 }
 
@@ -156,6 +160,7 @@ pub(crate) mod test_data {
     use tempfile::{TempDir, tempdir};
 
     use super::*;
+    use crate::private_interactors::PrivateInteractors;
 
     pub const PIN: &str = "123456";
 
@@ -174,6 +179,10 @@ pub(crate) mod test_data {
 
         pub fn launch_app(&self, session: &Session) -> SetupInteractors {
             SetupInteractors::new(self.folder.path(), self.keystore.clone(), session.clone())
+        }
+
+        pub fn private_interactors(&self, session: &Session) -> PrivateInteractors {
+            PrivateInteractors::new(self.folder.path(), self.keystore.clone(), session.clone())
         }
     }
 
@@ -220,7 +229,10 @@ mod tests {
 
         let mut app = launch(&device);
         assert_eq!(app.start(), StartOutcome::Locked);
-        assert_eq!(app.unlock_app(PIN), UnlockOutcome::SheetMissing(summary()));
+        assert_eq!(
+            app.unlock_app(PIN).unwrap(),
+            UnlockOutcome::SheetMissing(summary())
+        );
         assert_eq!(app.session.read_open_household().documents.len(), 2);
     }
 
@@ -231,12 +243,35 @@ mod tests {
 
         let mut app = launch(&device);
         app.start();
-        assert_eq!(app.unlock_app("654321"), UnlockOutcome::WrongPin);
+        assert_eq!(app.unlock_app("654321").unwrap(), UnlockOutcome::WrongPin);
         assert!(!app.session.is_open());
-        assert_eq!(app.unlock_app(PIN), UnlockOutcome::SheetMissing(summary()));
+        assert_eq!(
+            app.unlock_app(PIN).unwrap(),
+            UnlockOutcome::SheetMissing(summary())
+        );
         assert!(app.session.is_open());
         // A second tap on the button must not harm.
-        assert_eq!(app.unlock_app(PIN), UnlockOutcome::SheetMissing(summary()));
+        assert_eq!(
+            app.unlock_app(PIN).unwrap(),
+            UnlockOutcome::SheetMissing(summary())
+        );
+    }
+
+    #[test]
+    fn fifth_wrong_pin_means_waiting() {
+        let device = TestDevice::new();
+        launch(&device).create_household(&draft(), PIN).unwrap();
+
+        let mut app = launch(&device);
+        app.start();
+        for _ in 0..5 {
+            assert_eq!(app.unlock_app("654321").unwrap(), UnlockOutcome::WrongPin);
+        }
+        assert!(matches!(
+            app.unlock_app(PIN).unwrap(),
+            UnlockOutcome::Wait(1..=30)
+        ));
+        assert!(!app.session.is_open());
     }
 
     #[test]
@@ -276,7 +311,10 @@ mod tests {
 
         let mut app = launch(&device);
         app.start();
-        assert_eq!(app.unlock_app(PIN), UnlockOutcome::SheetMissing(summary()));
+        assert_eq!(
+            app.unlock_app(PIN).unwrap(),
+            UnlockOutcome::SheetMissing(summary())
+        );
     }
 
     #[test]
@@ -288,7 +326,7 @@ mod tests {
         app.start();
         fs::remove_dir_all(device.folder.path().join("areas")).unwrap();
         assert!(matches!(
-            app.unlock_app(PIN),
+            app.unlock_app(PIN).unwrap(),
             UnlockOutcome::Unreadable(StoreProblem::AreaMissing(_))
         ));
         assert!(!app.session.is_open());

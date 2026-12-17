@@ -10,8 +10,8 @@ use zeroize::Zeroizing;
 use crate::{
     aead::{self, NONCE_LENGTH},
     keys::{
-        AreaKey, Keyring, NewHouseholdKeys, PinKey, PinParameters, PinWrappedKey, Secret,
-        WrappedKey,
+        AreaKey, Keyring, NewHouseholdKeys, PinAttemptRecord, PinKey, PinParameters, PinWrappedKey,
+        Secret, WrappedKey,
     },
     secret_provider::draw_bytes,
 };
@@ -58,20 +58,26 @@ impl KeyWrapper {
                 ciphertext,
             },
             pin_parameters,
+            pin_attempts: PinAttemptRecord::default(),
         }
     }
 
-    /// The family key and the personal key.
-    pub fn unlock_area_keys(keyring: &Keyring, pin_key: &PinKey) -> Result<Vec<AreaKey>, WrongPin> {
+    /// The personal key alone, for opening the private area again.
+    pub fn unlock_personal_key(keyring: &Keyring, pin_key: &PinKey) -> Result<AreaKey, WrongPin> {
         let wrapped = &keyring.personal_key_wrapped;
         let header = header(PIN_CONTEXT, wrapped.area_id, wrapped.version);
         let secret = open_secret(&pin_key.0, &header, &wrapped.nonce, &wrapped.ciphertext)
             .ok_or(WrongPin)?;
-        let personal_key = AreaKey {
+        Ok(AreaKey {
             area_id: wrapped.area_id,
             version: wrapped.version,
             secret,
-        };
+        })
+    }
+
+    /// The family key and the personal key.
+    pub fn unlock_area_keys(keyring: &Keyring, pin_key: &PinKey) -> Result<Vec<AreaKey>, WrongPin> {
+        let personal_key = Self::unlock_personal_key(keyring, pin_key)?;
         Ok(vec![keyring.family_key.clone(), personal_key])
     }
 
@@ -260,6 +266,21 @@ mod tests {
         let (_, keyring) = keyring(&pin_key());
         assert_eq!(
             KeyWrapper::unlock_area_keys(&keyring, &pin_key()).err(),
+            Some(WrongPin)
+        );
+    }
+
+    #[test]
+    fn personal_key_alone_is_the_second_area_key() {
+        let pin_key = pin_key();
+        let (_, keyring) = keyring(&pin_key);
+        let both = KeyWrapper::unlock_area_keys(&keyring, &pin_key).unwrap();
+        let personal = KeyWrapper::unlock_personal_key(&keyring, &pin_key).unwrap();
+        assert_eq!(personal.area_id, both[1].area_id);
+        assert_eq!(personal.version, both[1].version);
+        assert_eq!(personal.secret.expose(), both[1].secret.expose());
+        assert_eq!(
+            KeyWrapper::unlock_personal_key(&keyring, &self::pin_key()).err(),
             Some(WrongPin)
         );
     }

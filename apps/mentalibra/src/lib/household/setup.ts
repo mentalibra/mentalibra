@@ -40,6 +40,7 @@ export type UnlockOutcome =
   | { kind: "Ready"; value: HouseholdSummary }
   | { kind: "SheetMissing"; value: HouseholdSummary }
   | { kind: "WrongPin" }
+  | { kind: "Wait"; value: number }
   | Unreadable;
 
 export type Page =
@@ -48,7 +49,8 @@ export type Page =
   | { name: "unlock" }
   | { name: "storageProblem"; problem: StoreProblem }
   | { name: "recoverySheet"; household: HouseholdSummary }
-  | { name: "today"; household: HouseholdSummary };
+  | { name: "today"; household: HouseholdSummary }
+  | { name: "private"; household: HouseholdSummary };
 
 export const startApp = () => invoke<StartOutcome>("start_app");
 
@@ -56,6 +58,7 @@ export const startApp = () => invoke<StartOutcome>("start_app");
 export const createHousehold = (draft: HouseholdDraft, pin: string) =>
   invoke<CreateOutcome>("create_household", { draft, pin });
 
+/** Rejects if the attempt could not be saved. */
 export const unlockApp = (pin: string) =>
   invoke<UnlockOutcome>("unlock_app", { pin });
 
@@ -77,7 +80,7 @@ export function pageAfterCreate(outcome: CreateOutcome): Page | null {
     : null;
 }
 
-/** The next page, or null to stay because the PIN was wrong. */
+/** The next page, or null to stay because the PIN was wrong or too many were. */
 export function pageAfterUnlock(outcome: UnlockOutcome): Page | null {
   switch (outcome.kind) {
     case "Ready":
@@ -85,6 +88,7 @@ export function pageAfterUnlock(outcome: UnlockOutcome): Page | null {
     case "SheetMissing":
       return { name: "recoverySheet", household: outcome.value };
     case "WrongPin":
+    case "Wait":
       return null;
     case "Unreadable":
       return { name: "storageProblem", problem: outcome.value };

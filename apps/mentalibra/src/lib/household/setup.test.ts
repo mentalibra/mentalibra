@@ -23,6 +23,13 @@ describe("pageAfterStart", () => {
   });
 });
 
+describe("pageAfterUnlock", () => {
+  it("stays after a wrong PIN and while waiting", () => {
+    expect(pageAfterUnlock({ kind: "WrongPin" })).toBeNull();
+    expect(pageAfterUnlock({ kind: "Wait", value: 30 })).toBeNull();
+  });
+});
+
 describe("pageAfterCreate", () => {
   it("goes on with the recovery sheet", () => {
     expect(pageAfterCreate({ kind: "Created", value: household })).toEqual({

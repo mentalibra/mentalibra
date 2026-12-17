@@ -3,6 +3,7 @@
   import { current } from "./current-page.svelte.ts";
   import Field from "./Field.svelte";
   import PageFrame from "./PageFrame.svelte";
+  import { privateArea } from "./private-area.svelte.ts";
   import {
     createHousehold,
     pageAfterCreate,
@@ -32,6 +33,8 @@
     try {
       const outcome = await createHousehold(draft, pin);
       problems = outcome.kind === "Invalid" ? outcome.value : [];
+      // The new household is open, its private area included.
+      privateArea.open = outcome.kind === "Created";
       current.page = pageAfterCreate(outcome) ?? current.page;
     } catch {
       notSaved = true;
