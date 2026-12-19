@@ -1,7 +1,7 @@
 # 0013 – Document detection after the shot, live preview later
 
-- Status: proposed
-- Date: 2026-12-12
+- Status: accepted
+- Date: 2026-12-19
 
 ## Context
 
@@ -23,7 +23,7 @@ mode on battery, or tract's AVX2/FMA kernels not being used in the MSVC
 build. The photo preview not showing is fixed separately (content security
 policy, PR #64).
 
-## Proposed decision
+## Decision
 
 - **v1 detects once after the shot**, then the person can adjust the four
   corners before the page is straightened and saved (encrypted, no
@@ -37,7 +37,7 @@ policy, PR #64).
   check which tract kernels the Windows build selects. The Android numbers
   are then re-read in that light.
 
-## Open before acceptance
+## Still open
 
 - Cause of the Dell gap and its effect on the phone numbers; "box correct?"
   on real photos.
