@@ -12,7 +12,7 @@ Every important decision lives in its own short file: context, decision, consequ
 | [0006](0006-english-in-code-and-github.md) | English in code and on GitHub | accepted |
 | [0007](0007-android-without-google-services.md) | Android without Google services, as free as possible | accepted |
 | [0008](0008-nightly-android-test-key.md) | Nightly APKs with a public test key as a separate app | accepted |
-| [0009](0009-one-ggml-for-language-and-speech.md) | Language model and speech recognition in one app (shared ggml) | proposed |
+| [0009](0009-one-ggml-for-language-and-speech.md) | Language model and speech recognition in one app (shared ggml) | accepted |
 | [0010](0010-default-language-model-per-device-class.md) | Default language model per device class | accepted |
 | [0011](0011-iroh-relays.md) | Relays: n0 public relays by default, configurable | accepted |
 | [0012](0012-wake-and-background-sync-without-google.md) | Waking phones and syncing in the background without Google | accepted |
