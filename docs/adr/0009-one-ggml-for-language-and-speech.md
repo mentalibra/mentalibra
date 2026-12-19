@@ -1,7 +1,7 @@
 # 0009 – Language model and speech recognition in one app (shared ggml)
 
-- Status: proposed
-- Date: 2026-12-12
+- Status: accepted
+- Date: 2026-12-19
 
 ## Context
 
@@ -42,7 +42,7 @@ source and does not accept native code downloaded at runtime.
    tract). No C toolchain conflict, but slower on ARM CPUs today and not
    measured. Worth re-checking for speech later, not as the v1 path.
 
-## Proposed decision
+## Decision
 
 Option 1: build ggml once and link both engines against it. Keep option 2 as
 the fallback if the patch for `whisper-rs-sys` turns out to be large or the
@@ -51,6 +51,15 @@ two engines cannot be pinned to a common ggml.
 Before M2 a short follow-up spike (about 1–2 days) proves it: one Android and
 one Windows build with both engines, the spike pages for #5 and #6 working in
 the same app.
+
+Release cadence (June to December 2026): llama.cpp publishes several builds
+a day and syncs ggml about weekly; whisper.cpp syncs ggml every one to two
+weeks and releases about monthly. So a llama.cpp build matching whisper.cpp's
+ggml practically always exists. A new llama.cpp feature (for example a new
+model architecture) may have to wait one to four weeks for whisper.cpp to
+catch up, or whisper.cpp is built from a commit instead of a release. The
+size saved by one ggml copy is small (estimated 2–4 MB per ABI, not
+measured), so the main reason for option 1 is one place for build settings.
 
 ## Consequences
 

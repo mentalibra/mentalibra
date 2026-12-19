@@ -1,7 +1,7 @@
-# 0011 – Relays for the peer-to-peer connection
+# 0011 – Relays: n0 public relays by default, configurable
 
-- Status: proposed
-- Date: 2026-12-12
+- Status: accepted
+- Date: 2026-12-19
 
 ## Context
 
@@ -39,24 +39,26 @@ optional server peer comes in v2.
 4. **No relay**, only direct and local connections. Breaks sync on mobile
    data, which the spike shows is the normal case for phones away from home.
 
-## Proposed decision
+## Decision
 
+- **Default: n0's public relays (option 1).** The project runs no servers
+  for now. Relays only see encrypted packets; what they can see is IP
+  addresses, times and data volumes.
 - The relay list is a setting per household, stored in the household
-  document so every device uses the same list.
-- **Default: relays run by the project (option 2)**, ready before the first
-  version with real family data (M2). Until then nightlies use n0's public
-  relays.
-- A household can add its own relay (option 3) or switch back to n0.
+  document so every device uses the same list. A household can add its own
+  relay (option 3); project or community relays (option 2) can be added
+  later without changing the app's design.
 - Local discovery (mDNS) is on, so devices on the same network sync without
   any relay or internet.
-- Address lookup: replace n0's DNS discovery with our own (relay-side or
-  through the household document), so no n0 service is required.
+- Address lookup stays on iroh's defaults for now.
 
 ## Consequences
 
-- The project runs a small, stateless service. It needs monitoring, a
-  privacy note (what the relay sees), and a public config so others can run
-  the same.
-- iroh updates are ours to schedule.
+- Nothing to operate. In return there is no uptime guarantee, possible rate
+  limits, and we must keep iroh on its latest release, since n0 only
+  supports that one.
+- The privacy note in the app must say what a relay can see (metadata, not
+  content) and how to set an own relay.
+- If n0's relays turn out unreliable or are restricted, revisit option 2.
 - Sync still works without any relay on the same network; across networks
   it needs at least one reachable relay.

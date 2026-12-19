@@ -1,7 +1,7 @@
 # 0010 – Default language model per device class
 
-- Status: proposed
-- Date: 2026-12-12
+- Status: accepted
+- Date: 2026-12-19
 
 ## Context
 
@@ -23,7 +23,7 @@ spike page: a reminder text of about 60 tokens within 10 s, so
 | Motorola Edge 50 Neo | 4B | | 4.0 | 3.1 GB | below target |
 | Xiaomi Mi 8 Lite (4 GB, Android 10) | 2B | – | – | – | not measured yet (model download failed) |
 
-## Proposed decision
+## Decision
 
 Choose the model per device by measuring, not only by RAM:
 
@@ -42,7 +42,7 @@ Choose the model per device by measuring, not only by RAM:
   devices; if none of them can, they wait or are done by the person.
 - The 4B model on the PC is the default for drafts (e-mails, summaries).
 
-## Open before acceptance
+## Still open
 
 - Measure the Mi 8 Lite with 2B and with Qwen3.5 0.8B (download problem:
   Hugging Face rate limit/DNS; see the download retry fix).
