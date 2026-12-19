@@ -50,6 +50,10 @@ pub fn run(
         WHISPER_FULL_AUDIO_CTX
     };
     params.set_audio_ctx(audio_ctx);
+    // One short sentence per recording: one segment, no carried-over text.
+    // Both curb the repetitions seen with a shortened window.
+    params.set_single_segment(true);
+    params.set_no_context(true);
 
     let processing_started = Instant::now();
     state.full(params, samples).map_err(err)?;

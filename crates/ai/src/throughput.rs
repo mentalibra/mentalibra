@@ -36,10 +36,11 @@ pub const WHISPER_FULL_AUDIO_CTX: i32 = 1500;
 
 /// Encoder context for audio of this length. Whisper always encodes a 30 s
 /// window (1500 frames, 50 per second), which makes short sentences as slow
-/// as long ones. This fits the window to the audio plus a margin of 64
-/// frames (1.28 s); whisper.cpp's `audio_ctx` option takes the result.
+/// as long ones. This fits the window to the audio plus a margin of 128
+/// frames (2.56 s; 64 made Whisper repeat a sentence in the device test).
+/// whisper.cpp's `audio_ctx` option takes the result.
 pub fn whisper_audio_ctx(audio: Duration) -> i32 {
-    let frames = (audio.as_secs_f64() * 50.0).ceil() as i32 + 64;
+    let frames = (audio.as_secs_f64() * 50.0).ceil() as i32 + 128;
     frames.min(WHISPER_FULL_AUDIO_CTX)
 }
 
@@ -89,15 +90,16 @@ mod tests {
 
     #[test]
     fn audio_ctx_fits_short_audio() {
-        assert_eq!(whisper_audio_ctx(Duration::ZERO), 64);
-        assert_eq!(whisper_audio_ctx(Duration::from_secs(4)), 264);
-        assert_eq!(whisper_audio_ctx(Duration::from_millis(4010)), 265);
-        assert_eq!(whisper_audio_ctx(Duration::from_secs(28)), 1464);
+        assert_eq!(whisper_audio_ctx(Duration::ZERO), 128);
+        assert_eq!(whisper_audio_ctx(Duration::from_secs(4)), 328);
+        assert_eq!(whisper_audio_ctx(Duration::from_millis(4010)), 329);
+        assert_eq!(whisper_audio_ctx(Duration::from_secs(27)), 1478);
     }
 
     #[test]
     fn audio_ctx_is_capped_at_the_full_window() {
-        assert_eq!(whisper_audio_ctx(Duration::from_millis(28_730)), 1500);
+        assert_eq!(whisper_audio_ctx(Duration::from_millis(27_440)), 1500);
+        assert_eq!(whisper_audio_ctx(Duration::from_millis(27_460)), 1500);
         assert_eq!(whisper_audio_ctx(Duration::from_secs(29)), 1500);
         assert_eq!(whisper_audio_ctx(Duration::from_secs(120)), 1500);
     }
