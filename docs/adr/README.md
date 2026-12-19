@@ -17,3 +17,4 @@ Every important decision lives in its own short file: context, decision, consequ
 | [0011](0011-iroh-relays.md) | Relays: n0 public relays by default, configurable | accepted |
 | [0012](0012-wake-and-background-sync-without-google.md) | Waking phones and syncing in the background without Google | accepted |
 | [0013](0013-document-detection-after-the-shot.md) | Document detection after the shot, live preview later | accepted |
+| [0014](0014-naming-of-classes-and-methods.md) | Naming of classes and methods | accepted |
