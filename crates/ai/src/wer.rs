@@ -73,6 +73,33 @@ pub fn number(word: &str) -> Option<usize> {
     })
 }
 
+/// Removes sentences that repeat the sentence before them. Whisper
+/// sometimes emits the same sentence several times when the audio window is
+/// shortened; a household note never needs the same sentence twice in a row.
+pub fn drop_repeated_sentences(text: &str) -> String {
+    let mut kept: Vec<&str> = Vec::new();
+    let mut start = 0;
+    for (index, c) in text.char_indices() {
+        if matches!(c, '.' | '!' | '?') {
+            let end = index + c.len_utf8();
+            let next_is_space_or_end = text[end..].chars().next().is_none_or(char::is_whitespace);
+            if next_is_space_or_end {
+                push_sentence(&mut kept, &text[start..end]);
+                start = end;
+            }
+        }
+    }
+    push_sentence(&mut kept, &text[start..]);
+    kept.join(" ")
+}
+
+fn push_sentence<'a>(kept: &mut Vec<&'a str>, sentence: &'a str) {
+    let sentence = sentence.trim();
+    if !sentence.is_empty() && kept.last() != Some(&sentence) {
+        kept.push(sentence);
+    }
+}
+
 /// Word-level edit distance: substitutions, deletions and insertions needed
 /// to turn `reference` into `hypothesis`.
 pub fn edit_distance(reference: &[String], hypothesis: &[String]) -> usize {
@@ -159,6 +186,27 @@ mod tests {
         assert_eq!(number("dreißigsten"), Some(30));
         assert_eq!(number("einunddreißigsten"), Some(31));
         assert_eq!(number("zwanzigten"), None);
+    }
+
+    #[test]
+    fn repeated_sentences_are_dropped() {
+        let once = "Wir sollten die Winterreifen wechseln lassen.";
+        let nine = [once; 9].join("  ");
+        assert_eq!(drop_repeated_sentences(&nine), once);
+        assert_eq!(drop_repeated_sentences(&format!("{once} {once}")), once);
+    }
+
+    #[test]
+    fn different_sentences_and_numbers_stay() {
+        assert_eq!(drop_repeated_sentences("Ja. Nein. Ja."), "Ja. Nein. Ja.");
+        assert_eq!(
+            drop_repeated_sentences("Am 12. März um 9 Uhr!  Gut?"),
+            "Am 12. März um 9 Uhr! Gut?"
+        );
+        assert_eq!(drop_repeated_sentences("ohne Punkt"), "ohne Punkt");
+        assert_eq!(drop_repeated_sentences("Hallo. Hallo"), "Hallo. Hallo");
+        assert_eq!(drop_repeated_sentences("   "), "");
+        assert_eq!(drop_repeated_sentences("3.5 Liter."), "3.5 Liter.");
     }
 
     #[test]

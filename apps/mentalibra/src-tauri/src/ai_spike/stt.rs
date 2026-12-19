@@ -6,7 +6,7 @@ use mentalibra_ai::{
     throughput::{
         WHISPER_FULL_AUDIO_CTX, audio_duration, model_threads, real_time_factor, whisper_audio_ctx,
     },
-    wer::word_error_rate,
+    wer::{drop_repeated_sentences, word_error_rate},
 };
 use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
 
@@ -66,6 +66,8 @@ pub fn run(
         .join(" ")
         .trim()
         .to_owned();
+    // Whisper sometimes repeats a sentence with a shortened window.
+    let text = drop_repeated_sentences(&text);
     Ok(SttReport {
         load_ms,
         audio_ms: audio.as_millis(),
