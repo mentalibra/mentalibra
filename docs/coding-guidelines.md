@@ -21,13 +21,20 @@ See [ADR 0014](adr/0014-naming-of-classes-and-methods.md) for the reasoning.
 
 A name must be understandable to someone with everyday programming English, without a dictionary. When in doubt, take the simpler word: `add`, not `admit`; `create`, not `issue`; `list`, not `roster`.
 
-### Classes are things, methods are verbs
+### Name a class after its responsibility
 
-- A class is named after the **thing or topic** it takes care of, as a noun: `AreaChanges`, `PinAttempts`, `HouseholdDevices`, `Session`.
-- A method is the **verb** for what happens to that thing, without repeating the class name: `area_changes.commit(area)`, `pin_attempts.check(now)`, `household_devices.add(device)`.
-- Avoid classes named after their single activity (`…er`, `…or`) whose method repeats that activity, such as `AreaCommitter.commit_area`. Tool-like classes with several related methods may keep an agent name, for example `Encryptor` (encrypt, decrypt, seal, open) or `KeyWrapper`.
+A class is named after what it is responsible for:
+
+- **A class that carries out a process** (an operation without its own state) is named after that behavior, as a noun, with the object in front when needed: `DeviceSync`, `FamilyKeyRotation`, `AreaChanges`. Its methods name the **steps or variants** of the process: `device_sync.run(partners)`, `device_sync.answer(device)`.
+- **A class that takes care of a thing** (state or data) is named after the thing: `PinAttempts`, `Session`, `HouseholdDevices`, `PersonalKey`. Its methods are the verbs for what happens to it: `household_devices.add(device)`, `personal_key.unlock(pin)`.
+
+In both cases:
+
+- Class and method read like a short sentence and **nothing is said twice**: `area_changes.commit(area)`, not `area_committer.commit_area(area)`.
+- Write the behavior as a noun (`Sync`, `Rotation`), not as an agent name (`Syncer`, `Rotator`). Tool-like classes with several related methods may keep an agent name, for example `Encryptor` (encrypt, decrypt, seal, open) or `KeyWrapper`.
 - The name says what it is about, not just what kind of thing it is: `HouseholdInvitations`, not `Invitations`.
-- Add an object to the verb only when the class handles several kinds of things and the verb alone would be ambiguous.
+- Add an object to a method name only when the verb alone would be ambiguous.
+- **Check in doubt:** can you say in one sentence, without "and", what the class is responsible for? If not, it does too much.
 
 ### Role suffixes
 

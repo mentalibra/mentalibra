@@ -9,7 +9,7 @@ While reviewing the flow designs for M1, several names said the same thing twice
 
 ## Decision
 
-- Classes are named after the thing or topic they take care of (a noun), methods after what happens to it (a verb). The method does not repeat the class name.
+- A class is named after its responsibility. A class that carries out a process is named after the behavior as a noun, with the object in front when needed (`DeviceSync`, `FamilyKeyRotation`); its methods name the steps. A class that takes care of a thing is named after the thing (`HouseholdDevices`, `PersonalKey`); its methods are the verbs for what happens to it. Class and method never say the same thing twice.
 - Names use common words and established conventions (CRUD, `add`/`remove`, `open`/`close`, `load`/`save`), following *keep it simple* and the *principle of least astonishment*.
 - A name says what it is about: `HouseholdInvitations` instead of `Invitations`.
 - Role suffixes (`…Page`, `…Interactors`, `…Rules`, `…Codec`, `…Mapper`, `…Store`, `…Provider`) stay. A `…Store` keeps data encrypted and goes through a `…Provider` for the disk.
@@ -28,7 +28,7 @@ Renamings agreed for M1:
 | `DeviceApprover.approve_device` | `HouseholdDevices.add` |
 | `DeviceLister.list_devices` | `HouseholdDevices.list` |
 | `JoinApprovalSealer` + `JoinApprovalOpener` | `JoinApprovalEnvelope.seal` / `open` |
-| `KeyRotator.rotate_family_key` / … | `FamilyKey.rotate` / `add_second` / `drop_old` |
+| `KeyRotator.rotate_family_key` / `add_second_family_key` / `drop_old_family_key` | `FamilyKeyRotation.run` / `add_second_key` / `drop_old_key` |
 | `PersonalKeyUnlocker.unlock_personal_key` | `PersonalKey.unlock` |
 | `PrivateAreaCreator.complete_private_area` | `PrivateArea.complete` |
 | `QrCodeReader` + `QrImageRenderer` | `QrCode.read` / `render` |

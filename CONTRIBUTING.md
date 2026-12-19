@@ -16,7 +16,7 @@ How the code should look, including naming, structure and tests, is described in
 
 - **Test first:** new core logic comes with tests. `cargo mutants` shows whether the tests really catch bugs.
 - **No real family data** in tests, examples or issues. Test data is generated.
-- **Common names:** classes are things, methods are verbs, and names use common words.
+- **Clear names:** a class is named after its responsibility, methods never repeat the class name, and names use common words.
 - **Record decisions:** architecture decisions as a short file in `docs/adr/`.
 
 ## Before opening a pull request
