@@ -89,6 +89,10 @@ pub struct SttReport {
     pub rss_mb: Option<u64>,
     pub text: String,
     pub word_error_rate: Option<f64>,
+    /// CPU threads used.
+    pub threads: i32,
+    /// Whisper encoder context (1500 = full 30 s window).
+    pub audio_ctx: i32,
 }
 
 fn models_dir(app: &AppHandle) -> Result<PathBuf, String> {
@@ -326,20 +330,22 @@ pub async fn ai_spike_stt(
     samples: Vec<f32>,
     reference: Option<String>,
     threads: Option<i32>,
+    fit_window: Option<bool>,
 ) -> Result<SttReport, String> {
+    let fit_window = fit_window.unwrap_or(true);
     let path = model_path(&app, &file)?;
     let _busy = Busy::take(&state.busy)?;
     #[cfg(feature = "spike-stt")]
     {
         tauri::async_runtime::spawn_blocking(move || {
-            stt::run(&path, &samples, reference.as_deref(), threads)
+            stt::run(&path, &samples, reference.as_deref(), threads, fit_window)
         })
         .await
         .map_err(|e| e.to_string())?
     }
     #[cfg(not(feature = "spike-stt"))]
     {
-        let _ = (path, samples, reference, threads);
+        let _ = (path, samples, reference, threads, fit_window);
         Err("this build has no speech recognition (feature spike-stt)".into())
     }
 }
