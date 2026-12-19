@@ -32,6 +32,8 @@ pub fn unlock_app(
     app: AppHandle,
     interactors: State<'_, SharedInteractors>,
     pin: String,
-) -> UnlockOutcome {
-    interactors.run(&app, |interactors| interactors.setup.unlock_app(&pin))
+) -> Result<UnlockOutcome, String> {
+    interactors
+        .run(&app, |interactors| interactors.setup.unlock_app(&pin))
+        .map_err(|error| error.to_string())
 }

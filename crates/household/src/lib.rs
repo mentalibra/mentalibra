@@ -2,6 +2,7 @@
 
 pub mod area_committer;
 pub mod clock_provider;
+pub mod device_lister;
 pub mod dialog;
 pub mod invitation_codec;
 pub mod invitation_issuer;
@@ -9,6 +10,9 @@ pub mod invitation_rules;
 pub mod open_invitations;
 pub mod pairing_interactors;
 pub mod pending_sheet;
+pub mod personal_key_unlocker;
+pub mod pin_attempts;
+pub mod private_interactors;
 pub mod qr_image_renderer;
 pub mod recovery_code_rules;
 pub mod recovery_interactors;

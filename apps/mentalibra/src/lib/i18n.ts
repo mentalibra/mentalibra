@@ -120,6 +120,21 @@ export const messages = {
     unlock: "Unlock",
     unlocking: "Unlocking …",
     wrongPin: "That is not the right app PIN. Please try again.",
+    waitSeconds:
+      "Too many wrong attempts. Please wait {seconds} seconds and try again.",
+    attemptNotSaved:
+      "The attempt could not be saved on this device. Please try again.",
+    privateTitle: "Private area",
+    privateOpen:
+      "Your private area is open. Your private entries will appear here soon. It locks after 5 minutes without input and as soon as you leave the app.",
+    privateLocked: "Your private area is locked. Your app PIN opens it.",
+    openPrivate: "Open",
+    opening: "Opening …",
+    lockNow: "Lock now",
+    backToToday: "Back to today",
+    devicesTitle: "Devices",
+    thisDeviceMark: "this device",
+    unknownMember: "unknown person",
     storageProblemTitle: "Your household cannot be opened",
     keystoreUnavailable:
       "The key that protects your household is not available from this device’s system. Restart the device and try again.",
@@ -278,6 +293,22 @@ export const messages = {
     unlocking: "Wird entsperrt …",
     wrongPin:
       "Das ist nicht die richtige App-PIN. Bitte versuche es noch einmal.",
+    waitSeconds:
+      "Zu viele falsche Versuche. Bitte warte {seconds} Sekunden und versuche es dann noch einmal.",
+    attemptNotSaved:
+      "Der Versuch ließ sich auf diesem Gerät nicht speichern. Bitte versuche es noch einmal.",
+    privateTitle: "Privater Bereich",
+    privateOpen:
+      "Dein privater Bereich ist offen. Hier erscheinen bald deine privaten Einträge. Er sperrt sich nach 5 Minuten ohne Eingabe und sobald du die App verlässt.",
+    privateLocked:
+      "Dein privater Bereich ist gesperrt. Deine App-PIN öffnet ihn.",
+    openPrivate: "Öffnen",
+    opening: "Wird geöffnet …",
+    lockNow: "Jetzt sperren",
+    backToToday: "Zurück zu Heute",
+    devicesTitle: "Geräte",
+    thisDeviceMark: "dieses Gerät",
+    unknownMember: "unbekannte Person",
     storageProblemTitle: "Dein Haushalt lässt sich nicht öffnen",
     keystoreUnavailable:
       "Das System gibt den Schlüssel nicht heraus, der deinen Haushalt schützt. Starte das Gerät neu und versuche es noch einmal.",

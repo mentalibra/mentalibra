@@ -1,7 +1,7 @@
 # 0012 – Waking phones and syncing in the background without Google
 
-- Status: proposed
-- Date: 2026-12-12
+- Status: accepted
+- Date: 2026-12-19
 
 ## Context
 
@@ -32,7 +32,7 @@ reminders after 24 h idle) is still being measured. The Xiaomi test phone
 3. **Periodic sync** with Android's WorkManager (at least every 15 minutes,
    often later in Doze). No extra app, slow.
 
-## Proposed decision
+## Decision
 
 Layered, every layer optional except the first two:
 
@@ -40,17 +40,20 @@ Layered, every layer optional except the first two:
    the synced data (#3, #33, #48). They never depend on a push.
 2. **Periodic sync** (WorkManager) and sync on app start and network change
    (#15) as the baseline that always works.
-3. **UnifiedPush as the recommended accelerator.** The setup suggests ntfy if
-   no distributor is installed. Each phone's endpoint is stored in the
+3. **UnifiedPush as an optional accelerator.** The setup shows a skippable
+   step "Faster updates: install ntfy" if no distributor is installed. Each phone's endpoint is stored in the
    encrypted household document; a device that makes a change sends an empty
    wake signal to the other phones' endpoints. The ntfy server can be
    changed (own ntfy on the v2 server peer).
-4. **No foreground service by default.** Possibly later as an opt-in
-   "always connected" mode, for example for a tablet on a charger.
+4. **No foreground service by default.** An app-internal "always
+   connected" service (as Signal does without Google services) would cost
+   battery, need a permanent notification, still be killed by some vendors,
+   and duplicate what one shared distributor does for all apps. Possibly
+   later as an opt-in for people who do not want ntfy.
 5. On vendors with aggressive battery killing (Xiaomi, Huawei, Samsung), the
    setup shows how to allow unrestricted battery use.
 
-## Open before acceptance
+## Still open
 
 - Idle 1 h wake test (#4) and 24 h reminder test (#3), Xiaomi included.
 - Wake → sync end to end (needs #15).

@@ -122,7 +122,7 @@ mod tests {
         let session = Session::default();
         let mut app = device.launch_app(&session);
         app.start();
-        (app.unlock_app(PIN), session)
+        (app.unlock_app(PIN).unwrap(), session)
     }
 
     fn test_line(line: &CodeLine) -> TestLine {

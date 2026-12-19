@@ -2,6 +2,7 @@
   import { resolve } from "$app/paths";
   import { invoke } from "@tauri-apps/api/core";
   import { greetingKey, pickLocale, t } from "#lib/i18n.ts";
+  import { current } from "./current-page.svelte.ts";
   import PageFrame from "./PageFrame.svelte";
   import type { HouseholdSummary } from "./setup.ts";
 
@@ -22,6 +23,18 @@
 <PageFrame title={t(locale, greetingKey(new Date()))}>
   <p>{household.household_name}: {household.member_names.join(", ")}</p>
   <p>{t(locale, "nothingToday")}</p>
+  <button
+    class="quiet"
+    onclick={() => (current.page = { name: "private", household })}
+  >
+    {t(locale, "privateTitle")}
+  </button>
+  <button
+    class="quiet"
+    onclick={() => (current.page = { name: "pairing", household })}
+  >
+    {t(locale, "devicesTitle")}
+  </button>
 
   <footer>
     {#if info}

@@ -3,8 +3,9 @@
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use mentalibra_household::{
-    recovery_interactors::RecoveryInteractors, session::Session,
-    setup_interactors::SetupInteractors,
+    open_invitations::OpenInvitations, pairing_interactors::PairingInteractors,
+    private_interactors::PrivateInteractors, recovery_interactors::RecoveryInteractors,
+    session::Session, setup_interactors::SetupInteractors,
 };
 use mentalibra_store::keystore_provider::KeystoreProvider;
 use tauri::{AppHandle, Manager};
@@ -14,6 +15,8 @@ use tauri::{AppHandle, Manager};
 pub struct Interactors {
     pub setup: SetupInteractors,
     pub recovery: RecoveryInteractors,
+    pub private: PrivateInteractors,
+    pub pairing: PairingInteractors,
 }
 
 impl Interactors {
@@ -26,8 +29,10 @@ impl Interactors {
         let keystore = KeystoreProvider::for_this_system(&app.config().identifier);
         let session = Session::default();
         Self {
-            setup: SetupInteractors::new(&folder, keystore, session.clone()),
-            recovery: RecoveryInteractors::new(&folder, session),
+            setup: SetupInteractors::new(&folder, keystore.clone(), session.clone()),
+            recovery: RecoveryInteractors::new(&folder, session.clone()),
+            private: PrivateInteractors::new(&folder, keystore, session.clone()),
+            pairing: PairingInteractors::new(OpenInvitations::default(), session),
         }
     }
 }

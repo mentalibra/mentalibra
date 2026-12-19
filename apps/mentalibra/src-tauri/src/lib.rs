@@ -4,6 +4,8 @@ use serde::Serialize;
 
 mod ai_spike;
 mod interactors;
+mod pairing;
+mod private;
 mod recovery;
 mod scan_spike;
 mod setup;
@@ -43,6 +45,9 @@ pub fn run() {
             ai_spike::ai_spike_download,
             ai_spike::ai_spike_llm,
             ai_spike::ai_spike_stt,
+            pairing::show_devices,
+            private::lock_private_area,
+            private::open_private_area,
             recovery::create_recovery_sheet,
             recovery::verify_test_line,
             scan_spike::scan_spike_benchmark,

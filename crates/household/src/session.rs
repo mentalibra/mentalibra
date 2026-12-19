@@ -114,6 +114,53 @@ impl Session {
         }
     }
 
+    /// Replaces the keyring, locked or open, for example after a PIN attempt.
+    ///
+    /// # Panics
+    /// If no keyring is held yet.
+    pub fn replace_keyring(&self, keyring: Keyring) {
+        match &mut *self.state() {
+            State::Locked(held) | State::Open(OpenHousehold { keyring: held, .. }) => {
+                *held = keyring;
+            }
+            State::Empty => panic!("the keyring is loaded at the start"),
+        }
+    }
+
+    /// Adds the private area, or replaces it if it is open already.
+    ///
+    /// # Panics
+    /// If the household is still locked.
+    pub fn open_private_area(&self, area: KeyedArea) {
+        let mut state = self.state();
+        let open = open_household(&mut state);
+        let area_id = area.key.area_id;
+        open.area_keys.retain(|key| key.area_id != area_id);
+        open.documents
+            .retain(|document| document.area_id != area_id);
+        open.area_keys.push(area.key);
+        open.documents.push(area.document);
+    }
+
+    /// Drops every area but the family area, keys included. Does nothing
+    /// while the household is locked.
+    pub fn forget_private_area(&self) {
+        if let State::Open(open) = &mut *self.state() {
+            let family = open.keyring.family_key.area_id;
+            // Dropping a key overwrites its secret.
+            open.area_keys.retain(|key| key.area_id == family);
+            open.documents.retain(|document| document.area_id == family);
+        }
+    }
+
+    /// Whether more than the family area is open.
+    pub fn is_private_area_open(&self) -> bool {
+        match &*self.state() {
+            State::Open(open) => open.area_keys.len() > 1,
+            State::Empty | State::Locked(_) => false,
+        }
+    }
+
     /// Whether the household is unlocked.
     pub fn is_open(&self) -> bool {
         matches!(*self.state(), State::Open(_))
