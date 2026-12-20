@@ -85,6 +85,14 @@ impl HouseholdDevices {
         Some(removed)
     }
 
+    /// Whether the device belongs to the household and was not removed.
+    pub fn is_active(household: &Household, device_id: DeviceId) -> bool {
+        household
+            .devices
+            .iter()
+            .any(|device| device.device_id == device_id && device.removal.is_none())
+    }
+
     /// The device that proved this endpoint key. Only such devices may
     /// connect; anybody else is a stranger.
     pub fn find<'a>(household: &'a Household, endpoint_key: &[u8; 32]) -> Option<&'a Device> {

@@ -191,7 +191,7 @@ impl KeyWrapper {
         wrap: &RecoveryWrap,
     ) -> Result<AreaKey, WrongCode> {
         if let Some(rotated) = &wrap.rotated_key {
-            if rotated.area_id != wrap.area_id || rotated.version < wrap.key_version {
+            if rotated.area_id != wrap.area_id {
                 return Err(WrongCode);
             }
             return Self::unwrap_with_device(

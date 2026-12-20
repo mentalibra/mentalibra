@@ -128,39 +128,26 @@ impl FamilyKeyRotation {
         let keyring = open.keyring.clone();
         let family = open.into_family_area();
         let current = Mapper::read_household(std::slice::from_ref(&family.document));
-        if !current
-            .devices
-            .iter()
-            .any(|device| device.device_id == sender && device.removal.is_none())
-        {
+        if !HouseholdDevices::is_active(&current, sender) {
             return Ok(());
         }
         let document = AreaMerge::run(family.document, received)
             .map_err(|_| RotationProblem::InvalidUpdate)?;
         let household = Mapper::read_household(std::slice::from_ref(&document));
         let updates = Mapper::read_family_key_updates(&document);
-        let still_active = household
-            .devices
-            .iter()
-            .any(|device| device.device_id == keyring.device_id && device.removal.is_none());
-        let winner = KeyRotationRules::select(&updates).filter(|_| still_active);
-        if let Some(update) = winner {
+        let still_active = HouseholdDevices::is_active(&household, keyring.device_id);
+        let selected = KeyRotationRules::select(&updates, &household).filter(|_| still_active);
+        if let Some(update) = selected {
             if KeyRotationRules::needs_reissue(update, &household) {
                 self.replace_key(document, keyring)?;
                 drop(saving);
                 self.sync_queue.add(SyncTrigger::Changed);
                 return Ok(());
             }
-            if KeyRotationRules::is_newer(update, &keyring) {
-                let wrapped = update
-                    .devices
-                    .iter()
-                    .find(|(device, _)| *device == keyring.device_id)
-                    .map(|(_, key)| key)
-                    .ok_or(RotationProblem::InvalidUpdate)?;
-                if wrapped.version != update.version || wrapped.area_id != document.area_id {
-                    return Err(RotationProblem::InvalidUpdate);
-                }
+            if KeyRotationRules::is_newer(update, &keyring, &household) {
+                let wrapped =
+                    KeyRotationRules::find_wrapped_key(update, document.area_id, keyring.device_id)
+                        .ok_or(RotationProblem::InvalidUpdate)?;
                 let key = KeyWrapper::unwrap_with_device(wrapped, &keyring.device_secrets.sealing)
                     .map_err(|_| RotationProblem::InvalidUpdate)?;
                 return self.save_rotation(document, keyring, key, update.author);
@@ -177,15 +164,12 @@ impl FamilyKeyRotation {
 
     fn replace_key(&self, document: AreaDocument, keyring: Keyring) -> Result<(), RotationProblem> {
         let household = Mapper::read_household(std::slice::from_ref(&document));
-        if !household
-            .devices
-            .iter()
-            .any(|device| device.device_id == keyring.device_id && device.removal.is_none())
-        {
+        if !HouseholdDevices::is_active(&household, keyring.device_id) {
             return Err(RotationProblem::Unavailable);
         }
         let updates = Mapper::read_family_key_updates(&document);
-        let version = KeyRotationRules::choose_next_version(&updates, &keyring)
+        let selected = KeyRotationRules::select(&updates, &household);
+        let version = KeyRotationRules::choose_next_version(selected, &keyring)
             .ok_or(RotationProblem::InvalidUpdate)?;
         let key = SecretProvider::draw_rotated_key(document.area_id, version);
         let author = keyring.device_id;

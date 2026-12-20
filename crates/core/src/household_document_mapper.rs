@@ -9,7 +9,7 @@ use crate::{
     household::{
         Area, AreaDocument, AreaId, Device, DeviceId, DevicePublicKeys, DeviceRemoval,
         FamilyKeyUpdate, Household, HouseholdId, Member, MemberId, RecoveryWrap, SheetId,
-        Timestamp,
+        Timestamp, WrappedKey,
     },
 };
 
@@ -134,26 +134,24 @@ impl HouseholdDocumentMapper {
             .map(|area| area.area_id)
     }
 
-    /// Writes this author's update separately, so concurrent authors survive a merge.
+    /// Writes the update of one device. Each device has its own entry, so
+    /// that a merge keeps updates written at the same time.
     pub fn write_family_key_update(
         mut area: AreaDocument,
         update: &FamilyKeyUpdate,
     ) -> AreaDocument {
-        let field = format!("{}{}", schema::ROTATION_PREFIX, update.author);
-        let bytes = postcard::to_stdvec(update).expect("a key update is plain data");
-        put(&mut area.document, &ROOT, &field, bytes);
+        put_family_key_update(&mut area.document, update);
         area
     }
 
-    /// Reads the available updates for the family key.
+    /// Reads the latest family key update of every device.
     pub fn read_family_key_updates(area: &AreaDocument) -> Vec<FamilyKeyUpdate> {
-        area.document
+        let document = &area.document;
+        document
             .keys(ROOT)
             .filter_map(|field| {
-                let author = DeviceId::parse(field.strip_prefix(schema::ROTATION_PREFIX)?)?;
-                let payload = bytes(&area.document, &ROOT, &field)?;
-                let (update, rest) = postcard::take_from_bytes::<FamilyKeyUpdate>(&payload).ok()?;
-                (rest.is_empty() && update.author == author).then_some(update)
+                let author = field.strip_prefix(schema::FAMILY_KEY_UPDATE_OF)?;
+                family_key_update_in(document, author, &child(document, &ROOT, &field)?)
             })
             .collect()
     }
@@ -243,20 +241,59 @@ fn recovery_in(document: &AutoCommit) -> Option<RecoveryWrap> {
     Some(RecoveryWrap {
         sheet_id: SheetId::parse(&text(document, &entry, schema::ID)?)?,
         area_id: AreaId::parse(&text(document, &entry, schema::AREA_ID)?)?,
-        key_version: number(document, &entry, schema::KEY_VERSION)?
-            .try_into()
-            .ok()?,
+        key_version: version_in(document, &entry)?,
         salt: key(document, &entry, schema::SALT)?,
         nonce: key(document, &entry, schema::NONCE)?,
         wrapped_key: bytes(document, &entry, schema::WRAPPED_KEY)?,
         proof_public_key: key(document, &entry, schema::PROOF_KEY)?,
         sealing_public_key: key(document, &entry, schema::SEALING_KEY),
-        rotated_key: bytes(document, &entry, schema::ROTATED_KEY)
-            .and_then(|bytes| postcard::from_bytes(&bytes).ok()),
+        rotated_key: child(document, &entry, schema::ROTATED_KEY)
+            .and_then(|wrapped| wrapped_key_in(document, &wrapped)),
         created_at: Timestamp {
             unix_millis: number(document, &entry, schema::CREATED_AT)?,
         },
     })
+}
+
+/// An update with an unreadable wrapping does not count at all.
+fn family_key_update_in(document: &AutoCommit, id: &str, entry: &ObjId) -> Option<FamilyKeyUpdate> {
+    let wrapped = child(document, entry, schema::DEVICES)?;
+    let devices = document
+        .keys(&wrapped)
+        .map(|id| {
+            let key = wrapped_key_in(document, &child(document, &wrapped, &id)?)?;
+            Some((DeviceId::parse(&id)?, key))
+        })
+        .collect::<Option<_>>()?;
+    let recovery = match child(document, entry, schema::RECOVERY) {
+        Some(sheet) => Some((
+            SheetId::parse(&text(document, &sheet, schema::ID)?)?,
+            wrapped_key_in(document, &sheet)?,
+        )),
+        None => None,
+    };
+    Some(FamilyKeyUpdate {
+        author: DeviceId::parse(id)?,
+        version: version_in(document, entry)?,
+        devices,
+        recovery,
+    })
+}
+
+fn wrapped_key_in(document: &AutoCommit, entry: &ObjId) -> Option<WrappedKey> {
+    Some(WrappedKey {
+        area_id: AreaId::parse(&text(document, entry, schema::AREA_ID)?)?,
+        version: version_in(document, entry)?,
+        ephemeral_public: key(document, entry, schema::EPHEMERAL_KEY)?,
+        nonce: key(document, entry, schema::NONCE)?,
+        ciphertext: bytes(document, entry, schema::WRAPPED_KEY)?,
+    })
+}
+
+fn version_in(document: &AutoCommit, entry: &ObjId) -> Option<u32> {
+    number(document, entry, schema::KEY_VERSION)?
+        .try_into()
+        .ok()
 }
 
 fn create_area(area_id: AreaId, kind: &str) -> AreaDocument {
@@ -291,9 +328,7 @@ fn put_device(document: &mut AutoCommit, device: &Device) {
     put(document, &entry, schema::SEALING_KEY, keys.sealing.to_vec());
     if let Some(removal) = device.removal {
         // Keep the record together, even if two devices remove it concurrently.
-        let record = document
-            .put_object(&entry, schema::REMOVAL, ObjType::Map)
-            .expect("a map takes any object");
+        let record = new_map(document, &entry, schema::REMOVAL);
         put(
             document,
             &record,
@@ -322,9 +357,7 @@ fn put_area(document: &mut AutoCommit, area: &Area) {
 /// Always a new map: if two devices confirm a sheet at the same time, one of
 /// them wins as a whole.
 fn put_recovery(document: &mut AutoCommit, wrap: &RecoveryWrap) {
-    let entry = document
-        .put_object(ROOT, schema::RECOVERY, ObjType::Map)
-        .expect("a map takes any object");
+    let entry = new_map(document, &ROOT, schema::RECOVERY);
     let mut put = |key, value: ScalarValue| put(document, &entry, key, value);
     put(schema::ID, wrap.sheet_id.to_string().into());
     put(schema::AREA_ID, wrap.area_id.to_string().into());
@@ -336,15 +369,43 @@ fn put_recovery(document: &mut AutoCommit, wrap: &RecoveryWrap) {
     if let Some(public) = wrap.sealing_public_key {
         put(schema::SEALING_KEY, public.to_vec().into());
     }
-    if let Some(key) = &wrap.rotated_key {
-        put(
-            schema::ROTATED_KEY,
-            postcard::to_stdvec(key)
-                .expect("a wrapped key is plain data")
-                .into(),
-        );
-    }
     put(schema::CREATED_AT, wrap.created_at.unix_millis.into());
+    if let Some(key) = &wrap.rotated_key {
+        let rotated = new_map(document, &entry, schema::ROTATED_KEY);
+        put_wrapped_key(document, &rotated, key);
+    }
+}
+
+/// Directly in the document: households from before this layout have no
+/// collection, and two devices creating it at once would lose one update.
+fn family_key_update_field(author: DeviceId) -> String {
+    format!("{}{author}", schema::FAMILY_KEY_UPDATE_OF)
+}
+
+/// Always a new map, so that no wrapping of an earlier update remains.
+fn put_family_key_update(document: &mut AutoCommit, update: &FamilyKeyUpdate) {
+    let entry = new_map(document, &ROOT, &family_key_update_field(update.author));
+    let version = i64::from(update.version);
+    put(document, &entry, schema::KEY_VERSION, version);
+    let devices = new_map(document, &entry, schema::DEVICES);
+    for (device_id, key) in &update.devices {
+        let device = new_map(document, &devices, &device_id.to_string());
+        put_wrapped_key(document, &device, key);
+    }
+    if let Some((sheet_id, key)) = &update.recovery {
+        let sheet = new_map(document, &entry, schema::RECOVERY);
+        put(document, &sheet, schema::ID, sheet_id.to_string());
+        put_wrapped_key(document, &sheet, key);
+    }
+}
+
+fn put_wrapped_key(document: &mut AutoCommit, entry: &ObjId, key: &WrappedKey) {
+    let mut put = |name, value: ScalarValue| put(document, entry, name, value);
+    put(schema::AREA_ID, key.area_id.to_string().into());
+    put(schema::KEY_VERSION, i64::from(key.version).into());
+    put(schema::EPHEMERAL_KEY, key.ephemeral_public.to_vec().into());
+    put(schema::NONCE, key.nonce.to_vec().into());
+    put(schema::WRAPPED_KEY, key.ciphertext.clone().into());
 }
 
 // Writing: only ever to maps found or created here, which Automerge accepts.
@@ -357,11 +418,14 @@ fn put(document: &mut AutoCommit, map: &ObjId, key: &str, value: impl Into<Scala
 
 /// The map under `key`, created if it is missing.
 fn map_in(document: &mut AutoCommit, parent: &ObjId, key: &str) -> ObjId {
-    child(document, parent, key).unwrap_or_else(|| {
-        document
-            .put_object(parent, key, ObjType::Map)
-            .expect("a map takes any object")
-    })
+    child(document, parent, key).unwrap_or_else(|| new_map(document, parent, key))
+}
+
+/// An empty map under `key`, in place of whatever was there.
+fn new_map(document: &mut AutoCommit, parent: &ObjId, key: &str) -> ObjId {
+    document
+        .put_object(parent, key, ObjType::Map)
+        .expect("a map takes any object")
 }
 
 /// The entry `id` of the collection `name`, created if it is missing.
@@ -562,28 +626,40 @@ mod tests {
     }
 
     #[test]
-    fn key_update_must_match_its_author_field_and_exhaust_the_bytes() {
-        let author = ids().device_id;
-        let update = FamilyKeyUpdate {
-            author,
-            version: 2,
-            devices: Vec::new(),
+    fn a_later_key_update_replaces_the_earlier_one_of_the_same_device() {
+        let wrap = |version| WrappedKey {
+            area_id: ids().family_area_id,
+            version,
+            ephemeral_public: [1; 32],
+            nonce: [2; 24],
+            ciphertext: vec![3; 48],
+        };
+        let update = |version, devices: &[u8]| FamilyKeyUpdate {
+            author: ids().device_id,
+            version,
+            devices: devices
+                .iter()
+                .map(|number| (device(*number).device_id, wrap(version)))
+                .collect(),
             recovery: None,
         };
-        let mut area = family();
-        let correct = format!("{}{}", schema::ROTATION_PREFIX, author);
-        let other = format!("{}{}", schema::ROTATION_PREFIX, device(70).device_id);
-        let mut payload = postcard::to_stdvec(&update).unwrap();
-        put(&mut area.document, &ROOT, &other, payload.clone());
-        assert!(
-            Mapper::read_family_key_updates(&area).is_empty(),
-            "different author"
+        let area = Mapper::write_family_key_update(family(), &update(2, &[4, 5]));
+        let mut area = Mapper::write_family_key_update(area, &update(3, &[4]));
+        assert_eq!(
+            Mapper::read_family_key_updates(&area),
+            [update(3, &[4])],
+            "nothing of the earlier update remains"
         );
-        payload.push(0);
-        put(&mut area.document, &ROOT, &correct, payload);
+
+        let field = family_key_update_field(ids().device_id);
+        let entry = child(&area.document, &ROOT, &field).unwrap();
+        let devices = child(&area.document, &entry, schema::DEVICES).unwrap();
+        let id = device(4).device_id.to_string();
+        let wrapped = child(&area.document, &devices, &id).unwrap();
+        put(&mut area.document, &wrapped, schema::NONCE, vec![1]);
         assert!(
             Mapper::read_family_key_updates(&area).is_empty(),
-            "trailing bytes"
+            "an unreadable wrapping"
         );
     }
 

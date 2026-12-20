@@ -3,7 +3,7 @@
 use std::{fmt, path::Path, sync::Arc};
 
 use mentalibra_core::{
-    household::{AreaDocument, CodeLine, DeviceId, JoinRequest, RecoveryCode, TestLine},
+    household::{AreaDocument, DeviceId, JoinRequest},
     household_document_mapper::HouseholdDocumentMapper,
 };
 use mentalibra_store::{
@@ -176,7 +176,7 @@ impl PairingInteractors {
     ) -> Result<RemoveOutcome, RotationProblem> {
         let target = DeviceId::parse(device_id).ok_or(RotationProblem::Unavailable)?;
         let code = match lines {
-            Some(lines) => match copied_recovery_code(lines) {
+            Some(lines) => match RecoveryCodeRules::check_lines(&lines) {
                 Some(code) => Some(code),
                 None => return Ok(RemoveOutcome::WrongRecoveryCode),
             },
@@ -358,27 +358,6 @@ fn receive_join_approval(pending: &PendingJoinApproval, approval: &JoinApproval)
     JoinAnswer::Approved(summary)
 }
 
-fn copied_recovery_code(lines: Vec<String>) -> Option<RecoveryCode> {
-    if lines.len() != 5 {
-        return None;
-    }
-    let lines = (1..=5)
-        .zip(lines)
-        .map(|(line_number, digits)| {
-            let checked = RecoveryCodeRules::check_line(&TestLine {
-                line_number,
-                digits,
-            })
-            .ok()?;
-            Some(CodeLine {
-                line_number,
-                digits: checked.digits,
-            })
-        })
-        .collect::<Option<_>>()?;
-    Some(RecoveryCode { lines })
-}
-
 fn summarize(documents: &[AreaDocument]) -> HouseholdSummary {
     HouseholdSummary::from(&HouseholdDocumentMapper::read_household(documents))
 }
@@ -390,7 +369,7 @@ mod tests {
         time::Duration,
     };
 
-    use mentalibra_core::household::{DevicePublicKeys, Household, Timestamp};
+    use mentalibra_core::household::{DevicePublicKeys, Household, RecoveryCode, Timestamp};
     use mentalibra_store::keys::SealedJoinApproval;
     use mentalibra_sync::rendezvous_provider::test_data::loopback_devices;
 
@@ -669,9 +648,9 @@ mod tests {
             let area = host.page.session.read_open_household().into_family_area();
             let household =
                 HouseholdDocumentMapper::read_household(std::slice::from_ref(&area.document));
-            let mut sheet = household.recovery.unwrap();
+            let mut sheet = household.recovery.clone().unwrap();
             let updates = HouseholdDocumentMapper::read_family_key_updates(&area.document);
-            let (sheet_id, wrapped) = KeyRotationRules::select(&updates)
+            let (sheet_id, wrapped) = KeyRotationRules::select(&updates, &household)
                 .unwrap()
                 .recovery
                 .clone()

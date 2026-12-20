@@ -1,6 +1,6 @@
 //! Checks what somebody typed from a recovery sheet.
 
-use mentalibra_core::household::TestLine;
+use mentalibra_core::household::{CodeLine, RecoveryCode, TestLine};
 
 use crate::{check_digit::check_digit, recovery_code_factory::RANDOM_DIGITS_PER_LINE};
 
@@ -37,6 +37,29 @@ impl RecoveryCodeRules {
             _ => Err(Typo { line_number }),
         }
     }
+
+    /// The whole code, if it has all its lines and none has a typo.
+    pub fn check_lines(lines: &[String]) -> Option<RecoveryCode> {
+        if lines.len() != usize::from(LINES) {
+            return None;
+        }
+        let lines = (1..=LINES)
+            .zip(lines)
+            .map(|(line_number, digits)| {
+                let digits = digits.clone();
+                let checked = Self::check_line(&TestLine {
+                    line_number,
+                    digits,
+                })
+                .ok()?;
+                Some(CodeLine {
+                    line_number,
+                    digits: checked.digits,
+                })
+            })
+            .collect::<Option<_>>()?;
+        Some(RecoveryCode { lines })
+    }
 }
 
 fn digit(character: char) -> Option<u8> {
@@ -59,6 +82,17 @@ mod tests {
                 digits: line.digits,
             })
             .collect()
+    }
+
+    #[test]
+    fn a_whole_code_needs_all_five_lines_in_order() {
+        let mut typed: Vec<String> = lines().into_iter().map(|line| line.digits).collect();
+        let code = RecoveryCodeRules::check_lines(&typed).unwrap();
+        let digits: Vec<&String> = code.lines.iter().map(|line| &line.digits).collect();
+        assert_eq!(digits, typed.iter().collect::<Vec<_>>());
+        assert!(RecoveryCodeRules::check_lines(&typed[..4]).is_none());
+        typed[0] = "0123".into();
+        assert!(RecoveryCodeRules::check_lines(&typed).is_none());
     }
 
     fn is_typo(line_number: u8, digits: String) -> bool {
