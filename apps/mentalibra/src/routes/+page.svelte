@@ -11,6 +11,7 @@
   import RecoverySheetPage from "#lib/household/RecoverySheetPage.svelte";
   import SetupPage from "#lib/household/SetupPage.svelte";
   import StorageProblemPage from "#lib/household/StorageProblemPage.svelte";
+  import { onSynced, pageAfterSync } from "#lib/household/sync.ts";
   import TodayPage from "#lib/household/TodayPage.svelte";
   import UnlockPage from "#lib/household/UnlockPage.svelte";
 
@@ -44,6 +45,14 @@
       if ("household" in current.page) {
         current.page = { name: "pairing", household: current.page.household };
       }
+    });
+    return () => void listening.then((stop) => stop());
+  });
+
+  // Another device brought changes, or this one fetched them.
+  $effect(() => {
+    const listening = onSynced((household) => {
+      current.page = pageAfterSync(current.page, household);
     });
     return () => void listening.then((stop) => stop());
   });

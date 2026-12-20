@@ -35,11 +35,10 @@ impl DeviceSync {
 
     /// Calls the other device. If it cannot be reached, nothing happens: the
     /// next sync tries again.
-    ///
-    /// # Panics
-    /// If the household is not open.
     pub fn run(&self, partner: &SyncPartner) {
-        let open = self.session.read_open_household();
+        let Some(open) = self.session.read_syncable_household() else {
+            return;
+        };
         let areas = SyncRules::select_shared_areas(partner, open);
         if let Ok(changed) = self.peers.exchange_areas(&partner.endpoint_key, areas) {
             self.save(changed);
@@ -47,11 +46,10 @@ impl DeviceSync {
     }
 
     /// Answers a device that called.
-    ///
-    /// # Panics
-    /// If the household is not open.
     pub fn answer(&self, partner: &SyncPartner, connection: SyncConnection) {
-        let open = self.session.read_open_household();
+        let Some(open) = self.session.read_syncable_household() else {
+            return;
+        };
         let areas = SyncRules::select_shared_areas(partner, open);
         self.save(self.peers.answer_exchange(connection, areas));
     }

@@ -8,6 +8,7 @@ use mentalibra_household::{
     dialog::{DeviceSummary, ShareableHouseholdInvitation},
     pairing_interactors::{ConfirmOutcome, FinishOutcome, JoinOutcome, PairingListeners},
 };
+use mentalibra_store::save_error::SaveError;
 use tauri::{AppHandle, Emitter, State};
 
 use crate::interactors::SharedInteractors;
@@ -93,6 +94,12 @@ pub fn finish_joining(
     pin: String,
 ) -> Result<FinishOutcome, String> {
     interactors
-        .run(&app, |interactors| interactors.pairing.finish_joining(&pin))
-        .map_err(|error| error.to_string())
+        .run(&app, |interactors| {
+            let outcome = interactors.pairing.finish_joining(&pin)?;
+            if matches!(outcome, FinishOutcome::Finished(_)) {
+                interactors.start_syncing();
+            }
+            Ok(outcome)
+        })
+        .map_err(|error: SaveError| error.to_string())
 }

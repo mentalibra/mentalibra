@@ -33,6 +33,7 @@ use crate::{
     private_area::PrivateArea,
     session::{OpenHousehold, Session},
     setup_rules::SetupRules,
+    sync_queue::SyncQueue,
     waiting_request::WaitingRequest,
 };
 
@@ -112,6 +113,7 @@ impl PairingInteractors {
         keystore: KeystoreProvider,
         session: Session,
         rendezvous: RendezvousProvider,
+        sync_queue: SyncQueue,
         listeners: PairingListeners,
     ) -> Self {
         let rendezvous = Arc::new(rendezvous);
@@ -130,7 +132,7 @@ impl PairingInteractors {
             pending_join_approval: PendingJoinApproval::default(),
             rendezvous,
             households: HouseholdStore::new(areas.clone(), keyrings),
-            area_changes: AreaChanges::new(session.clone(), areas),
+            area_changes: AreaChanges::new(session.clone(), areas, sync_queue),
             session,
             listeners,
         }

@@ -12,7 +12,7 @@ use std::{
 };
 
 use iroh::{
-    Endpoint, EndpointId,
+    Endpoint, EndpointAddr, EndpointId, Watcher,
     endpoint::{Connection, Incoming, RecvStream, SendStream},
 };
 use mentalibra_core::household::{AreaDocument, AreaId};
@@ -52,6 +52,10 @@ pub struct SyncConnection {
 /// Called on a thread of its own for every device that connects.
 pub type ConnectionListener = Arc<dyn Fn(SyncConnection) + Send + Sync>;
 
+/// Called when this device can be reached in a new way, for example after it
+/// joined another Wi-Fi.
+pub type NetworkListener = Arc<dyn Fn() + Send + Sync>;
+
 /// The endpoint once it is ready; `None` before and after.
 type CurrentEndpoint = watch::Sender<Option<Endpoint>>;
 
@@ -85,6 +89,7 @@ impl SyncPeerProvider {
         endpoint_secret: &Secret,
         relay_urls: &[String],
         listener: ConnectionListener,
+        on_network: NetworkListener,
     ) {
         self.stop_listening();
         let current = self.current().clone();
@@ -95,6 +100,8 @@ impl SyncPeerProvider {
                 return;
             };
             current.send_replace(Some(endpoint.clone()));
+            let watching = watch_network(endpoint.clone(), on_network);
+            tokio::spawn(endpoint.closed().run_until(watching));
             while let Some(incoming) = endpoint.accept().await {
                 tokio::spawn(receive(incoming, listener.clone()));
             }
@@ -180,6 +187,23 @@ async fn ready(current: &CurrentEndpoint) -> Option<Endpoint> {
     let mut receiver = current.subscribe();
     let ready = receiver.wait_for(Option::is_some).await.ok()?;
     ready.clone()
+}
+
+/// Runs until it is dropped.
+async fn watch_network(endpoint: Endpoint, on_network: NetworkListener) {
+    let mut watcher = endpoint.watch_addr();
+    let mut known = watcher.get();
+    while let Ok(current) = watcher.updated().await {
+        if has_new_way(&known, &current) {
+            on_network();
+        }
+        known = current;
+    }
+}
+
+/// Losing a way to reach this device is no reason to sync.
+fn has_new_way(known: &EndpointAddr, current: &EndpointAddr) -> bool {
+    !current.addrs.is_subset(&known.addrs)
 }
 
 async fn receive(incoming: Incoming, listener: ConnectionListener) {
@@ -348,8 +372,9 @@ mod tests {
                 let changed = host.answer_exchange(connection, host_areas.clone());
                 let _ = sender.send((endpoint_key, changed));
             }),
+            Arc::new(|| ()),
         );
-        caller.listen(&caller_secret, &[], Arc::new(drop));
+        caller.listen(&caller_secret, &[], Arc::new(drop), Arc::new(|| ()));
         Pair {
             caller,
             host,
@@ -429,7 +454,7 @@ mod tests {
     #[test]
     fn device_that_is_switched_off_is_not_reachable() {
         let caller = loopback_peers(1).remove(0);
-        caller.listen(&draw_secret(), &[], Arc::new(drop));
+        caller.listen(&draw_secret(), &[], Arc::new(drop), Arc::new(|| ()));
         let nobody = public_key(&draw_secret());
         let result = caller.exchange_areas(&nobody, Vec::new());
         assert_eq!(result.unwrap_err(), NotReachable);
@@ -447,9 +472,10 @@ mod tests {
             Arc::new(move |connection: SyncConnection| {
                 let _ = sender.send(connection.endpoint_key);
             }),
+            Arc::new(|| ()),
         );
         let caller_secret = draw_secret();
-        caller.listen(&caller_secret, &[], Arc::new(drop));
+        caller.listen(&caller_secret, &[], Arc::new(drop), Arc::new(|| ()));
         let (area, _) = area_on_both("milk", "bread");
         let host_key = public_key(&host_secret);
         let asked = (0..50)
@@ -476,5 +502,41 @@ mod tests {
             result.is_err()
         });
         assert!(is_gone);
+    }
+
+    #[test]
+    fn new_way_to_reach_this_device_is_reported_but_not_a_lost_one() {
+        let peer = loopback_peers(1).remove(0);
+        let (sender, reported) = mpsc::channel();
+        peer.listen(
+            &draw_secret(),
+            &[],
+            Arc::new(drop),
+            Arc::new(move || {
+                let _ = sender.send(());
+            }),
+        );
+        let current = peer.current().clone();
+        let change = |is_added: bool| {
+            let current = current.clone();
+            let changed = peer.background.run(async move {
+                let endpoint = ready(&current).await?;
+                let address = "127.0.0.1:9".parse().ok()?;
+                // Wait until somebody watches.
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                if is_added {
+                    endpoint.add_external_addr(address).await;
+                } else {
+                    endpoint.remove_external_addr(&address).await;
+                }
+                Some(())
+            });
+            assert_eq!(changed, Some(()));
+        };
+        change(true);
+        reported.recv_timeout(Duration::from_secs(5)).unwrap();
+        while reported.recv_timeout(Duration::from_millis(300)).is_ok() {}
+        change(false);
+        assert!(reported.recv_timeout(Duration::from_millis(500)).is_err());
     }
 }
