@@ -3,7 +3,7 @@
 use std::{fmt, path::Path, sync::Arc};
 
 use mentalibra_core::{
-    household::{AreaDocument, JoinRequest},
+    household::{AreaDocument, CodeLine, DeviceId, JoinRequest, RecoveryCode, TestLine},
     household_document_mapper::HouseholdDocumentMapper,
 };
 use mentalibra_store::{
@@ -22,6 +22,7 @@ use crate::{
         DeviceSummary, HouseholdSummary, InputProblem, JoinRequestSummary,
         ShareableHouseholdInvitation,
     },
+    family_key_rotation::{FamilyKeyRotation, RotationProblem},
     household_devices::HouseholdDevices,
     household_invitation_codec::HouseholdInvitationCodec,
     household_invitation_rules::{HouseholdInvitationPurpose, HouseholdInvitationRules},
@@ -31,6 +32,7 @@ use crate::{
     open_household_invitations::OpenHouseholdInvitations,
     pending_join_approval::PendingJoinApproval,
     private_area::PrivateArea,
+    recovery_code_rules::RecoveryCodeRules,
     session::{OpenHousehold, Session},
     setup_rules::SetupRules,
     sync_queue::SyncQueue,
@@ -92,6 +94,15 @@ impl fmt::Debug for PairingListeners {
     }
 }
 
+/// What the device page needs after an attempt to remove another device.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", content = "value")]
+pub enum RemoveOutcome {
+    Removed(Vec<DeviceSummary>),
+    RecoveryCodeRequired,
+    WrongRecoveryCode,
+}
+
 /// The interactions of the pairing pages.
 #[derive(Debug)]
 pub struct PairingInteractors {
@@ -101,6 +112,7 @@ pub struct PairingInteractors {
     pending_join_approval: PendingJoinApproval,
     rendezvous: Arc<RendezvousProvider>,
     area_changes: AreaChanges,
+    family_key_rotation: FamilyKeyRotation,
     households: HouseholdStore,
     session: Session,
     listeners: PairingListeners,
@@ -120,7 +132,7 @@ impl PairingInteractors {
         let open_household_invitations = OpenHouseholdInvitations::default();
         let files = HouseholdFileProvider::new(folder);
         let areas = AreaStore::new(files.clone());
-        let keyrings = KeyringStore::new(files, KeyringProtector::new(keystore));
+        let keyrings = KeyringStore::new(files, KeyringProtector::new(keystore.clone()));
         Self {
             household_invitations: HouseholdInvitations::new(
                 session.clone(),
@@ -132,7 +144,13 @@ impl PairingInteractors {
             pending_join_approval: PendingJoinApproval::default(),
             rendezvous,
             households: HouseholdStore::new(areas.clone(), keyrings),
-            area_changes: AreaChanges::new(session.clone(), areas, sync_queue),
+            area_changes: AreaChanges::new(session.clone(), areas, sync_queue.clone()),
+            family_key_rotation: FamilyKeyRotation::new(
+                folder,
+                keystore,
+                session.clone(),
+                sync_queue,
+            ),
             session,
             listeners,
         }
@@ -146,6 +164,28 @@ impl PairingInteractors {
         let open = self.session.read_open_household();
         let household = HouseholdDocumentMapper::read_household(&open.documents);
         HouseholdDevices::list(&household, open.keyring.device_id)
+    }
+
+    /// Removes a device and rotates the key. A legacy sheet needs its code once.
+    pub fn remove_device(
+        &self,
+        device_id: &str,
+        lines: Option<Vec<String>>,
+    ) -> Result<RemoveOutcome, RotationProblem> {
+        let target = DeviceId::parse(device_id).ok_or(RotationProblem::Unavailable)?;
+        let code = match lines {
+            Some(lines) => match copied_recovery_code(lines) {
+                Some(code) => Some(code),
+                None => return Ok(RemoveOutcome::WrongRecoveryCode),
+            },
+            None => None,
+        };
+        match self.family_key_rotation.run(target, code.as_ref()) {
+            Ok(()) => Ok(RemoveOutcome::Removed(self.show_devices())),
+            Err(RotationProblem::RecoveryCodeRequired) => Ok(RemoveOutcome::RecoveryCodeRequired),
+            Err(RotationProblem::WrongRecoveryCode) => Ok(RemoveOutcome::WrongRecoveryCode),
+            Err(error) => Err(error),
+        }
     }
 
     /// Invites another device of the member who uses this one.
@@ -314,6 +354,27 @@ fn receive_join_approval(pending: &PendingJoinApproval, approval: &JoinApproval)
     let summary = summarize(&approved.documents);
     pending.hold_approval(approved);
     JoinAnswer::Approved(summary)
+}
+
+fn copied_recovery_code(lines: Vec<String>) -> Option<RecoveryCode> {
+    if lines.len() != 5 {
+        return None;
+    }
+    let lines = (1..=5)
+        .zip(lines)
+        .map(|(line_number, digits)| {
+            let checked = RecoveryCodeRules::check_line(&TestLine {
+                line_number,
+                digits,
+            })
+            .ok()?;
+            Some(CodeLine {
+                line_number,
+                digits: checked.digits,
+            })
+        })
+        .collect::<Option<_>>()?;
+    Some(RecoveryCode { lines })
 }
 
 fn summarize(documents: &[AreaDocument]) -> HouseholdSummary {
@@ -501,6 +562,162 @@ mod tests {
             host.page.confirm_join(asked.request_id).unwrap(),
             ConfirmOutcome::Confirmed(shown),
             "a second tap changes nothing"
+        );
+    }
+
+    #[test]
+    fn removing_another_members_device_keeps_the_member_and_saves_who_removed_it() {
+        let (host, guest) = pages();
+        let code = host.page.invite_person("Robin").invitation_code;
+        assert_eq!(
+            guest.page.join_with_code(&code, "Laptop"),
+            JoinOutcome::RequestSent
+        );
+        let asked = next(&host.requests);
+        host.page.confirm_join(asked.request_id).unwrap();
+        let guest = guest.approved();
+        let this = host.page.session.read_open_household().keyring.device_id;
+        assert!(host.page.remove_device(&this.to_string(), None).is_err());
+        assert!(host.page.remove_device("invalid", None).is_err());
+
+        let RemoveOutcome::Removed(shown) = host
+            .page
+            .remove_device(&guest.device_id.to_string(), None)
+            .unwrap()
+        else {
+            panic!("device should be removed");
+        };
+        let saved = host.saved_household();
+        assert_eq!(shown.len(), 1);
+        assert!(shown[0].is_this_device);
+        assert_eq!(saved.members.len(), 2);
+        let removed = saved
+            .devices
+            .iter()
+            .find(|d| d.device_id == guest.device_id)
+            .unwrap();
+        let removal = removed.removal.unwrap();
+        let owner = saved.devices.iter().find(|d| d.device_id == this).unwrap();
+        assert_eq!(removal.removed_by, owner.member_id);
+        assert!(removal.removed_at.unix_millis > 0);
+        assert!(
+            host.page
+                .remove_device(&guest.device_id.to_string(), None)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn legacy_sheet_requires_its_five_lines_only_for_the_first_removal() {
+        use crate::key_rotation_rules::KeyRotationRules;
+        use mentalibra_store::key_wrapper::KeyWrapper;
+
+        let (host, guest) = pages();
+        let join = |guest: &TestPage| {
+            let code = host.page.invite_person("Robin").invitation_code;
+            guest.page.join_with_code(&code, "Laptop");
+            host.page
+                .confirm_join(next(&host.requests).request_id)
+                .unwrap();
+            guest.approved().device_id
+        };
+        let open = host.page.session.read_open_household();
+        let code = RecoveryCodeRules::build_recovery_code(&SecretProvider::draw_recovery_digits());
+        let mut legacy = KeyWrapper::wrap_with_recovery_code(
+            &code,
+            &open.keyring.family_key,
+            ClockProvider::read_clock(),
+        );
+        legacy.sealing_public_key = None;
+        let mut area = open.into_family_area();
+        area.document = HouseholdDocumentMapper::write_recovery_wrap(area.document, &legacy);
+        host.page.area_changes.commit(area).unwrap();
+
+        let id = join(&guest).to_string();
+        assert_eq!(
+            host.page.remove_device(&id, None).unwrap(),
+            RemoveOutcome::RecoveryCodeRequired
+        );
+        assert_eq!(
+            host.page
+                .remove_device(&id, Some(vec!["0123".into()]))
+                .unwrap(),
+            RemoveOutcome::WrongRecoveryCode
+        );
+        let other_code =
+            RecoveryCodeRules::build_recovery_code(&SecretProvider::draw_recovery_digits());
+        let lines =
+            |code: &RecoveryCode| code.lines.iter().map(|line| line.digits.clone()).collect();
+        assert_eq!(
+            host.page
+                .remove_device(&id, Some(lines(&other_code)))
+                .unwrap(),
+            RemoveOutcome::WrongRecoveryCode
+        );
+        assert_eq!(host.page.show_devices().len(), 2);
+
+        assert!(matches!(
+            host.page.remove_device(&id, Some(lines(&code))),
+            Ok(RemoveOutcome::Removed(_))
+        ));
+        let assert_sheet = || {
+            let area = host.page.session.read_open_household().into_family_area();
+            let sheet = KeyRotationRules::recovery_wrap(&area.document).unwrap();
+            assert_eq!(sheet.sheet_id, legacy.sheet_id);
+            assert!(sheet.sealing_public_key.is_some());
+            let opened = KeyWrapper::unwrap_with_recovery_code(&code, &sheet).unwrap();
+            assert_eq!(opened.version, area.key.version);
+            assert_eq!(opened.secret.expose(), area.key.secret.expose());
+            opened.version
+        };
+        let first = assert_sheet();
+        let second = join(&guest).to_string();
+        assert!(matches!(
+            host.page.remove_device(&second, None),
+            Ok(RemoveOutcome::Removed(_))
+        ));
+        assert_eq!(assert_sheet(), first + 1);
+    }
+
+    #[test]
+    fn a_failed_removal_can_be_retried() {
+        let (host, guest) = pages();
+        let code = host.page.invite_person("Robin").invitation_code;
+        guest.page.join_with_code(&code, "Laptop");
+        host.page
+            .confirm_join(next(&host.requests).request_id)
+            .unwrap();
+        let id = guest.approved().device_id.to_string();
+
+        let areas = host.device.folder.path().join("areas");
+        let backup = host.device.folder.path().join("saved-areas");
+        std::fs::rename(&areas, &backup).unwrap();
+        std::fs::write(&areas, b"in the way").unwrap();
+        assert!(matches!(
+            host.page.remove_device(&id, None),
+            Err(RotationProblem::Save(_))
+        ));
+        assert_eq!(host.page.show_devices().len(), 2);
+        // The keyring retains the staged key even when the file write fails.
+        assert!(
+            host.page
+                .session
+                .read_locked_keyring()
+                .pending_family_key
+                .is_some()
+        );
+
+        std::fs::remove_file(&areas).unwrap();
+        std::fs::rename(&backup, &areas).unwrap();
+        assert!(
+            matches!(host.page.remove_device(&id, None), Ok(RemoveOutcome::Removed(devices)) if devices.len() == 1)
+        );
+        assert!(
+            host.page
+                .session
+                .read_locked_keyring()
+                .pending_family_key
+                .is_none()
         );
     }
 

@@ -4,7 +4,7 @@ use mentalibra_core::area_merge::AreaMerge;
 use mentalibra_store::{area_store::AreaStore, keys::KeyedArea, save_error::SaveError};
 
 use crate::{
-    session::Session,
+    session::{OpenHousehold, Session},
     sync_queue::{SyncQueue, SyncTrigger},
 };
 
@@ -41,6 +41,24 @@ impl AreaChanges {
         saved
     }
 
+    /// Takes the change from the current household and publishes it only
+    /// after saving. A failed write leaves the interaction safe to retry.
+    pub fn save_and_commit(
+        &self,
+        change: impl FnOnce(OpenHousehold) -> Option<KeyedArea>,
+    ) -> Result<bool, SaveError> {
+        let saving = self.session.wait_for_saving();
+        let Some(mut changed) = change(self.session.read_open_household()) else {
+            return Ok(false);
+        };
+        self.areas.save_area(&mut changed)?;
+        self.session
+            .change_open_area(changed.document.area_id, |_| changed.document);
+        drop(saving);
+        self.sync_queue.add(SyncTrigger::Changed);
+        Ok(true)
+    }
+
     /// The same for an area that another device sent, but without asking for
     /// a sync: two devices would go on calling each other. The area may have
     /// been closed here in the meantime; then nothing happens, and the next
@@ -53,6 +71,12 @@ impl AreaChanges {
     fn merge_and_save(&self, area: KeyedArea) -> Option<Result<(), SaveError>> {
         let KeyedArea { document, key } = area;
         let _saving = self.session.wait_for_saving();
+        let active_family_key = self.session.read_locked_keyring().family_key;
+        let key = if key.area_id == active_family_key.area_id {
+            active_family_key
+        } else {
+            key
+        };
         let merged = self.session.change_open_area(document.area_id, |open| {
             AreaMerge::run(open, document).expect("a copy of the same area always merges")
         })?;

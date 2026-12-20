@@ -5,7 +5,7 @@ use std::path::Path;
 use mentalibra_core::{household::TestLine, household_document_mapper::HouseholdDocumentMapper};
 use mentalibra_store::{
     area_store::AreaStore, household_file_provider::HouseholdFileProvider, key_wrapper::KeyWrapper,
-    keys::KeyedArea, save_error::SaveError, secret_provider::SecretProvider,
+    save_error::SaveError, secret_provider::SecretProvider,
 };
 use serde::Serialize;
 
@@ -80,11 +80,14 @@ impl RecoveryInteractors {
             Ok(wrap) => wrap,
             Err(Mismatch) => return Ok(VerifyOutcome::Mismatch),
         };
-        let family = self.session.read_open_household().into_family_area();
-        let document = HouseholdDocumentMapper::write_recovery_wrap(family.document, &wrap);
-        self.area_changes.commit(KeyedArea {
-            document,
-            key: family.key,
+        self.area_changes.save_and_commit(|open| {
+            let mut family = open.into_family_area();
+            let mut wrap = wrap;
+            // The key may have changed since the sheet was shown, even if a
+            // concurrent rotation used the same version.
+            wrap.rotated_key = KeyWrapper::wrap_for_recovery_sheet(&family.key, &wrap);
+            family.document = HouseholdDocumentMapper::write_recovery_wrap(family.document, &wrap);
+            Some(family)
         })?;
         self.pending.discard_pending_sheet();
         Ok(VerifyOutcome::Verified)

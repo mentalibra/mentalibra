@@ -7,8 +7,9 @@ use automerge::{
 use crate::{
     area_schema as schema,
     household::{
-        Area, AreaDocument, AreaId, Device, DeviceId, DevicePublicKeys, Household, HouseholdId,
-        Member, MemberId, RecoveryWrap, SheetId, Timestamp,
+        Area, AreaDocument, AreaId, Device, DeviceId, DevicePublicKeys, DeviceRemoval,
+        FamilyKeyUpdate, Household, HouseholdId, Member, MemberId, RecoveryWrap, SheetId,
+        Timestamp,
     },
 };
 
@@ -133,6 +134,30 @@ impl HouseholdDocumentMapper {
             .map(|area| area.area_id)
     }
 
+    /// Writes this author's update separately, so concurrent authors survive a merge.
+    pub fn write_family_key_update(
+        mut area: AreaDocument,
+        update: &FamilyKeyUpdate,
+    ) -> AreaDocument {
+        let field = format!("{}{}", schema::ROTATION_PREFIX, update.author);
+        let bytes = postcard::to_stdvec(update).expect("a key update is plain data");
+        put(&mut area.document, &ROOT, &field, bytes);
+        area
+    }
+
+    /// Reads the available updates for the family key.
+    pub fn read_family_key_updates(area: &AreaDocument) -> Vec<FamilyKeyUpdate> {
+        area.document
+            .keys(ROOT)
+            .filter_map(|field| {
+                let author = DeviceId::parse(field.strip_prefix(schema::ROTATION_PREFIX)?)?;
+                let payload = bytes(&area.document, &ROOT, &field)?;
+                let (update, rest) = postcard::take_from_bytes::<FamilyKeyUpdate>(&payload).ok()?;
+                (rest.is_empty() && update.author == author).then_some(update)
+            })
+            .collect()
+    }
+
     /// Writes the one valid recovery wrap into the family document.
     pub fn write_recovery_wrap(mut area: AreaDocument, wrap: &RecoveryWrap) -> AreaDocument {
         put_recovery(&mut area.document, wrap);
@@ -186,6 +211,17 @@ fn device_in(document: &AutoCommit, id: &str, entry: &ObjId) -> Option<Device> {
             endpoint: key(document, entry, schema::ENDPOINT_KEY)?,
             sealing: key(document, entry, schema::SEALING_KEY)?,
         },
+        removal: device_removal_in(document, entry),
+    })
+}
+
+fn device_removal_in(document: &AutoCommit, entry: &ObjId) -> Option<DeviceRemoval> {
+    let removal = child(document, entry, schema::REMOVAL)?;
+    Some(DeviceRemoval {
+        removed_at: Timestamp {
+            unix_millis: number(document, &removal, schema::REMOVED_AT)?,
+        },
+        removed_by: MemberId::parse(&text(document, &removal, schema::REMOVED_BY)?)?,
     })
 }
 
@@ -214,6 +250,9 @@ fn recovery_in(document: &AutoCommit) -> Option<RecoveryWrap> {
         nonce: key(document, &entry, schema::NONCE)?,
         wrapped_key: bytes(document, &entry, schema::WRAPPED_KEY)?,
         proof_public_key: key(document, &entry, schema::PROOF_KEY)?,
+        sealing_public_key: key(document, &entry, schema::SEALING_KEY),
+        rotated_key: bytes(document, &entry, schema::ROTATED_KEY)
+            .and_then(|bytes| postcard::from_bytes(&bytes).ok()),
         created_at: Timestamp {
             unix_millis: number(document, &entry, schema::CREATED_AT)?,
         },
@@ -250,6 +289,24 @@ fn put_device(document: &mut AutoCommit, device: &Device) {
         keys.endpoint.to_vec(),
     );
     put(document, &entry, schema::SEALING_KEY, keys.sealing.to_vec());
+    if let Some(removal) = device.removal {
+        // Keep the record together, even if two devices remove it concurrently.
+        let record = document
+            .put_object(&entry, schema::REMOVAL, ObjType::Map)
+            .expect("a map takes any object");
+        put(
+            document,
+            &record,
+            schema::REMOVED_AT,
+            removal.removed_at.unix_millis,
+        );
+        put(
+            document,
+            &record,
+            schema::REMOVED_BY,
+            removal.removed_by.to_string(),
+        );
+    }
 }
 
 fn put_area(document: &mut AutoCommit, area: &Area) {
@@ -276,6 +333,17 @@ fn put_recovery(document: &mut AutoCommit, wrap: &RecoveryWrap) {
     put(schema::NONCE, wrap.nonce.to_vec().into());
     put(schema::WRAPPED_KEY, wrap.wrapped_key.clone().into());
     put(schema::PROOF_KEY, wrap.proof_public_key.to_vec().into());
+    if let Some(public) = wrap.sealing_public_key {
+        put(schema::SEALING_KEY, public.to_vec().into());
+    }
+    if let Some(key) = &wrap.rotated_key {
+        put(
+            schema::ROTATED_KEY,
+            postcard::to_stdvec(key)
+                .expect("a wrapped key is plain data")
+                .into(),
+        );
+    }
     put(schema::CREATED_AT, wrap.created_at.unix_millis.into());
 }
 
@@ -393,6 +461,8 @@ pub(crate) mod test_data {
             nonce: [number + 2; 24],
             wrapped_key: vec![number + 3; 48],
             proof_public_key: [number + 4; 32],
+            sealing_public_key: None,
+            rotated_key: None,
             created_at: NOW,
         }
     }
@@ -401,6 +471,7 @@ pub(crate) mod test_data {
         Device {
             device_id: DeviceId::from_bytes([number; 16]),
             member_id: ids().member_id,
+            removal: None,
             name: format!("Device {number}"),
             public_keys: DevicePublicKeys {
                 endpoint: [number; 32],
@@ -455,6 +526,84 @@ mod tests {
         assert!([Some(recovery(1)), Some(recovery(10))].contains(&merged));
         let swapped = recovery_of(merge(other, one));
         assert_eq!(merged, swapped);
+    }
+
+    #[test]
+    fn concurrent_key_updates_keep_both_authors_and_their_envelopes() {
+        let mut area = family();
+        let other = stored_copy(&mut area);
+        let wrap = |byte| crate::household::WrappedKey {
+            area_id: ids().family_area_id,
+            version: 2,
+            ephemeral_public: [byte; 32],
+            nonce: [byte; 24],
+            ciphertext: vec![byte; 48],
+        };
+        let first = FamilyKeyUpdate {
+            author: ids().device_id,
+            version: 2,
+            devices: vec![(ids().device_id, wrap(1))],
+            recovery: Some((recovery(1).sheet_id, wrap(2))),
+        };
+        let second = FamilyKeyUpdate {
+            author: device(8).device_id,
+            devices: vec![(ids().device_id, wrap(3))],
+            ..first.clone()
+        };
+        assert!(Mapper::read_family_key_updates(&area).is_empty());
+        let one = Mapper::write_family_key_update(area, &first);
+        let two = Mapper::write_family_key_update(other, &second);
+        for merged in [merge(one.clone(), two.clone()), merge(two, one)] {
+            let got = Mapper::read_family_key_updates(&merged);
+            assert_eq!(got.len(), 2);
+            assert!(got.contains(&first));
+            assert!(got.contains(&second));
+        }
+    }
+
+    #[test]
+    fn key_update_must_match_its_author_field_and_exhaust_the_bytes() {
+        let author = ids().device_id;
+        let update = FamilyKeyUpdate {
+            author,
+            version: 2,
+            devices: Vec::new(),
+            recovery: None,
+        };
+        let mut area = family();
+        let correct = format!("{}{}", schema::ROTATION_PREFIX, author);
+        let other = format!("{}{}", schema::ROTATION_PREFIX, device(70).device_id);
+        let mut payload = postcard::to_stdvec(&update).unwrap();
+        put(&mut area.document, &ROOT, &other, payload.clone());
+        assert!(
+            Mapper::read_family_key_updates(&area).is_empty(),
+            "different author"
+        );
+        payload.push(0);
+        put(&mut area.document, &ROOT, &correct, payload);
+        assert!(
+            Mapper::read_family_key_updates(&area).is_empty(),
+            "trailing bytes"
+        );
+    }
+
+    #[test]
+    fn current_recovery_wrap_round_trips_with_its_public_key_and_envelope() {
+        let updated = RecoveryWrap {
+            sealing_public_key: Some([88; 32]),
+            rotated_key: Some(crate::household::WrappedKey {
+                area_id: ids().family_area_id,
+                version: 7,
+                ephemeral_public: [12; 32],
+                nonce: [13; 24],
+                ciphertext: vec![14; 48],
+            }),
+            ..recovery(1)
+        };
+        assert_eq!(
+            recovery_of(Mapper::write_recovery_wrap(family(), &updated)),
+            Some(updated)
+        );
     }
 
     #[test]
@@ -586,6 +735,32 @@ mod tests {
         assert!(household.members.contains(&member));
         assert_eq!(household.devices.len(), 2);
         assert!(household.devices.contains(&device));
+    }
+
+    #[test]
+    fn concurrent_rename_does_not_restore_a_removed_device() {
+        let mut family = Mapper::write_device(family(), &device(9));
+        let renamed = Device {
+            name: "Renamed".into(),
+            ..device(9)
+        };
+        let removed = Device {
+            removal: Some(crate::household::DeviceRemoval {
+                removed_at: NOW,
+                removed_by: ids().member_id,
+            }),
+            ..device(9)
+        };
+        let other = Mapper::write_device(stored_copy(&mut family), &renamed);
+        let family = Mapper::write_device(family, &removed);
+        for merged in [merge(family.clone(), other.clone()), merge(other, family)] {
+            let household = Mapper::read_household(&[merged]);
+            let found = household
+                .devices
+                .iter()
+                .find(|d| d.device_id == removed.device_id);
+            assert_eq!(found.and_then(|d| d.removal), removed.removal);
+        }
     }
 
     #[test]

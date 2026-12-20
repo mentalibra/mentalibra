@@ -55,6 +55,8 @@ mod tests {
             nonce: [0; 24],
             wrapped_key: Vec::new(),
             proof_public_key: [0; 32],
+            sealing_public_key: None,
+            rotated_key: None,
             created_at: Timestamp { unix_millis: 0 },
         }
     }

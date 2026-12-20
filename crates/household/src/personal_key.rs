@@ -4,7 +4,7 @@
 use mentalibra_store::{
     key_wrapper::{KeyWrapper, WrongPin},
     keyring_store::KeyringStore,
-    keys::{AreaKey, Keyring, PinAttemptRecord},
+    keys::{AreaKey, PinAttemptRecord},
     pin_key_deriver::PinKeyDeriver,
     save_error::SaveError,
 };
@@ -42,6 +42,7 @@ impl PersonalKey {
     /// # Panics
     /// If no keyring was loaded yet.
     pub fn unlock(&self, pin: &str) -> Result<PinCheck, SaveError> {
+        let _saving = self.session.wait_for_saving();
         let keyring = self.session.read_locked_keyring();
         let now = ClockProvider::read_clock();
         if let Err(WaitSeconds(seconds)) = PinAttempts::check_attempts(&keyring.pin_attempts, now) {
@@ -50,22 +51,19 @@ impl PersonalKey {
         let pin_key = PinKeyDeriver::derive(pin, &keyring.pin_parameters);
         match KeyWrapper::unlock_personal_key(&keyring, &pin_key) {
             Ok(key) => {
-                self.remember_attempts(keyring, PinAttempts::forget_attempts())?;
+                self.remember_attempts(PinAttempts::forget_attempts())?;
                 Ok(PinCheck::Unlocked(key))
             }
             Err(WrongPin) => {
                 let record = PinAttempts::note_failed_attempt(keyring.pin_attempts, now);
-                self.remember_attempts(keyring, record)?;
+                self.remember_attempts(record)?;
                 Ok(PinCheck::WrongPin)
             }
         }
     }
 
-    fn remember_attempts(
-        &self,
-        mut keyring: Keyring,
-        record: PinAttemptRecord,
-    ) -> Result<(), SaveError> {
+    fn remember_attempts(&self, record: PinAttemptRecord) -> Result<(), SaveError> {
+        let mut keyring = self.session.read_locked_keyring();
         keyring.pin_attempts = record;
         self.keyrings.rewrite_keyring(&keyring)?;
         self.session.replace_keyring(keyring);

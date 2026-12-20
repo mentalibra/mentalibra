@@ -45,3 +45,10 @@ pub(crate) const SALT: &str = "salt";
 pub(crate) const NONCE: &str = "nonce";
 pub(crate) const WRAPPED_KEY: &str = "wrapped_key";
 pub(crate) const PROOF_KEY: &str = "proof_key";
+
+pub const REMOVAL: &str = "removal";
+pub const REMOVED_AT: &str = "removed_at";
+pub const REMOVED_BY: &str = "removed_by";
+
+pub(crate) const ROTATION_PREFIX: &str = "key_rotation:";
+pub(crate) const ROTATED_KEY: &str = "rotated_key";

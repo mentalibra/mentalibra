@@ -41,6 +41,16 @@ export type FinishOutcome =
 
 export const showDevices = () => invoke<DeviceSummary[]>("show_devices");
 
+export type RemoveOutcome =
+  | { kind: "Removed"; value: DeviceSummary[] }
+  | { kind: "RecoveryCodeRequired" }
+  | { kind: "WrongRecoveryCode" };
+
+export const removeDevice = (
+  deviceId: string,
+  recoveryLines: string[] | null,
+) => invoke<RemoveOutcome>("remove_device", { deviceId, recoveryLines });
+
 export const inviteOwnDevice = () => invoke<Invitation>("invite_own_device");
 
 export const invitePerson = (name: string) =>
