@@ -9,7 +9,7 @@ use mentalibra_core::household::{
 use x25519_dalek::{PublicKey, StaticSecret};
 
 use crate::keys::{
-    AreaKey, DeviceSecrets, InvitationSecret, NewHouseholdKeys, PinParameters, Secret,
+    AreaKey, DeviceSecrets, HouseholdInvitationSecret, NewHouseholdKeys, PinParameters, Secret,
 };
 
 /// Version of an area's first key.
@@ -62,8 +62,8 @@ impl SecretProvider {
     }
 
     /// The secret of a new invitation.
-    pub fn draw_invitation_secret() -> InvitationSecret {
-        InvitationSecret::new(draw_bytes().map(|byte| byte % 32))
+    pub fn draw_invitation_secret() -> HouseholdInvitationSecret {
+        HouseholdInvitationSecret::new(draw_bytes().map(|byte| byte % 32))
     }
 
     /// Random digits for a recovery code: 75 of them hold 249 bits.

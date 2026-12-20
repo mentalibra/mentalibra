@@ -1,20 +1,21 @@
 //! Draws QR codes.
 
-use qrcode::{Color, QrCode};
+use qrcode::Color;
 
 use crate::dialog::QrImage;
 
 /// Turns an invitation code into a QR code.
 #[derive(Debug)]
-pub struct QrImageRenderer;
+pub struct QrCode;
 
-impl QrImageRenderer {
+impl QrCode {
     /// The QR code of a short text, without the quiet zone around it.
     ///
     /// # Panics
     /// If the text does not fit into a QR code, so beyond about 2,000 bytes.
-    pub fn render_qr_image(invitation_code: &str) -> QrImage {
-        let code = QrCode::new(invitation_code).expect("an invitation code fits into a QR code");
+    pub fn render(invitation_code: &str) -> QrImage {
+        let code =
+            qrcode::QrCode::new(invitation_code).expect("an invitation code fits into a QR code");
         QrImage {
             size: code.width(),
             modules: code
@@ -36,7 +37,7 @@ mod tests {
         const SCALE: usize = 4;
         const QUIET_ZONE: usize = 4;
         let text = "ABCD-EFGH-JKMN-PQRS";
-        let image = QrImageRenderer::render_qr_image(text);
+        let image = QrCode::render(text);
         assert_eq!(image.modules.len(), image.size * image.size);
 
         let side = (image.size + 2 * QUIET_ZONE) * SCALE;

@@ -135,7 +135,7 @@ mod tests {
             let LoadedKeyring::Found(keyring) = self.keyring().load_keyring() else {
                 panic!("the keyring was saved");
             };
-            let pin_key = PinKeyDeriver::derive_pin_key(pin, &keyring.pin_parameters);
+            let pin_key = PinKeyDeriver::derive(pin, &keyring.pin_parameters);
             KeyWrapper::unlock_area_keys(&keyring, &pin_key)
         }
     }

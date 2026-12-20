@@ -6,12 +6,12 @@ use crate::session::Session;
 
 /// Brings a change into the open household and saves it.
 #[derive(Debug)]
-pub struct AreaCommitter {
+pub struct AreaChanges {
     session: Session,
     areas: AreaStore,
 }
 
-impl AreaCommitter {
+impl AreaChanges {
     pub const fn new(session: Session, areas: AreaStore) -> Self {
         Self { session, areas }
     }
@@ -20,7 +20,7 @@ impl AreaCommitter {
     ///
     /// If saving fails, the change stays open in memory and is saved with the
     /// next change.
-    pub fn commit_area(&self, area: KeyedArea) -> Result<(), SaveError> {
+    pub fn commit(&self, area: KeyedArea) -> Result<(), SaveError> {
         let mut merged = self.session.merge_into_open_area(area);
         self.areas.save_area(&mut merged)
     }
