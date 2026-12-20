@@ -278,7 +278,7 @@ enum Side {
 enum Network {
     Everywhere,
     /// Stays on this computer and needs no internet.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-data"))]
     Loopback(iroh::address_lookup::memory::MemoryLookup),
 }
 
@@ -293,13 +293,13 @@ impl Network {
                     .bind()
                     .await
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-data"))]
             Self::Loopback(lookup) => {
                 Endpoint::builder(presets::Minimal)
                     .relay_mode(RelayMode::Disabled)
                     .clear_ip_transports()
                     .bind_addr("127.0.0.1:0")
-                    .unwrap()
+                    .expect("the address is valid")
                     .address_lookup(lookup.clone())
                     .secret_key(key)
                     .alpns(vec![ALPN.to_vec()])
@@ -312,7 +312,7 @@ impl Network {
             .ok()?;
         match self {
             Self::Everywhere => search_local_network(&endpoint, side),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-data"))]
             Self::Loopback(lookup) => lookup.add_endpoint_info(endpoint.addr()),
         }
         Some(endpoint)
@@ -321,7 +321,7 @@ impl Network {
     const fn reach_for(&self) -> Duration {
         match self {
             Self::Everywhere => REACH_FOR,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-data"))]
             Self::Loopback(_) => Duration::from_secs(2),
         }
     }
@@ -467,23 +467,30 @@ fn lock(meeting: &Mutex<Meeting>) -> MutexGuard<'_, Meeting> {
     meeting.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Devices for tests, also of other crates.
+#[cfg(any(test, feature = "test-data"))]
+pub mod test_data {
+    use iroh::address_lookup::memory::MemoryLookup;
+
+    use super::{Network, RendezvousProvider};
+
+    /// Two devices that can only reach each other, on this computer.
+    pub fn loopback_devices() -> (RendezvousProvider, RendezvousProvider) {
+        let lookup = MemoryLookup::new();
+        let device = || RendezvousProvider::on(Network::Loopback(lookup.clone()));
+        (device(), device())
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use iroh::address_lookup::memory::MemoryLookup;
     use mentalibra_core::household::{AreaId, DeviceId, MemberId};
     use mentalibra_store::{
         keys::{EncryptedArea, SealedJoinApproval},
         secret_provider::SecretProvider,
     };
 
-    use super::*;
-
-    /// Two devices that can only reach each other.
-    fn devices() -> (RendezvousProvider, RendezvousProvider, MemoryLookup) {
-        let lookup = MemoryLookup::new();
-        let device = || RendezvousProvider::on(Network::Loopback(lookup.clone()));
-        (device(), device(), lookup.clone())
-    }
+    use super::{test_data::loopback_devices, *};
 
     fn joining_device(name: &str) -> JoiningDevice {
         let device_secrets = SecretProvider::draw_new_household_keys().device_secrets;
@@ -542,7 +549,7 @@ mod tests {
 
     #[test]
     fn request_arrives_and_the_approval_comes_back_complete() {
-        let (host, guest, _) = devices();
+        let (host, guest) = loopback_devices();
         let secret = SecretProvider::draw_invitation_secret();
         let requests = open(&host, &secret, Reception::Held);
         let device = joining_device("Laptop");
@@ -571,7 +578,7 @@ mod tests {
 
     #[test]
     fn rejection_arrives_and_ends_the_invitation() {
-        let (host, guest, _) = devices();
+        let (host, guest) = loopback_devices();
         let secret = SecretProvider::draw_invitation_secret();
         let requests = open(&host, &secret, Reception::Held);
         let answers = join(&guest, &secret, &joining_device("Laptop")).unwrap();
@@ -583,7 +590,7 @@ mod tests {
 
     #[test]
     fn wrong_code_reaches_nobody() {
-        let (host, guest, _) = devices();
+        let (host, guest) = loopback_devices();
         let requests = open(
             &host,
             &SecretProvider::draw_invitation_secret(),
@@ -596,7 +603,7 @@ mod tests {
 
     #[test]
     fn joining_device_may_come_first() {
-        let (host, guest, _) = devices();
+        let (host, guest) = loopback_devices();
         let secret = SecretProvider::draw_invitation_secret();
         std::thread::scope(|scope| {
             let joining = scope.spawn(|| join(&guest, &secret, &joining_device("Laptop")).is_ok());
@@ -609,7 +616,7 @@ mod tests {
 
     #[test]
     fn broken_connection_counts_as_a_rejection() {
-        let (host, guest, _) = devices();
+        let (host, guest) = loopback_devices();
         let secret = SecretProvider::draw_invitation_secret();
         let requests = open(&host, &secret, Reception::Held);
         let answers = join(&guest, &secret, &joining_device("Laptop")).unwrap();
@@ -624,7 +631,7 @@ mod tests {
 
     #[test]
     fn new_invitation_replaces_one_that_is_still_opening() {
-        let (host, guest, _) = devices();
+        let (host, guest) = loopback_devices();
         let old = SecretProvider::draw_invitation_secret();
         let new = SecretProvider::draw_invitation_secret();
         open(&host, &old, Reception::Held);
@@ -644,7 +651,7 @@ mod tests {
 
     #[test]
     fn second_request_is_turned_away_while_one_waits() {
-        let (host, guest, _) = devices();
+        let (host, guest) = loopback_devices();
         let secret = SecretProvider::draw_invitation_secret();
         let requests = open(&host, &secret, Reception::Held);
         let first = join(&guest, &secret, &joining_device("Laptop")).unwrap();
@@ -657,7 +664,7 @@ mod tests {
 
     #[test]
     fn refused_request_makes_room_for_the_next() {
-        let (host, guest, _) = devices();
+        let (host, guest) = loopback_devices();
         let secret = SecretProvider::draw_invitation_secret();
         let requests = open(&host, &secret, Reception::Refused);
         for name in ["Laptop", "Tablet"] {

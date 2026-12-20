@@ -1,10 +1,17 @@
 //! Which devices belong to the household, and whose they are.
 
-use mentalibra_core::household::{Device, DeviceId, Household};
+use mentalibra_core::{
+    household::{Device, DeviceId, Household, JoiningIds},
+    household_document_mapper::HouseholdDocumentMapper,
+};
+use mentalibra_store::keys::KeyedArea;
 
-use crate::dialog::DeviceSummary;
+use crate::{
+    dialog::DeviceSummary, join_rules::JoinRules, session::OpenHousehold,
+    waiting_request::WaitingJoin,
+};
 
-/// Reads the devices of a household.
+/// Lists, finds and adds the devices of a household.
 #[derive(Debug)]
 pub struct HouseholdDevices;
 
@@ -27,6 +34,29 @@ impl HouseholdDevices {
                 is_this_device: device.device_id == this_device,
             })
             .collect()
+    }
+
+    /// Adds a device to the family area, with its member if that one is new.
+    /// Returns the changed area and the device.
+    pub fn add(
+        open: OpenHousehold,
+        waiting: &WaitingJoin,
+        ids: &JoiningIds,
+    ) -> (KeyedArea, Device) {
+        let household = HouseholdDocumentMapper::read_household(&open.documents);
+        let inviting_member = household
+            .devices
+            .iter()
+            .find(|device| device.device_id == open.keyring.device_id)
+            .expect("this device belongs to its household")
+            .member_id;
+        let (member, device) = JoinRules::plan_entries(waiting, ids, inviting_member);
+        let mut area = open.into_family_area();
+        if let Some(member) = member {
+            area.document = HouseholdDocumentMapper::add_member(area.document, &member);
+        }
+        area.document = HouseholdDocumentMapper::add_device(area.document, &device);
+        (area, device)
     }
 
     /// The device that proved this endpoint key. Only such devices may

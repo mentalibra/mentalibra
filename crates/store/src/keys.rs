@@ -2,10 +2,13 @@
 
 use std::fmt;
 
+use ed25519_dalek::SigningKey;
 use mentalibra_core::household::{
-    AreaDocument, AreaId, DeviceId, JoinRequest, MemberId, NewHouseholdIds, Timestamp,
+    AreaDocument, AreaId, DeviceId, DevicePublicKeys, JoinRequest, MemberId, NewHouseholdIds,
+    Timestamp,
 };
 use serde::{Deserialize, Serialize};
+use x25519_dalek::{PublicKey, StaticSecret};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::aead::NONCE_LENGTH;
@@ -47,6 +50,18 @@ pub struct DeviceSecrets {
     pub endpoint: Secret,
     /// Opens area keys wrapped for the device (X25519).
     pub sealing: Secret,
+}
+
+impl DeviceSecrets {
+    /// The halves other devices may know.
+    pub fn public_keys(&self) -> DevicePublicKeys {
+        DevicePublicKeys {
+            endpoint: SigningKey::from_bytes(self.endpoint.expose())
+                .verifying_key()
+                .to_bytes(),
+            sealing: PublicKey::from(&StaticSecret::from(*self.sealing.expose())).to_bytes(),
+        }
+    }
 }
 
 /// Encrypts one area.

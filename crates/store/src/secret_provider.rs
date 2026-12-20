@@ -2,11 +2,9 @@
 
 use std::iter;
 
-use ed25519_dalek::SigningKey;
 use mentalibra_core::household::{
-    AreaId, DeviceId, DevicePublicKeys, HouseholdId, MemberId, NewHouseholdIds,
+    AreaId, DeviceId, HouseholdId, JoiningIds, MemberId, NewHouseholdIds,
 };
-use x25519_dalek::{PublicKey, StaticSecret};
 
 use crate::keys::{
     AreaKey, DeviceSecrets, HouseholdInvitationSecret, NewHouseholdKeys, PinParameters, Secret,
@@ -25,26 +23,36 @@ pub struct SecretProvider;
 impl SecretProvider {
     /// New identifiers and keys for a household, its first member and device.
     pub fn draw_new_household_keys() -> NewHouseholdKeys {
-        let endpoint = Secret::new(draw_bytes());
-        let sealing = Secret::new(draw_bytes());
+        let device_secrets = Self::draw_device_secrets();
         let ids = NewHouseholdIds {
             household_id: HouseholdId::from_bytes(draw_bytes()),
             member_id: MemberId::from_bytes(draw_bytes()),
             device_id: DeviceId::from_bytes(draw_bytes()),
             family_area_id: AreaId::from_bytes(draw_bytes()),
             private_area_id: AreaId::from_bytes(draw_bytes()),
-            device_public_keys: DevicePublicKeys {
-                endpoint: SigningKey::from_bytes(endpoint.expose())
-                    .verifying_key()
-                    .to_bytes(),
-                sealing: PublicKey::from(&StaticSecret::from(*sealing.expose())).to_bytes(),
-            },
+            device_public_keys: device_secrets.public_keys(),
         };
         NewHouseholdKeys {
             family_key: draw_area_key(ids.family_area_id),
             personal_key: draw_area_key(ids.private_area_id),
-            device_secrets: DeviceSecrets { endpoint, sealing },
+            device_secrets,
             ids,
+        }
+    }
+
+    /// The two key pairs of a new device.
+    pub fn draw_device_secrets() -> DeviceSecrets {
+        DeviceSecrets {
+            endpoint: Secret::new(draw_bytes()),
+            sealing: Secret::new(draw_bytes()),
+        }
+    }
+
+    /// Identifiers for a device that joins, and for its member if new.
+    pub fn draw_joining_ids() -> JoiningIds {
+        JoiningIds {
+            member_id: MemberId::from_bytes(draw_bytes()),
+            device_id: DeviceId::from_bytes(draw_bytes()),
         }
     }
 
@@ -106,6 +114,8 @@ pub(crate) fn draw_bytes<const N: usize>() -> [u8; N] {
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
+
+    use ed25519_dalek::SigningKey;
 
     use super::*;
 

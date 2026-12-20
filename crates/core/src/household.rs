@@ -85,6 +85,14 @@ pub struct NewHouseholdIds {
     pub device_public_keys: DevicePublicKeys,
 }
 
+/// The identifiers drawn when a device joins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JoiningIds {
+    /// Only used if a new person joins.
+    pub member_id: MemberId,
+    pub device_id: DeviceId,
+}
+
 /// The public halves of a device's two key pairs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DevicePublicKeys {
