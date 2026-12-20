@@ -17,6 +17,7 @@ use crate::{
     recovery_code_rules::{RecoveryCodeRules, Typo},
     session::Session,
     sheet_layout::SheetLayout,
+    sync_queue::SyncQueue,
 };
 
 /// What became of typing a line of the sheet.
@@ -41,10 +42,10 @@ pub struct RecoveryInteractors {
 
 impl RecoveryInteractors {
     /// Works on the household in `folder` once `session` is open.
-    pub fn new(folder: &Path, session: Session) -> Self {
+    pub fn new(folder: &Path, session: Session, sync_queue: SyncQueue) -> Self {
         let areas = AreaStore::new(HouseholdFileProvider::new(folder));
         Self {
-            area_changes: AreaChanges::new(session.clone(), areas),
+            area_changes: AreaChanges::new(session.clone(), areas, sync_queue),
             session,
             pending: PendingSheet::default(),
         }
@@ -104,7 +105,7 @@ mod tests {
     };
 
     fn recovery(device: &TestDevice, session: &Session) -> RecoveryInteractors {
-        RecoveryInteractors::new(device.folder.path(), session.clone())
+        RecoveryInteractors::new(device.folder.path(), session.clone(), unheard_queue())
     }
 
     /// A founded household and its open session.

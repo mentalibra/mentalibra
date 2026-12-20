@@ -27,5 +27,6 @@ pub mod setup_interactors;
 pub mod setup_rules;
 pub mod sheet_layout;
 pub mod sync_interactors;
+pub mod sync_queue;
 pub mod sync_rules;
 pub mod waiting_request;

@@ -38,18 +38,30 @@ pub struct Session {
     saving: Arc<Mutex<()>>,
 }
 
+/// What this device can read without the app PIN.
+#[derive(Debug)]
+struct LockedHousehold {
+    keyring: Keyring,
+    /// The family area, or nothing if it could not be read.
+    documents: Vec<AreaDocument>,
+}
+
 #[derive(Debug, Default)]
 enum State {
     #[default]
     Empty,
-    Locked(Keyring),
+    Locked(LockedHousehold),
     Open(OpenHousehold),
 }
 
 impl Session {
-    /// Keeps the keyring until the app PIN opens it.
-    pub fn hold_locked_keyring(&self, keyring: Keyring) {
-        *self.state() = State::Locked(keyring);
+    /// Keeps the household until the app PIN opens it. The family area is
+    /// there for syncing in the meantime, never for the pages.
+    pub fn hold_locked_household(&self, keyring: Keyring, family_area: Option<AreaDocument>) {
+        *self.state() = State::Locked(LockedHousehold {
+            keyring,
+            documents: family_area.into_iter().collect(),
+        });
     }
 
     /// The keyring. Stays readable once open, so unlocking twice is harmless.
@@ -58,7 +70,8 @@ impl Session {
     /// If no keyring is held yet.
     pub fn read_locked_keyring(&self) -> Keyring {
         match &*self.state() {
-            State::Locked(keyring) | State::Open(OpenHousehold { keyring, .. }) => keyring.clone(),
+            State::Locked(LockedHousehold { keyring, .. })
+            | State::Open(OpenHousehold { keyring, .. }) => keyring.clone(),
             State::Empty => panic!("the keyring is loaded at the start"),
         }
     }
@@ -74,40 +87,38 @@ impl Session {
     /// # Panics
     /// If the household is still locked.
     pub fn read_open_household(&self) -> OpenHousehold {
-        let mut state = self.state();
-        let open = open_household(&mut state);
-        OpenHousehold {
-            keyring: open.keyring.clone(),
-            area_keys: open.area_keys.clone(),
-            // A fork, not a clone: two changed clones would claim to be the
-            // same author and could not be merged.
-            documents: open
-                .documents
-                .iter_mut()
-                .map(|area| AreaDocument {
-                    area_id: area.area_id,
-                    document: area.document.fork(),
-                })
-                .collect(),
+        copy_household(open_household(&mut self.state()))
+    }
+
+    /// A copy of what may be synced right now: every open area, or only the
+    /// family area while the app is locked. `None` without a household.
+    pub fn read_syncable_household(&self) -> Option<OpenHousehold> {
+        match &mut *self.state() {
+            State::Open(open) => Some(copy_household(open)),
+            State::Locked(LockedHousehold { keyring, documents }) => Some(OpenHousehold {
+                keyring: keyring.clone(),
+                area_keys: vec![keyring.family_key.clone()],
+                documents: vec![copy_area(documents.first_mut()?)],
+            }),
+            State::Empty => None,
         }
     }
 
     /// Replaces an open area with what `change` makes of it, without letting
     /// anybody else in between. Returns the new version, or `None` if the
-    /// area is not open.
-    ///
-    /// # Panics
-    /// If the household is still locked.
+    /// area is not open. While the app is locked, only the family area is.
     pub fn change_open_area(
         &self,
         area_id: AreaId,
         change: impl FnOnce(AreaDocument) -> AreaDocument,
     ) -> Option<AreaDocument> {
         let mut state = self.state();
-        let area = open_household(&mut state)
-            .documents
-            .iter_mut()
-            .find(|area| area.area_id == area_id)?;
+        let open_areas = match &mut *state {
+            State::Open(open) => open.documents.as_mut_slice(),
+            State::Locked(locked) => locked.documents.as_mut_slice(),
+            State::Empty => &mut [],
+        };
+        let area = open_areas.iter_mut().find(|area| area.area_id == area_id)?;
         *area = change(area.clone());
         Some(area.clone())
     }
@@ -124,7 +135,8 @@ impl Session {
     /// If no keyring is held yet.
     pub fn replace_keyring(&self, keyring: Keyring) {
         match &mut *self.state() {
-            State::Locked(held) | State::Open(OpenHousehold { keyring: held, .. }) => {
+            State::Locked(LockedHousehold { keyring: held, .. })
+            | State::Open(OpenHousehold { keyring: held, .. }) => {
                 *held = keyring;
             }
             State::Empty => panic!("the keyring is loaded at the start"),
@@ -174,6 +186,23 @@ impl Session {
     /// ever replaced as a whole.
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+fn copy_household(open: &mut OpenHousehold) -> OpenHousehold {
+    OpenHousehold {
+        keyring: open.keyring.clone(),
+        area_keys: open.area_keys.clone(),
+        documents: open.documents.iter_mut().map(copy_area).collect(),
+    }
+}
+
+/// A fork, not a clone: two changed clones would claim to be the same author
+/// and could not be merged.
+fn copy_area(area: &mut AreaDocument) -> AreaDocument {
+    AreaDocument {
+        area_id: area.area_id,
+        document: area.document.fork(),
     }
 }
 
@@ -254,7 +283,7 @@ mod tests {
         let session = Session::default();
         assert!(!session.is_open());
 
-        session.hold_locked_keyring(open.keyring.clone());
+        session.hold_locked_household(open.keyring.clone(), None);
         assert!(!session.is_open());
         assert_eq!(session.read_locked_keyring().device_id, device_id);
 
@@ -268,8 +297,34 @@ mod tests {
     #[should_panic(expected = "unlocked first")]
     fn locked_household_cannot_be_read() {
         let session = Session::default();
-        session.hold_locked_keyring(open_household().keyring);
+        session.hold_locked_household(open_household().keyring, None);
         session.read_open_household();
+    }
+
+    #[test]
+    fn locked_household_syncs_only_its_family_area() {
+        let session = Session::default();
+        assert!(session.read_syncable_household().is_none());
+        let open = open_household();
+        let family = open.keyring.family_key.area_id;
+        let private = open.area_keys[1].area_id;
+        session.hold_locked_household(open.keyring.clone(), None);
+        assert!(session.read_syncable_household().is_none());
+        assert!(session.change_open_area(family, |area| area).is_none());
+
+        let documents = open.documents;
+        let family_area = documents.iter().find(|area| area.area_id == family);
+        session.hold_locked_household(open.keyring, family_area.cloned());
+        assert!(!session.is_open());
+        let copy = session.read_syncable_household().unwrap();
+        assert_eq!(copy.area_keys.len(), 1);
+        assert!(session.change_open_area(private, |area| area).is_none());
+        let changed = with_member(copy.into_family_area(), 1);
+        session.change_open_area(family, |area| {
+            AreaMerge::run(area, changed.document).unwrap()
+        });
+        let copy = session.read_syncable_household().unwrap();
+        assert_eq!(member_names(&copy.documents), ["Alex", "Member 1"]);
     }
 
     #[test]

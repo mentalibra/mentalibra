@@ -12,21 +12,13 @@ use mentalibra_sync::sync_peer_provider::{SyncConnection, SyncPeerProvider};
 use tracing::debug;
 
 use crate::{
-    area_changes::AreaChanges, device_sync::DeviceSync, dialog::HouseholdSummary, session::Session,
+    area_changes::AreaChanges,
+    device_sync::DeviceSync,
+    dialog::HouseholdSummary,
+    session::Session,
+    sync_queue::{SyncQueue, SyncTrigger},
     sync_rules::SyncRules,
 };
-
-/// Why the devices sync now. Only for the log.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SyncTrigger {
-    /// Something was changed on this device.
-    Changed,
-    /// The household was opened.
-    Started,
-    NetworkAvailable,
-    /// Some time went by.
-    Scheduled,
-}
 
 /// Called from another thread after another device has synced with this one.
 pub type SyncListener = Arc<dyn Fn(HouseholdSummary) + Send + Sync>;
@@ -36,6 +28,7 @@ pub struct SyncInteractors {
     session: Session,
     peers: Arc<SyncPeerProvider>,
     device_sync: Arc<DeviceSync>,
+    sync_queue: SyncQueue,
     on_synced: SyncListener,
 }
 
@@ -51,11 +44,12 @@ impl SyncInteractors {
         folder: &Path,
         session: Session,
         peers: SyncPeerProvider,
+        sync_queue: SyncQueue,
         on_synced: SyncListener,
     ) -> Self {
         let areas = AreaStore::new(HouseholdFileProvider::new(folder));
         let peers = Arc::new(peers);
-        let area_changes = AreaChanges::new(session.clone(), areas);
+        let area_changes = AreaChanges::new(session.clone(), areas, sync_queue.clone());
         Self {
             device_sync: Arc::new(DeviceSync::new(
                 session.clone(),
@@ -64,21 +58,23 @@ impl SyncInteractors {
             )),
             session,
             peers,
+            sync_queue,
             on_synced,
         }
     }
 
-    /// Lets the other devices of the household reach this one.
-    ///
-    /// # Panics
-    /// If the household is not open.
+    /// Lets the other devices of the household reach this one. Does nothing
+    /// without a household.
     pub fn start_answering(&self) {
-        let open = self.session.read_open_household();
+        let Some(open) = self.session.read_syncable_household() else {
+            return;
+        };
         let household = HouseholdDocumentMapper::read_household(&open.documents);
         let session = self.session.clone();
         // Not a strong one: the connections must not keep themselves alive.
         let device_sync = Arc::downgrade(&self.device_sync);
         let on_synced = self.on_synced.clone();
+        let sync_queue = self.sync_queue.clone();
         self.peers.listen(
             &open.keyring.device_secrets.endpoint,
             &household.relay_urls,
@@ -87,16 +83,15 @@ impl SyncInteractors {
                     on_synced(summary);
                 }
             }),
+            Arc::new(move || sync_queue.add(SyncTrigger::NetworkAvailable)),
         );
     }
 
-    /// Syncs with every other device that can be reached, one by one.
-    ///
-    /// # Panics
-    /// If the household is not open.
-    pub fn sync_changes(&self, trigger: SyncTrigger) -> HouseholdSummary {
+    /// Syncs with every other device that can be reached, one by one. Only
+    /// the family area while the app is locked; `None` without a household.
+    pub fn sync_changes(&self, trigger: SyncTrigger) -> Option<HouseholdSummary> {
         debug!("sync: {trigger:?}");
-        let open = self.session.read_open_household();
+        let open = self.session.read_syncable_household()?;
         let household = HouseholdDocumentMapper::read_household(&open.documents);
         for partner in SyncRules::select_sync_partners(&household, open.keyring.device_id) {
             self.device_sync.run(&partner);
@@ -105,26 +100,24 @@ impl SyncInteractors {
     }
 }
 
-/// Returns `None` if the device was refused: a stranger, or the household is
-/// locked here. Dropping the connection ends it before anything was sent.
+/// Returns `None` if a stranger was refused. Dropping the connection ends it
+/// before anything was sent.
 fn answer_sync(
     session: &Session,
     device_sync: &Weak<DeviceSync>,
     connection: SyncConnection,
 ) -> Option<HouseholdSummary> {
-    if !session.is_open() {
-        return None;
-    }
-    let open = session.read_open_household();
+    let open = session.read_syncable_household()?;
     let household = HouseholdDocumentMapper::read_household(&open.documents);
     let partner = SyncRules::find_sync_partner(&household, &connection.endpoint_key)?;
     device_sync.upgrade()?.answer(&partner, connection);
-    Some(summarize(session))
+    summarize(session)
 }
 
-fn summarize(session: &Session) -> HouseholdSummary {
-    let open = session.read_open_household();
-    HouseholdSummary::from(&HouseholdDocumentMapper::read_household(&open.documents))
+fn summarize(session: &Session) -> Option<HouseholdSummary> {
+    let open = session.read_syncable_household()?;
+    let household = HouseholdDocumentMapper::read_household(&open.documents);
+    Some(HouseholdSummary::from(&household))
 }
 
 #[cfg(test)]
@@ -152,6 +145,7 @@ mod tests {
         private_area::PrivateArea,
         session::OpenHousehold,
         setup_interactors::test_data::{PIN, TestDevice, draft},
+        sync_queue::{SyncPauses, SyncRequests},
         waiting_request::WaitingJoin,
     };
 
@@ -160,6 +154,8 @@ mod tests {
         session: Session,
         sync: SyncInteractors,
         synced: Receiver<HouseholdSummary>,
+        queue: SyncQueue,
+        requests: SyncRequests,
         device: TestDevice,
     }
 
@@ -171,12 +167,19 @@ mod tests {
             let on_synced = Arc::new(move |summary| {
                 let _ = sender.send(summary);
             });
+            let (queue, requests) = SyncQueue::new(SyncPauses {
+                after_change: Duration::ZERO,
+                without_trigger: Duration::ZERO,
+            });
+            let folder = device.folder.path();
             let sync =
-                SyncInteractors::new(device.folder.path(), session.clone(), peers, on_synced);
+                SyncInteractors::new(folder, session.clone(), peers, queue.clone(), on_synced);
             Self {
                 session,
                 sync,
                 synced,
+                queue,
+                requests,
                 device,
             }
         }
@@ -223,7 +226,7 @@ mod tests {
         }
 
         fn changes(&self) -> AreaChanges {
-            AreaChanges::new(self.session.clone(), self.areas())
+            AreaChanges::new(self.session.clone(), self.areas(), self.queue.clone())
         }
 
         fn areas(&self) -> AreaStore {
@@ -325,6 +328,7 @@ mod tests {
         let members = laptop
             .sync
             .sync_changes(SyncTrigger::Scheduled)
+            .unwrap()
             .member_names;
         assert!(members.contains(&"Robin".to_owned()), "{members:?}");
     }
@@ -367,7 +371,7 @@ mod tests {
     }
 
     #[test]
-    fn stranger_and_locked_household_get_no_answer() {
+    fn stranger_gets_no_answer() {
         let mut peers = loopback_peers(2).into_iter();
         let phone = TestHome::founded(peers.next().unwrap());
         let laptop = phone.invite(peers.next().unwrap(), HouseholdInvitationPurpose::OwnDevice);
@@ -378,7 +382,6 @@ mod tests {
         while laptop.synced.try_recv().is_ok() {}
 
         // The laptop no longer knows the phone.
-        let open = laptop.session.read_open_household();
         let stranger = TestHome::founded(loopback_peers(1).remove(0));
         laptop
             .session
@@ -391,14 +394,44 @@ mod tests {
                 .recv_timeout(Duration::from_millis(300))
                 .is_err()
         );
+    }
 
-        laptop.session.hold_locked_keyring(open.keyring);
-        phone.sync.sync_changes(SyncTrigger::Started);
-        assert!(
-            laptop
-                .synced
-                .recv_timeout(Duration::from_millis(300))
-                .is_err()
-        );
+    #[test]
+    fn locked_device_syncs_the_family_area_and_keeps_it() {
+        let mut peers = loopback_peers(2).into_iter();
+        let phone = TestHome::founded(peers.next().unwrap());
+        let laptop = phone.invite(peers.next().unwrap(), HouseholdInvitationPurpose::OwnDevice);
+        // Started again, nobody has typed the PIN yet.
+        let mut app = laptop.device.launch_app(&laptop.session);
+        app.start();
+        assert!(!laptop.session.is_open());
+        phone.sync.start_answering();
+        laptop.sync.start_answering();
+        phone.note_for_family("milk");
+        phone.note_in_private("diary");
+        phone.sync_until(|| laptop.synced.try_recv().is_ok());
+        assert!(!laptop.session.is_open());
+
+        app.unlock_app(PIN).unwrap();
+        assert_eq!(laptop.has_note("milk"), BOTH);
+        assert_eq!(laptop.has_note("diary"), NEITHER);
+        laptop.sync_until(|| laptop.has_note("diary") == BOTH);
+    }
+
+    #[test]
+    fn without_a_household_nothing_is_synced() {
+        let home = TestHome::new(loopback_peers(1).remove(0));
+        home.sync.start_answering();
+        assert_eq!(home.sync.sync_changes(SyncTrigger::Scheduled), None);
+    }
+
+    #[test]
+    fn only_own_changes_ask_for_a_sync() {
+        let home = TestHome::founded(loopback_peers(1).remove(0));
+        let (family, _) = home.open_areas();
+        home.changes().commit_received(family.clone()).unwrap();
+        assert_eq!(home.requests.wait_for_next(), Some(SyncTrigger::Scheduled));
+        home.changes().commit(family).unwrap();
+        assert_eq!(home.requests.wait_for_next(), Some(SyncTrigger::Changed));
     }
 }

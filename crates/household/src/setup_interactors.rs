@@ -84,11 +84,14 @@ impl SetupInteractors {
         }
     }
 
-    /// Looks for a household. Loads no documents, to keep the start short.
+    /// Looks for a household. Only the family area is loaded, so that this
+    /// device can sync before somebody unlocks it.
     pub fn start(&mut self) -> StartOutcome {
         match self.keyrings.load_keyring() {
             LoadedKeyring::Found(keyring) => {
-                self.session.hold_locked_keyring(keyring);
+                // An unreadable area is reported once the PIN is typed.
+                let family_area = self.areas.load_area(&keyring.family_key).ok();
+                self.session.hold_locked_household(keyring, family_area);
                 StartOutcome::Locked
             }
             LoadedKeyring::Missing => StartOutcome::NoHousehold,
@@ -136,6 +139,8 @@ impl SetupInteractors {
         };
         let keyring = self.session.read_locked_keyring();
         let area_keys = vec![keyring.family_key.clone(), personal_key];
+        // A sync must not save between loading and opening.
+        let _saving = self.session.wait_for_saving();
         let documents = match self.areas.load_areas(&area_keys) {
             Ok(documents) => documents,
             Err(problem) => return Ok(UnlockOutcome::Unreadable(problem)),
@@ -168,9 +173,15 @@ pub(crate) mod test_data {
     use crate::{
         pairing_interactors::{PairingInteractors, PairingListeners},
         private_interactors::PrivateInteractors,
+        sync_queue::{SyncPauses, SyncQueue},
     };
 
     pub const PIN: &str = "123456";
+
+    /// A queue that no thread listens to.
+    pub fn unheard_queue() -> SyncQueue {
+        SyncQueue::new(SyncPauses::default()).0
+    }
 
     pub struct TestDevice {
         pub folder: TempDir,
@@ -214,6 +225,7 @@ pub(crate) mod test_data {
                 keystore,
                 session.clone(),
                 rendezvous,
+                unheard_queue(),
                 listeners,
             )
         }

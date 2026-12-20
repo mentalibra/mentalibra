@@ -9,6 +9,7 @@ mod private;
 mod recovery;
 mod scan_spike;
 mod setup;
+mod sync;
 mod sync_spike;
 mod wake_spike;
 
