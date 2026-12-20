@@ -110,9 +110,9 @@ impl SetupInteractors {
         let keys = SecretProvider::draw_new_household_keys();
         let now = ClockProvider::read_clock();
         let documents = HouseholdDocumentMapper::create_household_documents(&draft, &keys.ids, now);
-        let keyring = self
-            .households
-            .persist_household(pin, &keys, documents.clone())?;
+        let keyring =
+            self.households
+                .persist_household(pin, &keys.device_keys(), documents.clone())?;
         let household = HouseholdDocumentMapper::read_household(&documents);
         self.session.open_session(OpenHousehold {
             keyring,
@@ -157,10 +157,14 @@ impl SetupInteractors {
 #[cfg(test)]
 pub(crate) mod test_data {
     use mentalibra_store::keystore_provider::test_data::memory_keystore;
+    use mentalibra_sync::rendezvous_provider::RendezvousProvider;
     use tempfile::{TempDir, tempdir};
 
     use super::*;
-    use crate::private_interactors::PrivateInteractors;
+    use crate::{
+        pairing_interactors::{PairingInteractors, PairingListeners},
+        private_interactors::PrivateInteractors,
+    };
 
     pub const PIN: &str = "123456";
 
@@ -183,6 +187,22 @@ pub(crate) mod test_data {
 
         pub fn private_interactors(&self, session: &Session) -> PrivateInteractors {
             PrivateInteractors::new(self.folder.path(), self.keystore.clone(), session.clone())
+        }
+
+        pub fn pairing_interactors(
+            &self,
+            session: &Session,
+            rendezvous: RendezvousProvider,
+            listeners: PairingListeners,
+        ) -> PairingInteractors {
+            let keystore = self.keystore.clone();
+            PairingInteractors::new(
+                self.folder.path(),
+                keystore,
+                session.clone(),
+                rendezvous,
+                listeners,
+            )
         }
     }
 

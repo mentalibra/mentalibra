@@ -92,4 +92,19 @@
       {t(locale, busy ? "creatingHousehold" : "createHousehold")}
     </button>
   </form>
+
+  <p class="other">{t(locale, "joinInstead")}</p>
+  <button
+    class="quiet"
+    disabled={busy}
+    onclick={() => (current.page = { name: "join" })}
+  >
+    {t(locale, "joinTitle")}
+  </button>
 </PageFrame>
+
+<style>
+  .other {
+    margin-top: 2.5rem;
+  }
+</style>

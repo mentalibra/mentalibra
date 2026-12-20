@@ -194,7 +194,11 @@ mod tests {
     fn keyring(keys: &NewHouseholdKeys) -> Keyring {
         // Any key will do: these tests never open the personal key.
         let pin_key = PinKey(keys.device_secrets.sealing.clone());
-        KeyWrapper::assemble_keyring(&pin_key, SecretProvider::draw_pin_parameters(), keys)
+        KeyWrapper::assemble_keyring(
+            &pin_key,
+            SecretProvider::draw_pin_parameters(),
+            &keys.device_keys(),
+        )
     }
 
     fn open_household() -> OpenHousehold {

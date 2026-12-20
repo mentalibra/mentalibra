@@ -1,14 +1,47 @@
 <script lang="ts">
-  import { pickLocale, t } from "#lib/i18n.ts";
+  import { pickLocale, t, type MessageKey } from "#lib/i18n.ts";
   import { current } from "./current-page.svelte.ts";
+  import Field from "./Field.svelte";
+  import InvitationView from "./InvitationView.svelte";
+  import { joinRequest } from "./join-request.svelte.ts";
+  import JoinRequestView from "./JoinRequestView.svelte";
   import PageFrame from "./PageFrame.svelte";
-  import { showDevices, type DeviceSummary } from "./pairing.ts";
+  import {
+    inviteOwnDevice,
+    invitePerson,
+    showDevices,
+    type DeviceSummary,
+    type Invitation,
+  } from "./pairing.ts";
   import type { HouseholdSummary } from "./setup.ts";
 
   let { household }: { household: HouseholdSummary } = $props();
 
   const locale = pickLocale(navigator.language);
   let devices = $state<DeviceSummary[]>([]);
+  let invitation = $state<Invitation | null>(null);
+  let personName = $state("");
+  let notice = $state<MessageKey | null>(null);
+  let busy = $state(false);
+
+  async function invite(create: () => Promise<Invitation>) {
+    if (busy) return;
+    busy = true;
+    notice = null;
+    try {
+      invitation = await create();
+      // A request for an earlier invitation ends with it.
+      joinRequest.waiting = null;
+    } finally {
+      busy = false;
+    }
+  }
+
+  function finishInvitation(result: MessageKey) {
+    invitation = null;
+    personName = "";
+    notice = result;
+  }
 
   $effect(() => {
     void showDevices().then((shown) => (devices = shown));
@@ -27,6 +60,45 @@
       </li>
     {/each}
   </ul>
+
+  {#if notice}
+    <p role="status">{t(locale, notice)}</p>
+  {/if}
+  {#if joinRequest.waiting}
+    {#key joinRequest.waiting.request_id}
+      <JoinRequestView
+        request={joinRequest.waiting}
+        onconfirm={(confirmed) => {
+          devices = confirmed;
+          finishInvitation("deviceAdded");
+        }}
+        onreject={() => finishInvitation("deviceTurnedAway")}
+        onfail={() => finishInvitation("deviceNotSaved")}
+      />
+    {/key}
+  {:else if invitation}
+    <InvitationView {invitation} />
+  {:else}
+    <button disabled={busy} onclick={() => invite(inviteOwnDevice)}>
+      {t(locale, "inviteOwnDevice")}
+    </button>
+    <form
+      onsubmit={(event) => {
+        event.preventDefault();
+        void invite(() => invitePerson(personName.trim()));
+      }}
+    >
+      <Field
+        label={t(locale, "newPersonName")}
+        bind:value={personName}
+        autocomplete="off"
+      />
+      <button disabled={busy || personName.trim() === ""}>
+        {t(locale, "invitePerson")}
+      </button>
+    </form>
+  {/if}
+
   <button
     class="quiet"
     onclick={() => (current.page = { name: "today", household })}

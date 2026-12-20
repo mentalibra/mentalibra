@@ -1,6 +1,9 @@
 <script lang="ts">
   import { current } from "#lib/household/current-page.svelte.ts";
   import { pageAfterStart, startApp } from "#lib/household/setup.ts";
+  import { joinRequest } from "#lib/household/join-request.svelte.ts";
+  import JoinPage from "#lib/household/JoinPage.svelte";
+  import { onJoinRequest } from "#lib/household/pairing.ts";
   import PairingPage from "#lib/household/PairingPage.svelte";
   import PrivatePage from "#lib/household/PrivatePage.svelte";
   import { lockPrivate } from "#lib/household/private-area.svelte.ts";
@@ -34,6 +37,17 @@
     };
   });
 
+  // Whoever invited may have moved on to another page: lead them back.
+  $effect(() => {
+    const listening = onJoinRequest((request) => {
+      joinRequest.waiting = request;
+      if ("household" in current.page) {
+        current.page = { name: "pairing", household: current.page.household };
+      }
+    });
+    return () => void listening.then((stop) => stop());
+  });
+
   $effect(() => {
     if (page.name === "starting") {
       startApp().then((outcome) => (current.page = pageAfterStart(outcome)));
@@ -46,6 +60,8 @@
 
 {#if page.name === "setup"}
   <SetupPage />
+{:else if page.name === "join"}
+  <JoinPage />
 {:else if page.name === "unlock"}
   <UnlockPage />
 {:else if page.name === "storageProblem"}

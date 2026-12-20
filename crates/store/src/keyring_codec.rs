@@ -101,7 +101,7 @@ mod tests {
         KeyWrapper::assemble_keyring(
             pin_key,
             cheap_parameters(),
-            &SecretProvider::draw_new_household_keys(),
+            &SecretProvider::draw_new_household_keys().device_keys(),
         )
     }
 

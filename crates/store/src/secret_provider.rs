@@ -56,6 +56,11 @@ impl SecretProvider {
         }
     }
 
+    /// The key of a private area that does not exist yet.
+    pub fn draw_personal_key() -> AreaKey {
+        draw_area_key(AreaId::from_bytes(draw_bytes()))
+    }
+
     /// A new salt with the current cost of guessing a PIN.
     ///
     /// The cost is the second recommended option of RFC 9106, section 4, meant
