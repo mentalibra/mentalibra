@@ -108,6 +108,18 @@ impl SyncPeerProvider {
         });
     }
 
+    /// Looks at the network again. Needed on Android, where iroh does not
+    /// notice changes on its own; harmless elsewhere.
+    pub fn check_network(&self) {
+        let current = self.current().clone();
+        self.background.spawn(async move {
+            let endpoint = current.borrow().clone();
+            if let Some(endpoint) = endpoint {
+                endpoint.network_change().await;
+            }
+        });
+    }
+
     /// Ends every connection. Nobody reaches this device any more.
     pub fn stop_listening(&self) {
         let old = std::mem::replace(&mut *self.current(), Arc::new(watch::Sender::new(None)));
