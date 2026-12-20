@@ -7,13 +7,11 @@ use mentalibra_store::secret_provider::SecretProvider;
 use mentalibra_sync::rendezvous_provider::{RendezvousProvider, RequestListener};
 
 use crate::{
-    clock_provider::ClockProvider,
-    dialog::ShareableHouseholdInvitation,
+    clock_provider::ClockProvider, dialog::ShareableHouseholdInvitation,
     household_invitation_codec::HouseholdInvitationCodec,
-    household_invitation_rules::{HouseholdInvitationPurpose, HouseholdInvitationRules},
-    open_household_invitations::OpenHouseholdInvitations,
-    qr_code::QrCode,
-    session::Session,
+    household_invitation_factory::HouseholdInvitationFactory,
+    household_invitation_rules::HouseholdInvitationPurpose,
+    open_household_invitations::OpenHouseholdInvitations, qr_code::QrCode, session::Session,
 };
 
 /// Creates household invitations, one at a time.
@@ -51,7 +49,7 @@ impl HouseholdInvitations {
         let household = HouseholdDocumentMapper::read_household(&open.documents);
         let secret = SecretProvider::draw_invitation_secret();
         let now = ClockProvider::read_clock();
-        let invitation = HouseholdInvitationRules::create_invitation(purpose, secret.clone(), now);
+        let invitation = HouseholdInvitationFactory::create(purpose, secret.clone(), now);
         let expires_at = invitation.expires_at;
         self.open_household_invitations
             .remember_invitation(invitation);

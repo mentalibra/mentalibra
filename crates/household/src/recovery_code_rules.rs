@@ -1,26 +1,11 @@
-//! How the code on a recovery sheet is built and checked.
+//! Checks what somebody typed from a recovery sheet.
 
-use mentalibra_core::household::{CodeLine, RecoveryCode, TestLine};
+use mentalibra_core::household::TestLine;
 
-/// Random digits of a line. One check digit follows.
-const RANDOM_DIGITS_PER_LINE: usize = 15;
+use crate::{check_digit::check_digit, recovery_code_factory::RANDOM_DIGITS_PER_LINE};
+
 const DIGITS_PER_LINE: usize = RANDOM_DIGITS_PER_LINE + 1;
 const LINES: u8 = 5;
-
-/// The quasigroup by H. Michael Damm. It detects every single wrong digit and
-/// every swap of two neighbours.
-const DAMM: [[u8; 10]; 10] = [
-    [0, 3, 1, 7, 5, 9, 8, 6, 4, 2],
-    [7, 0, 9, 2, 1, 5, 4, 8, 6, 3],
-    [4, 2, 0, 6, 8, 7, 1, 3, 5, 9],
-    [1, 7, 5, 0, 9, 8, 3, 4, 2, 6],
-    [6, 1, 2, 3, 0, 4, 5, 9, 7, 8],
-    [3, 6, 7, 4, 2, 0, 9, 5, 8, 1],
-    [5, 8, 6, 9, 7, 2, 0, 1, 3, 4],
-    [8, 9, 4, 5, 3, 6, 2, 0, 1, 7],
-    [9, 4, 3, 8, 6, 1, 7, 2, 0, 5],
-    [2, 5, 8, 1, 4, 3, 6, 7, 9, 0],
-];
 
 /// A line that cannot have been copied correctly from any sheet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,30 +13,11 @@ pub struct Typo {
     pub line_number: u8,
 }
 
-/// Builds recovery codes and finds typos in them.
+/// Finds typos in recovery codes.
 #[derive(Debug)]
 pub struct RecoveryCodeRules;
 
 impl RecoveryCodeRules {
-    /// Splits random digits into numbered lines, each with a check digit.
-    pub fn build_recovery_code(digits: &[u8]) -> RecoveryCode {
-        let lines = (1..)
-            .zip(digits.chunks(RANDOM_DIGITS_PER_LINE))
-            .map(|(line_number, digits)| {
-                let check = check_digit(line_number, digits);
-                CodeLine {
-                    line_number,
-                    digits: digits
-                        .iter()
-                        .chain([&check])
-                        .map(|&digit| char::from(b'0' + digit))
-                        .collect(),
-                }
-            })
-            .collect();
-        RecoveryCode { lines }
-    }
-
     /// The line without spaces, if its check digit fits its digits and number.
     pub fn check_line(line: &TestLine) -> Result<TestLine, Typo> {
         let line_number = line.line_number;
@@ -73,16 +39,6 @@ impl RecoveryCodeRules {
     }
 }
 
-/// The digit that brings the checksum to zero. Starts with the line number, so
-/// that a line is only valid in its own place.
-fn check_digit(line_number: u8, digits: &[u8]) -> u8 {
-    digits
-        .iter()
-        .fold(DAMM[0][usize::from(line_number)], |checksum, &digit| {
-            DAMM[usize::from(checksum)][usize::from(digit)]
-        })
-}
-
 fn digit(character: char) -> Option<u8> {
     character.to_digit(10)?.try_into().ok()
 }
@@ -92,9 +48,10 @@ mod tests {
     use mentalibra_store::secret_provider::SecretProvider;
 
     use super::*;
+    use crate::recovery_code_factory::RecoveryCodeFactory;
 
     fn lines() -> Vec<TestLine> {
-        RecoveryCodeRules::build_recovery_code(&SecretProvider::draw_recovery_digits())
+        RecoveryCodeFactory::create(&SecretProvider::draw_recovery_digits())
             .lines
             .into_iter()
             .map(|line| TestLine {
@@ -110,26 +67,6 @@ mod tests {
             digits,
         };
         RecoveryCodeRules::check_line(&line) == Err(Typo { line_number })
-    }
-
-    #[test]
-    fn code_has_five_numbered_lines_with_the_drawn_digits() {
-        let drawn = SecretProvider::draw_recovery_digits();
-        let code = RecoveryCodeRules::build_recovery_code(&drawn);
-        let numbers: Vec<_> = code.lines.iter().map(|line| line.line_number).collect();
-        assert_eq!(numbers, [1, 2, 3, 4, 5]);
-        let digits: String = code.lines.iter().map(|line| &line.digits[..15]).collect();
-        let expected: String = drawn.iter().map(ToString::to_string).collect();
-        assert_eq!(digits, expected);
-        assert!(code.lines.iter().all(|line| line.digits.len() == 16));
-    }
-
-    /// Guards sheets already printed: "572" has the check digit 4 in Damm's own
-    /// example, so line 0 of it would end in 4.
-    #[test]
-    fn check_digit_follows_damm() {
-        assert_eq!(check_digit(0, &[5, 7, 2]), 4);
-        assert_eq!(check_digit(0, &[5, 7, 2, 4]), 0);
     }
 
     #[test]

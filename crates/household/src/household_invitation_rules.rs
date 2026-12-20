@@ -3,10 +3,6 @@
 use mentalibra_core::household::Timestamp;
 use mentalibra_store::keys::HouseholdInvitationSecret;
 
-/// Long enough to walk over to the other device, short enough to be useless
-/// to anyone who finds the code later.
-const VALID_FOR_MILLIS: i64 = 10 * 60 * 1000;
-
 /// Who joins with the invitation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HouseholdInvitationPurpose {
@@ -28,36 +24,11 @@ pub struct HouseholdInvitation {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Expired;
 
-/// Plans invitations and decides whether they are still valid.
+/// Decides whether an invitation is still valid.
 #[derive(Debug)]
 pub struct HouseholdInvitationRules;
 
 impl HouseholdInvitationRules {
-    pub const fn plan_own_device() -> HouseholdInvitationPurpose {
-        HouseholdInvitationPurpose::OwnDevice
-    }
-
-    pub fn plan_new_person(name: &str) -> HouseholdInvitationPurpose {
-        HouseholdInvitationPurpose::NewPerson {
-            name: name.trim().to_owned(),
-        }
-    }
-
-    /// An invitation that is valid for ten minutes.
-    pub const fn create_invitation(
-        purpose: HouseholdInvitationPurpose,
-        secret: HouseholdInvitationSecret,
-        now: Timestamp,
-    ) -> HouseholdInvitation {
-        HouseholdInvitation {
-            secret,
-            purpose,
-            expires_at: Timestamp {
-                unix_millis: now.unix_millis + VALID_FOR_MILLIS,
-            },
-        }
-    }
-
     /// The invitation, if it has not expired.
     pub fn check_invitation(
         invitation: &HouseholdInvitation,
@@ -76,12 +47,13 @@ mod tests {
     use mentalibra_store::secret_provider::SecretProvider;
 
     use super::*;
+    use crate::household_invitation_factory::HouseholdInvitationFactory;
 
     #[test]
     fn invitation_is_valid_for_exactly_ten_minutes() {
         let at = |unix_millis| Timestamp { unix_millis };
-        let invitation = HouseholdInvitationRules::create_invitation(
-            HouseholdInvitationRules::plan_own_device(),
+        let invitation = HouseholdInvitationFactory::create(
+            HouseholdInvitationFactory::create_for_own_device(),
             SecretProvider::draw_invitation_secret(),
             at(1_000),
         );

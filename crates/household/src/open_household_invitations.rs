@@ -42,13 +42,13 @@ mod tests {
     use mentalibra_store::secret_provider::SecretProvider;
 
     use super::*;
-    use crate::household_invitation_rules::HouseholdInvitationRules;
+    use crate::household_invitation_factory::HouseholdInvitationFactory;
 
     #[test]
     fn second_invitation_replaces_the_first() {
         let invitation = || {
-            HouseholdInvitationRules::create_invitation(
-                HouseholdInvitationRules::plan_own_device(),
+            HouseholdInvitationFactory::create(
+                HouseholdInvitationFactory::create_for_own_device(),
                 SecretProvider::draw_invitation_secret(),
                 Timestamp { unix_millis: 0 },
             )
