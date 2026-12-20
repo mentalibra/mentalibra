@@ -35,6 +35,10 @@ Renamings agreed for M1:
 | `SheetComposer.compose_sheet` | `SheetLayout.compose` |
 | `VaultRecorder.record_vault` | `VaultEntry.record` |
 | `PinKeyDeriver.derive_pin_key` | `PinKeyDeriver.derive` |
+| `HouseholdDocumentMapper.mark_device_removed`, `add_device`, `add_member` | decision in `HouseholdDevices.remove` / `add`; mapper only `write_device` / `write_member` |
+| `HouseholdDocumentMapper.merge_areas` | `AreaChanges.merge` |
+| `HouseholdDocumentMapper.create_household_documents` | `NewHousehold.create` |
+| `HouseholdDocumentMapper.record_recovery_wrap` / `record_vault_wrap` | `write_recovery_wrap` / `write_vault_wrap` |
 
 ## Consequences
 

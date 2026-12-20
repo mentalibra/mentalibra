@@ -46,11 +46,17 @@ Some suffixes say which role a class plays in the flow design. They stay, becaus
 | `…Interactors` | One class per dialog; the only entry point the UI calls | `PrivateInteractors` |
 | `…Rules` | Domain logic without I/O | `SetupRules` |
 | `…Codec` | Turns data into bytes or text and back | `AreaCodec` |
-| `…Mapper` | Reads and writes a domain object in an Automerge document | `HouseholdDocumentMapper` |
+| `…Mapper` | Only translates between domain objects and an Automerge document (read, write single objects); no domain decisions | `HouseholdDocumentMapper` |
 | `…Store` | Keeps data encrypted on the device and opens it again, similar to a repository | `AreaStore` |
 | `…Provider` | The only access to an outside resource (disk, OS keystore, clock, randomness, network); replaced in tests | `HouseholdFileProvider` |
 
 A `…Store` never touches the disk itself; it goes through a `…Provider`. Do not confuse `KeyringStore` (our file) with the OS keystore behind `KeystoreProvider`.
+
+### Keep responsibilities single
+
+- Before adding a method to a class, check that it fits the class's responsibility as its name states it. A domain decision does not belong in a `…Mapper`, `…Codec` or `…Store`, even if that is where the data is written.
+- If a class needs to do more than its name says, split it or rename it. Never widen a class silently: say so in the flow design or the pull request.
+- Example: `HouseholdDocumentMapper` gathered methods such as "mark device removed" and "merge areas". The decision moves to `HouseholdDevices.remove` and `AreaChanges`; the mapper only writes the changed `Device`.
 
 ### Reserved words
 
