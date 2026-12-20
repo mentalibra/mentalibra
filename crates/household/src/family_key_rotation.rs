@@ -4,7 +4,7 @@ use std::{fmt, path::Path};
 
 use mentalibra_core::{
     area_merge::AreaMerge,
-    household::{AreaDocument, DeviceId, FamilyKeyUpdate, RecoveryCode},
+    household::{AreaDocument, DeviceId, RecoveryCode},
     household_document_mapper::HouseholdDocumentMapper as Mapper,
 };
 use mentalibra_store::{
@@ -21,6 +21,7 @@ use mentalibra_store::{
 
 use crate::{
     clock_provider::ClockProvider,
+    family_key_update_factory::FamilyKeyUpdateFactory,
     family_keys::FamilyKeys,
     household_devices::HouseholdDevices,
     key_rotation_rules::KeyRotationRules,
@@ -184,37 +185,12 @@ impl FamilyKeyRotation {
             return Err(RotationProblem::Unavailable);
         }
         let updates = Mapper::read_family_key_updates(&document);
-        let seen = KeyRotationRules::select(&updates).map_or(0, |update| update.version);
-        let version = seen
-            .max(keyring.family_key.version)
-            .checked_add(1)
+        let version = KeyRotationRules::choose_next_version(&updates, &keyring)
             .ok_or(RotationProblem::InvalidUpdate)?;
         let key = SecretProvider::draw_rotated_key(document.area_id, version);
-        let devices = household
-            .devices
-            .iter()
-            .filter(|device| device.removal.is_none())
-            .map(|device| {
-                KeyWrapper::wrap_rotated_key(&key, &device.public_keys.sealing)
-                    .map(|wrap| (device.device_id, wrap))
-            })
-            .collect::<Option<_>>()
-            .ok_or(RotationProblem::InvalidUpdate)?;
-        let recovery = match household.recovery {
-            Some(sheet) => Some((
-                sheet.sheet_id,
-                KeyWrapper::wrap_for_recovery_sheet(&key, &sheet)
-                    .ok_or(RotationProblem::RecoveryCodeRequired)?,
-            )),
-            None => None,
-        };
         let author = keyring.device_id;
-        let update = FamilyKeyUpdate {
-            author,
-            version,
-            devices,
-            recovery,
-        };
+        let update = FamilyKeyUpdateFactory::create(author, &key, &household)
+            .ok_or(RotationProblem::InvalidUpdate)?;
         let document = Mapper::write_family_key_update(document, &update);
         self.save_rotation(document, keyring, key, author)
     }

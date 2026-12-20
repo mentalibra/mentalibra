@@ -7,7 +7,7 @@ use mentalibra_core::{
 use mentalibra_store::keys::KeyedArea;
 
 use crate::{
-    dialog::DeviceSummary, join_rules::JoinRules, session::OpenHousehold,
+    device_factory::DeviceFactory, dialog::DeviceSummary, session::OpenHousehold,
     waiting_request::WaitingJoin,
 };
 
@@ -51,7 +51,7 @@ impl HouseholdDevices {
             .find(|device| device.device_id == open.keyring.device_id)
             .expect("this device belongs to its household")
             .member_id;
-        let (member, device) = JoinRules::plan_entries(waiting, ids, inviting_member);
+        let (member, device) = DeviceFactory::create(waiting, ids, inviting_member);
         let mut area = open.into_family_area();
         if let Some(member) = member {
             area.document = HouseholdDocumentMapper::write_member(area.document, &member);

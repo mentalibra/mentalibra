@@ -424,6 +424,40 @@ mod tests {
     }
 
     #[test]
+    fn a_device_that_joins_after_a_removal_agrees_on_the_family_key() {
+        let mut peers = loopback_peers(3).into_iter();
+        let phone = TestHome::founded(peers.next().unwrap());
+        let removed = phone.invite(peers.next().unwrap(), robin());
+        let rotation = FamilyKeyRotation::new(
+            phone.device.folder.path(),
+            phone.device.keystore.clone(),
+            phone.session.clone(),
+            phone.queue.clone(),
+        );
+        let removed_id = removed.session.read_locked_keyring().device_id;
+        rotation.run(removed_id, None).unwrap();
+
+        let laptop = phone.invite(peers.next().unwrap(), HouseholdInvitationPurpose::OwnDevice);
+        phone.sync.start_answering();
+        laptop.sync.start_answering();
+        phone.note_for_family("from the phone");
+        laptop.note_for_family("from the laptop");
+        let family_key = |home: &TestHome| home.session.read_locked_keyring().family_key;
+        phone.sync_until(|| {
+            let (one, two) = (family_key(&phone), family_key(&laptop));
+            laptop.has_note("from the phone") == BOTH
+                && phone.has_note("from the laptop") == BOTH
+                && one.version == two.version
+                && one.secret.expose() == two.secret.expose()
+        });
+        let settled = family_key(&phone).version;
+        phone.note_for_family("later");
+        phone.sync_until(|| laptop.has_note("later") == BOTH);
+        assert_eq!(family_key(&phone).version, settled, "no endless rotation");
+        assert_eq!(family_key(&laptop).version, settled, "no endless rotation");
+    }
+
+    #[test]
     fn concurrent_removals_converge_without_either_removed_recipient() {
         use crate::key_rotation_rules::KeyRotationRules;
 

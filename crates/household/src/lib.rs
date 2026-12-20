@@ -3,9 +3,11 @@
 pub mod area_changes;
 mod check_digit;
 pub mod clock_provider;
+mod device_factory;
 pub mod device_sync;
 pub mod dialog;
 pub mod family_key_rotation;
+mod family_key_update_factory;
 mod family_keys;
 pub mod household_devices;
 pub mod household_invitation_codec;

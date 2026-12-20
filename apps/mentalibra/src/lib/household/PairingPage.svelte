@@ -68,7 +68,6 @@
     } catch {
       notice = "deviceRemovalFailed";
     } finally {
-      recoveryLines = ["", "", "", "", ""];
       busy = false;
     }
   }

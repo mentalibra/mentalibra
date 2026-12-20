@@ -624,7 +624,9 @@ mod tests {
             guest.approved().device_id
         };
         let open = host.page.session.read_open_household();
-        let code = RecoveryCodeRules::build_recovery_code(&SecretProvider::draw_recovery_digits());
+        let code = crate::recovery_code_factory::RecoveryCodeFactory::create(
+            &SecretProvider::draw_recovery_digits(),
+        );
         let mut legacy = KeyWrapper::wrap_with_recovery_code(
             &code,
             &open.keyring.family_key,
@@ -646,8 +648,9 @@ mod tests {
                 .unwrap(),
             RemoveOutcome::WrongRecoveryCode
         );
-        let other_code =
-            RecoveryCodeRules::build_recovery_code(&SecretProvider::draw_recovery_digits());
+        let other_code = crate::recovery_code_factory::RecoveryCodeFactory::create(
+            &SecretProvider::draw_recovery_digits(),
+        );
         let lines =
             |code: &RecoveryCode| code.lines.iter().map(|line| line.digits.clone()).collect();
         assert_eq!(
@@ -664,7 +667,17 @@ mod tests {
         ));
         let assert_sheet = || {
             let area = host.page.session.read_open_household().into_family_area();
-            let sheet = KeyRotationRules::recovery_wrap(&area.document).unwrap();
+            let household =
+                HouseholdDocumentMapper::read_household(std::slice::from_ref(&area.document));
+            let mut sheet = household.recovery.unwrap();
+            let updates = HouseholdDocumentMapper::read_family_key_updates(&area.document);
+            let (sheet_id, wrapped) = KeyRotationRules::select(&updates)
+                .unwrap()
+                .recovery
+                .clone()
+                .unwrap();
+            assert_eq!(sheet_id, sheet.sheet_id);
+            sheet.rotated_key = Some(wrapped);
             assert_eq!(sheet.sheet_id, legacy.sheet_id);
             assert!(sheet.sealing_public_key.is_some());
             let opened = KeyWrapper::unwrap_with_recovery_code(&code, &sheet).unwrap();

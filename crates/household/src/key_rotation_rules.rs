@@ -2,10 +2,7 @@
 
 use std::cmp::Reverse;
 
-use mentalibra_core::{
-    household::{AreaDocument, FamilyKeyUpdate, Household, RecoveryWrap},
-    household_document_mapper::HouseholdDocumentMapper,
-};
+use mentalibra_core::household::{FamilyKeyUpdate, Household};
 use mentalibra_store::keys::Keyring;
 
 #[derive(Debug)]
@@ -43,23 +40,10 @@ impl KeyRotationRules {
         !(all_active_have_a_wrap && no_removed_recipient && same_sheet)
     }
 
-    /// The current sheet opens the key from the winning rotation, if that
-    /// rotation included this sheet.
-    pub fn recovery_wrap(area: &AreaDocument) -> Option<RecoveryWrap> {
-        let mut sheet =
-            HouseholdDocumentMapper::read_household(std::slice::from_ref(area)).recovery?;
-        let updates = HouseholdDocumentMapper::read_family_key_updates(area);
-        if let Some((id, key)) = Self::select(&updates).and_then(|update| update.recovery.as_ref())
-        {
-            let base_version = sheet
-                .rotated_key
-                .as_ref()
-                .map_or(sheet.key_version, |key| key.version);
-            if *id == sheet.sheet_id && key.area_id == area.area_id && key.version >= base_version {
-                sheet.rotated_key = Some(key.clone());
-            }
-        }
-        Some(sheet)
+    /// Higher than every version this device has seen. `None` if there is none left.
+    pub fn choose_next_version(updates: &[FamilyKeyUpdate], keyring: &Keyring) -> Option<u32> {
+        let seen = Self::select(updates).map_or(0, |update| update.version);
+        seen.max(keyring.family_key.version).checked_add(1)
     }
 }
 
@@ -119,7 +103,7 @@ mod tests {
         assert!(KeyRotationRules::needs_reissue(&update, &household));
         update.devices.pop();
 
-        let code = crate::recovery_code_rules::RecoveryCodeRules::build_recovery_code(
+        let code = crate::recovery_code_factory::RecoveryCodeFactory::create(
             &SecretProvider::draw_recovery_digits(),
         );
         let sheet = KeyWrapper::wrap_with_recovery_code(&code, &keys.family_key, now);
@@ -161,5 +145,13 @@ mod tests {
         assert!(KeyRotationRules::is_newer(&update(9, 4), &ring));
         ring.family_key_author = None;
         assert!(KeyRotationRules::is_newer(&higher_id, &ring));
+
+        let next = |updates: &[FamilyKeyUpdate], ring: &Keyring| {
+            KeyRotationRules::choose_next_version(updates, ring)
+        };
+        assert_eq!(next(&[], &ring), Some(4));
+        assert_eq!(next(&[update(1, 7), older], &ring), Some(8));
+        ring.family_key.version = u32::MAX;
+        assert_eq!(next(&updates, &ring), None);
     }
 }
