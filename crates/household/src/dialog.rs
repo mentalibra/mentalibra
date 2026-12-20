@@ -31,7 +31,7 @@ pub struct RecoverySheet {
 
 /// An invitation to show to the invited device.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct ShareableInvitation {
+pub struct ShareableHouseholdInvitation {
     pub invitation_code: String,
     pub qr_image: QrImage,
     pub expires_at: Timestamp,

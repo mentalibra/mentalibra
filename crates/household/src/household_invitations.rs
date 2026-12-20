@@ -4,7 +4,7 @@ use mentalibra_store::secret_provider::SecretProvider;
 
 use crate::{
     clock_provider::ClockProvider,
-    dialog::ShareableInvitation,
+    dialog::ShareableHouseholdInvitation,
     household_invitation_codec::HouseholdInvitationCodec,
     household_invitation_rules::{HouseholdInvitationPurpose, HouseholdInvitationRules},
     open_household_invitations::OpenHouseholdInvitations,
@@ -26,7 +26,7 @@ impl HouseholdInvitations {
     }
 
     /// Opens a new invitation and returns what the user passes on.
-    pub fn create(&self, purpose: HouseholdInvitationPurpose) -> ShareableInvitation {
+    pub fn create(&self, purpose: HouseholdInvitationPurpose) -> ShareableHouseholdInvitation {
         let secret = SecretProvider::draw_invitation_secret();
         let now = ClockProvider::read_clock();
         let invitation = HouseholdInvitationRules::create_invitation(purpose, secret.clone(), now);
@@ -36,7 +36,7 @@ impl HouseholdInvitations {
         RendezvousProvider::open_rendezvous(&secret);
         let invitation_code = HouseholdInvitationCodec::encode_invitation_code(&secret);
         let qr_image = QrCode::render(&invitation_code);
-        ShareableInvitation {
+        ShareableHouseholdInvitation {
             invitation_code,
             qr_image,
             expires_at,
