@@ -7,6 +7,7 @@ pub mod household_devices;
 pub mod household_invitation_codec;
 pub mod household_invitation_rules;
 pub mod household_invitations;
+mod household_summary_mapping;
 pub mod join_approval_envelope;
 pub mod join_rules;
 pub mod open_household_invitations;

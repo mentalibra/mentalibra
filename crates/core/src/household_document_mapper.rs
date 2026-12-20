@@ -7,69 +7,31 @@ use automerge::{
 use crate::{
     area_schema as schema,
     household::{
-        Area, AreaDocument, AreaId, Device, DeviceId, DevicePublicKeys, Household, HouseholdDraft,
-        HouseholdId, Member, MemberId, NewHouseholdIds, RecoveryWrap, SheetId, Timestamp,
+        Area, AreaDocument, AreaId, Device, DeviceId, DevicePublicKeys, Household, HouseholdId,
+        Member, MemberId, RecoveryWrap, SheetId, Timestamp,
     },
 };
 
-/// Why two area documents could not be merged.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MergeProblem {
-    /// The documents belong to different areas.
-    DifferentAreas,
-    /// Automerge refused the other document's changes.
-    Rejected(String),
-}
-
-/// Maps a household to area documents and back.
+/// Translates a household to area documents and back. What changes, and
+/// whether it may, is decided elsewhere.
 #[derive(Debug)]
 pub struct HouseholdDocumentMapper;
 
 impl HouseholdDocumentMapper {
-    /// The documents of a new household: the family area, then the private one.
-    pub fn create_household_documents(
-        draft: &HouseholdDraft,
-        ids: &NewHouseholdIds,
-        now: Timestamp,
-    ) -> Vec<AreaDocument> {
-        let household = Self::build_household_record(draft, ids, now);
-        vec![
-            Self::create_family_document(ids.family_area_id, &household),
-            Self::create_private_document(ids.private_area_id, ids.member_id, now),
-        ]
-    }
-
-    /// The new household with its first member, device and private area.
-    fn build_household_record(
-        draft: &HouseholdDraft,
-        ids: &NewHouseholdIds,
-        now: Timestamp,
-    ) -> Household {
-        Household {
-            household_id: ids.household_id,
-            name: draft.household_name.clone(),
-            founded_at: now,
-            members: vec![Member {
-                member_id: ids.member_id,
-                name: draft.member_name.clone(),
-            }],
-            devices: vec![Device {
-                device_id: ids.device_id,
-                member_id: ids.member_id,
-                name: draft.device_name.clone(),
-                public_keys: ids.device_public_keys,
-            }],
-            areas: vec![Area {
-                area_id: ids.private_area_id,
-                member_id: ids.member_id,
-            }],
-            relay_urls: Vec::new(),
-            recovery: None,
-        }
+    /// The documents of a household: the family area, then every private one,
+    /// still without entries.
+    pub fn write_household(family_area_id: AreaId, household: &Household) -> Vec<AreaDocument> {
+        let private = household
+            .areas
+            .iter()
+            .map(|area| Self::write_private_document(area, household.founded_at));
+        std::iter::once(Self::write_family_document(family_area_id, household))
+            .chain(private)
+            .collect()
     }
 
     /// The family document that holds the whole household.
-    fn create_family_document(family_area_id: AreaId, household: &Household) -> AreaDocument {
+    fn write_family_document(family_area_id: AreaId, household: &Household) -> AreaDocument {
         let mut family = create_area(family_area_id, schema::KIND_FAMILY);
         let document = &mut family.document;
         let entry = map_in(document, &ROOT, schema::HOUSEHOLD);
@@ -99,15 +61,16 @@ impl HouseholdDocumentMapper {
         family
     }
 
-    /// The empty private document of a member.
-    pub fn create_private_document(
-        area_id: AreaId,
-        member_id: MemberId,
-        now: Timestamp,
-    ) -> AreaDocument {
-        let mut private = create_area(area_id, schema::KIND_PRIVATE);
+    /// The document of a private area without entries.
+    pub fn write_private_document(area: &Area, now: Timestamp) -> AreaDocument {
+        let mut private = create_area(area.area_id, schema::KIND_PRIVATE);
         let document = &mut private.document;
-        put(document, &ROOT, schema::MEMBER_ID, member_id.to_string());
+        put(
+            document,
+            &ROOT,
+            schema::MEMBER_ID,
+            area.member_id.to_string(),
+        );
         put(document, &ROOT, schema::CREATED_AT, now.unix_millis);
         private
     }
@@ -126,9 +89,9 @@ impl HouseholdDocumentMapper {
             .expect("a household always has its family document")
     }
 
-    /// Sets the relays every device of the household uses, ordered by address
+    /// Writes the relays every device of the household uses, ordered by address
     /// when read back. An empty list brings back the default ones.
-    pub fn replace_relays(mut area: AreaDocument, relay_urls: &[String]) -> AreaDocument {
+    pub fn write_relays(mut area: AreaDocument, relay_urls: &[String]) -> AreaDocument {
         let document = &mut area.document;
         let relays = map_in(document, &ROOT, schema::RELAYS);
         for known in relays_in(document) {
@@ -144,20 +107,20 @@ impl HouseholdDocumentMapper {
         area
     }
 
-    /// Adds or updates a member in the family document.
-    pub fn add_member(mut area: AreaDocument, member: &Member) -> AreaDocument {
+    /// Writes a member, new or changed, into the family document.
+    pub fn write_member(mut area: AreaDocument, member: &Member) -> AreaDocument {
         put_member(&mut area.document, member);
         area
     }
 
-    /// Adds or updates a device in the family document.
-    pub fn add_device(mut area: AreaDocument, device: &Device) -> AreaDocument {
+    /// Writes a device, new or changed, into the family document.
+    pub fn write_device(mut area: AreaDocument, device: &Device) -> AreaDocument {
         put_device(&mut area.document, device);
         area
     }
 
-    /// Records in the family document whose private area this is.
-    pub fn add_area(mut area: AreaDocument, private: &Area) -> AreaDocument {
+    /// Writes whose private area this is into the family document.
+    pub fn write_area(mut area: AreaDocument, private: &Area) -> AreaDocument {
         put_area(&mut area.document, private);
         area
     }
@@ -170,24 +133,10 @@ impl HouseholdDocumentMapper {
             .map(|area| area.area_id)
     }
 
-    /// Makes a recovery sheet the valid one in the family document.
-    pub fn record_recovery_wrap(mut area: AreaDocument, wrap: &RecoveryWrap) -> AreaDocument {
+    /// Writes the one valid recovery wrap into the family document.
+    pub fn write_recovery_wrap(mut area: AreaDocument, wrap: &RecoveryWrap) -> AreaDocument {
         put_recovery(&mut area.document, wrap);
         area
-    }
-
-    /// Brings the changes of both copies of an area together.
-    pub fn merge_areas(
-        mut mine: AreaDocument,
-        mut other: AreaDocument,
-    ) -> Result<AreaDocument, MergeProblem> {
-        if mine.area_id != other.area_id {
-            return Err(MergeProblem::DifferentAreas);
-        }
-        mine.document
-            .merge(&mut other.document)
-            .map_err(|error| MergeProblem::Rejected(error.to_string()))?;
-        Ok(mine)
     }
 }
 
@@ -399,7 +348,10 @@ fn entries<T>(
 #[cfg(test)]
 pub(crate) mod test_data {
     use super::*;
-    use crate::household::{AreaId, DeviceId, DevicePublicKeys, HouseholdId, MemberId};
+    use crate::{
+        household::{HouseholdDraft, NewHouseholdIds},
+        household_factory::HouseholdFactory,
+    };
 
     pub const NOW: Timestamp = Timestamp {
         unix_millis: 1_800_000_000_123,
@@ -425,6 +377,11 @@ pub(crate) mod test_data {
                 sealing: [7; 32],
             },
         }
+    }
+
+    pub fn founding_documents() -> Vec<AreaDocument> {
+        let household = HouseholdFactory::create(&draft(), &ids(), NOW);
+        HouseholdDocumentMapper::write_household(ids().family_area_id, &household)
     }
 
     pub fn recovery(number: u8) -> RecoveryWrap {
@@ -458,12 +415,17 @@ mod tests {
     use automerge::{ROOT, ReadDoc, transaction::Transactable};
 
     use super::{test_data::*, *};
-    use crate::area_codec::AreaCodec;
+    use crate::{area_codec::AreaCodec, household_factory::HouseholdFactory};
 
     type Mapper = HouseholdDocumentMapper;
 
     fn family() -> AreaDocument {
-        Mapper::create_household_documents(&draft(), &ids(), NOW).remove(0)
+        founding_documents().remove(0)
+    }
+
+    fn merge(mut mine: AreaDocument, mut other: AreaDocument) -> AreaDocument {
+        mine.document.merge(&mut other.document).unwrap();
+        mine
     }
 
     fn recovery_of(area: AreaDocument) -> Option<RecoveryWrap> {
@@ -475,7 +437,7 @@ mod tests {
         assert_eq!(recovery_of(family()), None);
         let mut area = family();
         for number in [1, 10] {
-            area = Mapper::record_recovery_wrap(area, &recovery(number));
+            area = Mapper::write_recovery_wrap(area, &recovery(number));
             assert_eq!(recovery_of(area.clone()), Some(recovery(number)));
         }
     }
@@ -487,18 +449,18 @@ mod tests {
             area_id: one.area_id,
             document: one.document.fork(),
         };
-        let one = Mapper::record_recovery_wrap(one, &recovery(1));
-        let other = Mapper::record_recovery_wrap(other, &recovery(10));
-        let merged = recovery_of(Mapper::merge_areas(one.clone(), other.clone()).unwrap());
+        let one = Mapper::write_recovery_wrap(one, &recovery(1));
+        let other = Mapper::write_recovery_wrap(other, &recovery(10));
+        let merged = recovery_of(merge(one.clone(), other.clone()));
         assert!([Some(recovery(1)), Some(recovery(10))].contains(&merged));
-        let swapped = recovery_of(Mapper::merge_areas(other, one).unwrap());
+        let swapped = recovery_of(merge(other, one));
         assert_eq!(merged, swapped);
     }
 
     #[test]
     fn incomplete_recovery_wrap_does_not_count() {
         for key in [schema::SALT, schema::KEY_VERSION, schema::WRAPPED_KEY] {
-            let mut area = Mapper::record_recovery_wrap(family(), &recovery(1));
+            let mut area = Mapper::write_recovery_wrap(family(), &recovery(1));
             let (_, entry) = area.document.get(ROOT, schema::RECOVERY).unwrap().unwrap();
             area.document.delete(&entry, key).unwrap();
             assert_eq!(recovery_of(area), None, "{key}");
@@ -506,7 +468,7 @@ mod tests {
     }
 
     fn documents() -> (AreaDocument, AreaDocument) {
-        let mut areas = Mapper::create_household_documents(&draft(), &ids(), NOW);
+        let mut areas = founding_documents();
         assert_eq!(areas.len(), 2);
         let private = areas.remove(1);
         (areas.remove(0), private)
@@ -515,36 +477,6 @@ mod tests {
     /// The area as another device has it: loaded, with its own identity.
     fn stored_copy(area: &mut AreaDocument) -> AreaDocument {
         AreaCodec::decode_area(&AreaCodec::encode_area(area)).unwrap()
-    }
-
-    #[test]
-    fn founded_household_reads_back_complete() {
-        let (family, private) = documents();
-        let ids = ids();
-        assert_eq!(
-            Mapper::read_household(&[private, family]),
-            Household {
-                household_id: ids.household_id,
-                name: "Sample household".into(),
-                founded_at: NOW,
-                members: vec![Member {
-                    member_id: ids.member_id,
-                    name: "Alex".into(),
-                }],
-                devices: vec![Device {
-                    device_id: ids.device_id,
-                    member_id: ids.member_id,
-                    name: "Test phone".into(),
-                    public_keys: ids.device_public_keys,
-                }],
-                areas: vec![Area {
-                    area_id: ids.private_area_id,
-                    member_id: ids.member_id,
-                }],
-                relay_urls: Vec::new(),
-                recovery: None,
-            }
-        );
     }
 
     fn relays_of(area: &AreaDocument) -> Vec<String> {
@@ -561,11 +493,11 @@ mod tests {
     #[test]
     fn relays_are_replaced() {
         let (family, _) = documents();
-        let family = Mapper::replace_relays(family, &urls(&["a", "b"]));
+        let family = Mapper::write_relays(family, &urls(&["a", "b"]));
         assert_eq!(relays_of(&family), urls(&["a", "b"]));
-        let family = Mapper::replace_relays(family, &urls(&["b", "c"]));
+        let family = Mapper::write_relays(family, &urls(&["b", "c"]));
         assert_eq!(relays_of(&family), urls(&["b", "c"]));
-        assert_eq!(relays_of(&Mapper::replace_relays(family, &[])), urls(&[]));
+        assert_eq!(relays_of(&Mapper::write_relays(family, &[])), urls(&[]));
     }
 
     #[test]
@@ -573,19 +505,24 @@ mod tests {
         let (mut family, _) = documents();
         family.document.delete(ROOT, schema::RELAYS).unwrap();
         assert_eq!(relays_of(&family), urls(&[]));
-        let family = Mapper::replace_relays(family, &urls(&["a"]));
+        let family = Mapper::write_relays(family, &urls(&["a"]));
         assert_eq!(relays_of(&family), urls(&["a"]));
     }
 
     #[test]
     fn relays_added_on_two_devices_are_both_kept() {
         let (mut family, _) = documents();
-        let other = Mapper::replace_relays(stored_copy(&mut family), &urls(&["b"]));
-        let family = Mapper::replace_relays(family, &urls(&["a"]));
-        assert_eq!(
-            relays_of(&Mapper::merge_areas(family, other).unwrap()),
-            urls(&["a", "b"])
-        );
+        let other = Mapper::write_relays(stored_copy(&mut family), &urls(&["b"]));
+        let family = Mapper::write_relays(family, &urls(&["a"]));
+        assert_eq!(relays_of(&merge(family, other)), urls(&["a", "b"]));
+    }
+
+    #[test]
+    fn written_household_reads_back_complete() {
+        let household = HouseholdFactory::create(&draft(), &ids(), NOW);
+        let mut areas = founding_documents();
+        areas.reverse();
+        assert_eq!(Mapper::read_household(&areas), household);
     }
 
     #[test]
@@ -631,7 +568,7 @@ mod tests {
         let mut device = device(21);
         device.member_id = member.member_id;
 
-        let family = Mapper::add_device(Mapper::add_member(family, &member), &device);
+        let family = Mapper::write_device(Mapper::write_member(family, &member), &device);
         let household = Mapper::read_household(&[family]);
         assert_eq!(household.members.len(), 2);
         assert!(household.members.contains(&member));
@@ -642,10 +579,10 @@ mod tests {
     #[test]
     fn adding_a_known_device_updates_it() {
         let (family, _) = documents();
-        let family = Mapper::add_device(family, &device(9));
+        let family = Mapper::write_device(family, &device(9));
         let mut renamed = device(9);
         renamed.name = "New name".into();
-        let household = Mapper::read_household(&[Mapper::add_device(family, &renamed)]);
+        let household = Mapper::read_household(&[Mapper::write_device(family, &renamed)]);
         assert_eq!(household.devices.len(), 2);
         assert!(household.devices.contains(&renamed));
     }
@@ -653,11 +590,11 @@ mod tests {
     #[test]
     fn devices_added_at_the_same_time_both_survive_in_any_order() {
         let (mut family, _) = documents();
-        let on_phone = Mapper::add_device(stored_copy(&mut family), &device(30));
-        let on_laptop = Mapper::add_device(stored_copy(&mut family), &device(40));
+        let on_phone = Mapper::write_device(stored_copy(&mut family), &device(30));
+        let on_laptop = Mapper::write_device(stored_copy(&mut family), &device(40));
 
-        let one = Mapper::merge_areas(on_phone.clone(), on_laptop.clone()).unwrap();
-        let other = Mapper::merge_areas(on_laptop, on_phone).unwrap();
+        let one = merge(on_phone.clone(), on_laptop.clone());
+        let other = merge(on_laptop, on_phone);
         let household = Mapper::read_household(&[one]);
         assert_eq!(household.devices.len(), 3);
         assert!(household.devices.contains(&device(30)));
@@ -666,31 +603,9 @@ mod tests {
     }
 
     #[test]
-    fn different_areas_do_not_merge() {
-        let (family, private) = documents();
-        assert_eq!(
-            Mapper::merge_areas(family, private).err(),
-            Some(MergeProblem::DifferentAreas)
-        );
-    }
-
-    #[test]
-    fn contradicting_histories_do_not_merge() {
-        // A plain clone keeps the writer's identity, so both copies claim
-        // to be the same writer's next change.
-        let (family, _) = documents();
-        let one = Mapper::add_device(family.clone(), &device(30));
-        let other = Mapper::add_device(family, &device(40));
-        assert!(matches!(
-            Mapper::merge_areas(one, other),
-            Err(MergeProblem::Rejected(_))
-        ));
-    }
-
-    #[test]
     fn device_with_a_key_of_wrong_length_is_skipped() {
         let (family, _) = documents();
-        let mut family = Mapper::add_device(family, &device(30));
+        let mut family = Mapper::write_device(family, &device(30));
         let document = &mut family.document;
         let entry = entry_in(document, schema::DEVICES, &device(30).device_id.to_string());
         put(document, &entry, schema::SEALING_KEY, vec![1; 31]);

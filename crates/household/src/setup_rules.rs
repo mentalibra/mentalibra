@@ -64,21 +64,9 @@ impl SetupRules {
         }
     }
 
-    /// What the pages show about the household.
-    pub fn summarize_household(household: &Household) -> HouseholdSummary {
-        HouseholdSummary {
-            household_name: household.name.clone(),
-            member_names: household
-                .members
-                .iter()
-                .map(|member| member.name.clone())
-                .collect(),
-        }
-    }
-
     /// Setup is finished once a recovery sheet was confirmed.
     pub fn determine_setup_state(household: &Household) -> SetupState {
-        let summary = Self::summarize_household(household);
+        let summary = HouseholdSummary::from(household);
         if household.recovery.is_some() {
             SetupState::Ready(summary)
         } else {

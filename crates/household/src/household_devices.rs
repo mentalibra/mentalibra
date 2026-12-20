@@ -53,9 +53,9 @@ impl HouseholdDevices {
         let (member, device) = JoinRules::plan_entries(waiting, ids, inviting_member);
         let mut area = open.into_family_area();
         if let Some(member) = member {
-            area.document = HouseholdDocumentMapper::add_member(area.document, &member);
+            area.document = HouseholdDocumentMapper::write_member(area.document, &member);
         }
-        area.document = HouseholdDocumentMapper::add_device(area.document, &device);
+        area.document = HouseholdDocumentMapper::write_device(area.document, &device);
         (area, device)
     }
 

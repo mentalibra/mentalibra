@@ -2,9 +2,7 @@
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use mentalibra_core::{
-    household::AreaDocument, household_document_mapper::HouseholdDocumentMapper,
-};
+use mentalibra_core::household::{AreaDocument, AreaId};
 use mentalibra_store::keys::{AreaKey, KeyedArea, Keyring};
 
 /// An unlocked household.
@@ -20,7 +18,7 @@ impl OpenHousehold {
     ///
     /// # Panics
     /// If the family document is not open. It always is, see
-    /// [`HouseholdDocumentMapper::read_household`].
+    /// `HouseholdDocumentMapper::read_household`.
     pub fn into_family_area(self) -> KeyedArea {
         let key = self.keyring.family_key;
         let document = self
@@ -70,7 +68,7 @@ impl Session {
     }
 
     /// A copy of the open household. Changes to it count once they are merged
-    /// with [`Session::merge_into_open_area`].
+    /// with `AreaChanges`.
     ///
     /// # Panics
     /// If the household is still locked.
@@ -93,25 +91,24 @@ impl Session {
         }
     }
 
-    /// Merges a changed area and returns it with everything that arrived in
-    /// the meantime.
+    /// Replaces an open area with what `change` makes of it, without letting
+    /// anybody else in between. Returns the new version.
     ///
     /// # Panics
     /// If the household is still locked or the area is not part of it.
-    pub fn merge_into_open_area(&self, changed: KeyedArea) -> KeyedArea {
+    pub fn change_open_area(
+        &self,
+        area_id: AreaId,
+        change: impl FnOnce(AreaDocument) -> AreaDocument,
+    ) -> AreaDocument {
         let mut state = self.state();
         let area = open_household(&mut state)
             .documents
             .iter_mut()
-            .find(|area| area.area_id == changed.document.area_id)
+            .find(|area| area.area_id == area_id)
             .expect("only areas of the open household are changed");
-        let merged = HouseholdDocumentMapper::merge_areas(area.clone(), changed.document)
-            .expect("a copy of the same area always merges");
-        *area = merged.clone();
-        KeyedArea {
-            document: merged,
-            key: changed.key,
-        }
+        *area = change(area.clone());
+        area.clone()
     }
 
     /// Replaces the keyring, locked or open, for example after a PIN attempt.
@@ -182,7 +179,12 @@ fn open_household(state: &mut State) -> &mut OpenHousehold {
 
 #[cfg(test)]
 mod tests {
-    use mentalibra_core::household::{HouseholdDraft, Member, MemberId, Timestamp};
+    use mentalibra_core::{
+        area_merge::AreaMerge,
+        household::{HouseholdDraft, Member, MemberId, Timestamp},
+        household_document_mapper::HouseholdDocumentMapper,
+        household_factory::HouseholdFactory,
+    };
     use mentalibra_store::{
         key_wrapper::KeyWrapper,
         keys::{NewHouseholdKeys, PinKey},
@@ -211,7 +213,10 @@ mod tests {
         let now = Timestamp { unix_millis: 0 };
         OpenHousehold {
             keyring: keyring(&keys),
-            documents: HouseholdDocumentMapper::create_household_documents(&draft, &keys.ids, now),
+            documents: HouseholdDocumentMapper::write_household(
+                keys.ids.family_area_id,
+                &HouseholdFactory::create(&draft, &keys.ids, now),
+            ),
             area_keys: vec![keys.family_key, keys.personal_key],
         }
     }
@@ -221,7 +226,7 @@ mod tests {
             member_id: MemberId::from_bytes([number; 16]),
             name: format!("Member {number}"),
         };
-        area.document = HouseholdDocumentMapper::add_member(area.document, &member);
+        area.document = HouseholdDocumentMapper::write_member(area.document, &member);
         area
     }
 
@@ -267,11 +272,16 @@ mod tests {
         let one = session.read_open_household().into_family_area();
         let other = session.read_open_household().into_family_area();
 
-        session.merge_into_open_area(with_member(one, 1));
-        let merged = session.clone().merge_into_open_area(with_member(other, 2));
+        let merge = |session: &Session, changed: KeyedArea| {
+            session.change_open_area(changed.document.area_id, |open| {
+                AreaMerge::run(open, changed.document).unwrap()
+            })
+        };
+        merge(&session, with_member(one, 1));
+        let merged = merge(&session.clone(), with_member(other, 2));
 
         let expected = ["Alex", "Member 1", "Member 2"];
-        assert_eq!(member_names(&[merged.document]), expected);
+        assert_eq!(member_names(&[merged]), expected);
         let open = session.read_open_household();
         assert_eq!(member_names(&open.documents), expected);
         assert_eq!(open.documents.len(), 2);

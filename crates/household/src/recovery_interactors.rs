@@ -80,7 +80,7 @@ impl RecoveryInteractors {
             Err(Mismatch) => return Ok(VerifyOutcome::Mismatch),
         };
         let family = self.session.read_open_household().into_family_area();
-        let document = HouseholdDocumentMapper::record_recovery_wrap(family.document, &wrap);
+        let document = HouseholdDocumentMapper::write_recovery_wrap(family.document, &wrap);
         self.area_changes.commit(KeyedArea {
             document,
             key: family.key,

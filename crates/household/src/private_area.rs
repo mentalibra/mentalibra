@@ -31,10 +31,8 @@ impl PrivateArea {
                 member_id,
             };
             documents = record_area(std::mem::take(&mut documents), family_key.area_id, &private);
-            documents.push(HouseholdDocumentMapper::create_private_document(
-                key.area_id,
-                member_id,
-                now,
+            documents.push(HouseholdDocumentMapper::write_private_document(
+                &private, now,
             ));
             key
         });
@@ -53,7 +51,7 @@ fn record_area(documents: Vec<AreaDocument>, family: AreaId, area: &Area) -> Vec
         .into_iter()
         .map(|document| {
             if document.area_id == family {
-                HouseholdDocumentMapper::add_area(document, area)
+                HouseholdDocumentMapper::write_area(document, area)
             } else {
                 document
             }
