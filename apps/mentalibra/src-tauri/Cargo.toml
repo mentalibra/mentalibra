@@ -40,6 +40,11 @@ tauri-plugin-unifiedpush.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
+[target.'cfg(target_os = "android")'.dependencies]
+# The versions that Tauri and the key store use.
+jni = "0.21"
+ndk-context = "0.1"
+
 [features]
 spike-llm = ["dep:llama-cpp-2"]
 spike-stt = ["dep:whisper-rs"]

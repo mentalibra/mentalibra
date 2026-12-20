@@ -3342,6 +3342,7 @@ version = "0.1.0"
 dependencies = [
  "automerge",
  "iroh",
+ "jni 0.21.1",
  "llama-cpp-2",
  "memory-stats",
  "mentalibra-ai",
@@ -3350,6 +3351,7 @@ dependencies = [
  "mentalibra-scan",
  "mentalibra-store",
  "mentalibra-sync",
+ "ndk-context",
  "serde",
  "serde_json",
  "tauri",

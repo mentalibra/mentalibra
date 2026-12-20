@@ -3,6 +3,8 @@
 use serde::Serialize;
 
 mod ai_spike;
+#[cfg(target_os = "android")]
+mod background_sync;
 mod interactors;
 mod pairing;
 mod private;

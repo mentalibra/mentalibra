@@ -16,6 +16,8 @@ exclude_re = [
   # Opens multicast sockets in the local network. Tests stay on loopback, so
   # this is checked on real devices.
   "search_local_network",
+  # Only passes on that Android has another network. A test would need one.
+  "check_network",
   # Returns the default record already, so this mutant changes nothing.
   "replace PinAttempts::forget_attempts -> PinAttemptRecord with Default::default\\(\\)",
 ]

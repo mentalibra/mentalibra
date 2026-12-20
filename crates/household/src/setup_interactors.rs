@@ -87,6 +87,8 @@ impl SetupInteractors {
     /// Looks for a household. Only the family area is loaded, so that this
     /// device can sync before somebody unlocks it.
     pub fn start(&mut self) -> StartOutcome {
+        // A sync must not save between loading and holding.
+        let _saving = self.session.wait_for_saving();
         match self.keyrings.load_keyring() {
             LoadedKeyring::Found(keyring) => {
                 // An unreadable area is reported once the PIN is typed.

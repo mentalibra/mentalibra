@@ -87,6 +87,12 @@ impl SyncInteractors {
         );
     }
 
+    /// Android tells only the app that the network has changed. If that brings
+    /// a new way to reach this device, a sync follows.
+    pub fn check_network(&self) {
+        self.peers.check_network();
+    }
+
     /// Syncs with every other device that can be reached, one by one. Only
     /// the family area while the app is locked; `None` without a household.
     pub fn sync_changes(&self, trigger: SyncTrigger) -> Option<HouseholdSummary> {

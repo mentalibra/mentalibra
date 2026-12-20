@@ -7,17 +7,11 @@ use mentalibra_household::setup_interactors::{CreateOutcome, StartOutcome, Unloc
 use mentalibra_store::save_error::SaveError;
 use tauri::{AppHandle, State};
 
-use crate::interactors::SharedInteractors;
+use crate::interactors::{Interactors, SharedInteractors};
 
 #[tauri::command(async)]
 pub fn start_app(app: AppHandle, interactors: State<'_, SharedInteractors>) -> StartOutcome {
-    interactors.run(&app, |interactors| {
-        let outcome = interactors.setup.start();
-        if matches!(outcome, StartOutcome::Locked) {
-            interactors.start_syncing();
-        }
-        outcome
-    })
+    interactors.run(&app, Interactors::start)
 }
 
 #[tauri::command(async)]
@@ -51,7 +45,7 @@ pub fn unlock_app(
                 outcome,
                 UnlockOutcome::Ready(_) | UnlockOutcome::SheetMissing(_)
             ) {
-                interactors.sync_after_start();
+                interactors.sync_after_unlocking();
             }
             Ok(outcome)
         })
