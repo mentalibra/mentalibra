@@ -2,7 +2,7 @@
 
 use std::{future::Future, sync::mpsc};
 
-use iroh::{Endpoint, RelayMode, RelayUrl, SecretKey, endpoint::presets};
+use iroh::{Endpoint, RelayMode, RelayUrl, SecretKey, dns::DnsResolver, endpoint::presets};
 use iroh_mdns_address_lookup::MdnsAddressLookup;
 use mentalibra_store::keys::Secret;
 use tokio::runtime::Runtime;
@@ -32,6 +32,7 @@ impl Network {
             Self::Everywhere => {
                 Endpoint::builder(presets::N0)
                     .relay_mode(relays)
+                    .dns_resolver(system_dns())
                     .secret_key(key)
                     .alpns(vec![alpn.to_vec()])
                     .bind()
@@ -61,6 +62,15 @@ impl Network {
         }
         Some(endpoint)
     }
+}
+
+/// Only the name servers of this device. Without this, iroh would also ask
+/// public ones when they fail, Google's among them (ADR 0007).
+fn system_dns() -> DnsResolver {
+    DnsResolver::builder()
+        .with_system_defaults()
+        .disable_fallback()
+        .build()
 }
 
 /// Finds devices in the same network without the internet (mDNS). Devices
@@ -147,6 +157,13 @@ impl Drop for Background {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_public_name_server_is_asked() {
+        let google = "8.8.8.8";
+        assert!(format!("{:?}", DnsResolver::new()).contains(google));
+        assert!(!format!("{:?}", system_dns()).contains(google));
+    }
 
     #[test]
     fn household_relays_replace_the_default_ones() {
