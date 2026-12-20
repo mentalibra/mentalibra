@@ -14,6 +14,7 @@ While reviewing the flow designs for M1, several names said the same thing twice
 - A name says what it is about: `HouseholdInvitations` instead of `Invitations`.
 - Role suffixes (`…Page`, `…Interactors`, `…Rules`, `…Codec`, `…Mapper`, `…Store`, `…Provider`) stay. A `…Store` keeps data encrypted and goes through a `…Provider` for the disk.
 - "Vault" means only the user-facing vault.
+- Data objects hold no behavior. Mapping lives in its own file; creating with domain rules lives in a `…Factory`; `…Rules` only check and decide.
 
 The details live in [the coding guidelines](../coding-guidelines.md).
 
@@ -36,8 +37,9 @@ Renamings agreed for M1:
 | `VaultRecorder.record_vault` | `VaultEntry.record` |
 | `PinKeyDeriver.derive_pin_key` | `PinKeyDeriver.derive` |
 | `HouseholdDocumentMapper.mark_device_removed`, `add_device`, `add_member` | decision in `HouseholdDevices.remove` / `add`; mapper only `write_device` / `write_member` |
-| `HouseholdDocumentMapper.merge_areas` | `AreaChanges.merge` |
-| `HouseholdDocumentMapper.create_household_documents` | `NewHousehold.create` |
+| `HouseholdDocumentMapper.merge_areas` | `AreaMerge.run` |
+| `HouseholdDocumentMapper.create_household_documents` | `HouseholdFactory.create` (start state), then the mapper writes the documents |
+| `SetupRules.summarize_household` | `HouseholdSummary` from `Household` via mapping (`impl From`) |
 | `HouseholdDocumentMapper.record_recovery_wrap` / `record_vault_wrap` | `write_recovery_wrap` / `write_vault_wrap` |
 
 ## Consequences

@@ -44,7 +44,8 @@ Some suffixes say which role a class plays in the flow design. They stay, becaus
 | --- | --- | --- |
 | `…Page` | Svelte page; shows data and calls an interaction | `PrivatePage` |
 | `…Interactors` | One class per dialog; the only entry point the UI calls | `PrivateInteractors` |
-| `…Rules` | Domain logic without I/O | `SetupRules` |
+| `…Rules` | Only checks and decisions without I/O (is it valid, is it allowed, which state) | `SetupRules` |
+| `…Factory` | Creates a domain object by applying domain rules | `HouseholdFactory` |
 | `…Codec` | Turns data into bytes or text and back | `AreaCodec` |
 | `…Mapper` | Only translates between domain objects and an Automerge document (read, write single objects); no domain decisions | `HouseholdDocumentMapper` |
 | `…Store` | Keeps data encrypted on the device and opens it again, similar to a repository | `AreaStore` |
@@ -56,12 +57,29 @@ A `…Store` never touches the disk itself; it goes through a `…Provider`. Do 
 
 - Before adding a method to a class, check that it fits the class's responsibility as its name states it. A domain decision does not belong in a `…Mapper`, `…Codec` or `…Store`, even if that is where the data is written.
 - If a class needs to do more than its name says, split it or rename it. Never widen a class silently: say so in the flow design or the pull request.
-- Example: `HouseholdDocumentMapper` gathered methods such as "mark device removed" and "merge areas". The decision moves to `HouseholdDevices.remove` and `AreaChanges`; the mapper only writes the changed `Device`.
+- Example: `HouseholdDocumentMapper` gathered methods such as "mark device removed" and "merge areas". The decision moves to `HouseholdDevices.remove`, `AreaMerge` and `HouseholdFactory`; the mapper only writes the changed `Device`.
+
+### Separate data and behavior
+
+These rules apply in every language; the section for each language says how they are usually written there.
+
+- **Data objects hold data only.** They have fields and no behavior. Standard abilities a language derives automatically (comparing, copying, printing, serializing) are fine.
+- **Mapping** turns one data object into another without any domain decision, for example a `HouseholdSummary` from a `Household`. It lives outside the data object, in its own mapping file.
+- **Creating** a domain object that needs domain decisions belongs in a `…Factory`, for example `HouseholdFactory.create(draft, ids, now)`: whoever founds a household becomes its first member, with this device and an own private area.
+- **Check in doubt:** would the result follow from the inputs without any domain knowledge? Then it is mapping. Does it need a domain decision? Then it is creating.
+- `…Rules` only answer questions (valid? allowed? which state?). Creating or reshaping does not belong there.
 
 ### Reserved words
 
 - **Vault** means only the user-facing vault with its own PIN (`VaultPage`, `VaultInteractors`). Do not use it for storage in general.
 - **Area** is one encrypted Automerge document (family, private, vault).
+
+## In Rust
+
+- A data object is a `struct` with fields and `#[derive(...)]` only. Behavior lives in separate `impl` blocks in other files of the same crate.
+- Mapping between data objects is written as `impl From<&Source> for Target` in a separate mapping file, called as `Target::from(&source)` or `source.into()`. Do not use `From` for creating with domain rules.
+- A factory is a stateless struct with an associated function: `HouseholdFactory::create(draft, ids, now)`.
+- Don't put constructors with domain rules on the data type itself (`Household::create`); that would be behavior on the data object.
 
 ## Structure
 
