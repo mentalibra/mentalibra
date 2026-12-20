@@ -46,6 +46,7 @@ export type UnlockOutcome =
 export type Page =
   | { name: "starting" }
   | { name: "setup" }
+  | { name: "join" }
   | { name: "unlock" }
   | { name: "storageProblem"; problem: StoreProblem }
   | { name: "recoverySheet"; household: HouseholdSummary }
