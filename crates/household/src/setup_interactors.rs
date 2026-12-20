@@ -156,7 +156,11 @@ impl SetupInteractors {
 /// A device with made-up data, also for the tests of other interactors.
 #[cfg(test)]
 pub(crate) mod test_data {
-    use mentalibra_store::keystore_provider::test_data::memory_keystore;
+    use mentalibra_core::household::AreaDocument;
+    use mentalibra_store::{
+        keys::{DeviceKeys, Keyring},
+        keystore_provider::test_data::memory_keystore,
+    };
     use mentalibra_sync::rendezvous_provider::RendezvousProvider;
     use tempfile::{TempDir, tempdir};
 
@@ -183,6 +187,15 @@ pub(crate) mod test_data {
 
         pub fn launch_app(&self, session: &Session) -> SetupInteractors {
             SetupInteractors::new(self.folder.path(), self.keystore.clone(), session.clone())
+        }
+
+        pub fn save_household(&self, keys: &DeviceKeys, areas: Vec<AreaDocument>) -> Keyring {
+            let files = HouseholdFileProvider::new(self.folder.path());
+            let keyring =
+                KeyringStore::new(files.clone(), KeyringProtector::new(self.keystore.clone()));
+            HouseholdStore::new(AreaStore::new(files), keyring)
+                .persist_household(PIN, keys, areas)
+                .unwrap()
         }
 
         pub fn private_interactors(&self, session: &Session) -> PrivateInteractors {

@@ -6,26 +6,23 @@
 //! the same connection until a person decides.
 
 use std::{
-    future::Future,
     sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc},
     time::Duration,
 };
 
 use hkdf::Hkdf;
 use iroh::{
-    Endpoint, RelayMode, RelayUrl, SecretKey,
-    endpoint::{Connection, Incoming, RecvStream, SendStream, presets},
+    Endpoint, RelayMode, SecretKey,
+    endpoint::{Connection, Incoming, RecvStream, SendStream},
 };
-use iroh_mdns_address_lookup::MdnsAddressLookup;
 use mentalibra_core::household::{DevicePublicKeys, JoinRequest};
-use mentalibra_store::keys::{HouseholdInvitationSecret, JoinApproval, JoiningDevice, Secret};
+use mentalibra_store::keys::{HouseholdInvitationSecret, JoinApproval, JoiningDevice};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::Sha256;
-use tokio::{
-    runtime::Runtime,
-    time::{Instant, sleep, timeout, timeout_at},
-};
+use tokio::time::{Instant, sleep, timeout, timeout_at};
 use tracing::warn;
+
+use crate::network::{Background, Network, relay_mode, secret_key};
 
 /// Raise the number whenever the messages change.
 const ALPN: &[u8] = b"mentalibra/pairing/1";
@@ -90,8 +87,7 @@ struct Meeting {
 /// Connects two devices that share nothing but an invitation.
 #[derive(Debug)]
 pub struct RendezvousProvider {
-    /// Taken when dropped.
-    runtime: Option<Runtime>,
+    background: Background,
     network: Network,
     meeting: Arc<Mutex<Meeting>>,
 }
@@ -102,17 +98,9 @@ impl RendezvousProvider {
         Self::on(Network::Everywhere)
     }
 
-    /// # Panics
-    /// If the system cannot start another thread.
     fn on(network: Network) -> Self {
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
-            .thread_name("rendezvous")
-            .enable_all()
-            .build()
-            .expect("the system can start a thread");
         Self {
-            runtime: Some(runtime),
+            background: Background::new("rendezvous"),
             network,
             meeting: Arc::default(),
         }
@@ -138,14 +126,14 @@ impl RendezvousProvider {
                 },
             );
             if let Some(endpoint) = old.endpoint {
-                self.spawn(async move { endpoint.close().await });
+                self.background.spawn(async move { endpoint.close().await });
             }
             number
         };
         let (network, meeting) = (self.network.clone(), self.meeting.clone());
         let (key, relays) = (endpoint_key(secret), relay_mode(relay_urls));
-        self.spawn(async move {
-            let Some(endpoint) = network.bind(key, relays, Side::Inviting).await else {
+        self.background.spawn(async move {
+            let Some(endpoint) = network.bind(key, relays, ALPN, true).await else {
                 return;
             };
             if !hold_endpoint(&meeting, number, &endpoint) {
@@ -174,14 +162,12 @@ impl RendezvousProvider {
             sealing_key: device.request.public_keys.sealing,
         });
         let (sent, result) = mpsc::channel();
-        self.spawn(async move {
-            let Some(endpoint) = network
-                .bind(own_key, RelayMode::Default, Side::Joining)
-                .await
+        self.background.spawn(async move {
+            let Some(endpoint) = network.bind(own_key, RelayMode::Default, ALPN, false).await
             else {
                 return;
             };
-            let deadline = Instant::now() + network.reach_for();
+            let deadline = Instant::now() + reach_for(&network);
             match reach(&endpoint, host, &request, deadline).await {
                 Some((connection, answer)) => {
                     let _ = sent.send(());
@@ -205,7 +191,7 @@ impl RendezvousProvider {
         };
         let answer = encode(approval);
         let (done, finished) = mpsc::channel::<()>();
-        self.spawn(async move {
+        self.background.spawn(async move {
             if let Some(peer) = waiting {
                 peer.answer_with(&answer).await;
             }
@@ -222,27 +208,11 @@ impl RendezvousProvider {
     pub fn send_rejection(&self) {
         self.send_join_approval(&JoinApproval::Rejected);
     }
-
-    fn spawn(&self, task: impl Future<Output = ()> + Send + 'static) {
-        self.runtime
-            .as_ref()
-            .expect("the runtime is only taken when dropped")
-            .spawn(task);
-    }
 }
 
 impl Default for RendezvousProvider {
     fn default() -> Self {
         Self::new()
-    }
-}
-
-impl Drop for RendezvousProvider {
-    fn drop(&mut self) {
-        // Dropping a runtime the usual way panics inside another runtime.
-        if let Some(runtime) = self.runtime.take() {
-            runtime.shutdown_background();
-        }
     }
 }
 
@@ -266,76 +236,13 @@ impl WaitingPeer {
     }
 }
 
-/// Which side of the rendezvous an endpoint is for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Side {
-    Inviting,
-    Joining,
-}
-
-/// How devices find each other.
-#[derive(Debug, Clone)]
-enum Network {
-    Everywhere,
-    /// Stays on this computer and needs no internet.
-    #[cfg(any(test, feature = "test-data"))]
-    Loopback(iroh::address_lookup::memory::MemoryLookup),
-}
-
-impl Network {
-    async fn bind(&self, key: SecretKey, relays: RelayMode, side: Side) -> Option<Endpoint> {
-        let bound = match self {
-            Self::Everywhere => {
-                Endpoint::builder(presets::N0)
-                    .relay_mode(relays)
-                    .secret_key(key)
-                    .alpns(vec![ALPN.to_vec()])
-                    .bind()
-                    .await
-            }
-            #[cfg(any(test, feature = "test-data"))]
-            Self::Loopback(lookup) => {
-                Endpoint::builder(presets::Minimal)
-                    .relay_mode(RelayMode::Disabled)
-                    .clear_ip_transports()
-                    .bind_addr("127.0.0.1:0")
-                    .expect("the address is valid")
-                    .address_lookup(lookup.clone())
-                    .secret_key(key)
-                    .alpns(vec![ALPN.to_vec()])
-                    .bind()
-                    .await
-            }
-        };
-        let endpoint = bound
-            .inspect_err(|error| warn!("no endpoint for pairing: {error}"))
-            .ok()?;
-        match self {
-            Self::Everywhere => search_local_network(&endpoint, side),
-            #[cfg(any(test, feature = "test-data"))]
-            Self::Loopback(lookup) => lookup.add_endpoint_info(endpoint.addr()),
-        }
-        Some(endpoint)
-    }
-
-    const fn reach_for(&self) -> Duration {
-        match self {
-            Self::Everywhere => REACH_FOR,
-            #[cfg(any(test, feature = "test-data"))]
-            Self::Loopback(_) => Duration::from_secs(2),
-        }
-    }
-}
-
-/// Finds devices in the same network without the internet (mDNS). Pairing
-/// still works over the internet where this is not possible.
-fn search_local_network(endpoint: &Endpoint, side: Side) {
-    let lookup = MdnsAddressLookup::builder()
-        .advertise(side == Side::Inviting)
-        .build(endpoint.id());
-    match (lookup, endpoint.address_lookup()) {
-        (Ok(lookup), Ok(services)) => services.add(lookup),
-        _ => warn!("no search in the local network"),
+/// The device with the code tries for a while; the other one may still be
+/// getting ready.
+const fn reach_for(network: &Network) -> Duration {
+    match network {
+        Network::Everywhere => REACH_FOR,
+        #[cfg(any(test, feature = "test-data"))]
+        Network::Loopback(_) => Duration::from_secs(2),
     }
 }
 
@@ -435,24 +342,6 @@ fn endpoint_key(secret: &HouseholdInvitationSecret) -> SecretKey {
         .expand(KEY_PURPOSE, &mut key)
         .expect("32 bytes are within the limit of HKDF");
     SecretKey::from_bytes(&key)
-}
-
-fn secret_key(secret: &Secret) -> SecretKey {
-    SecretKey::from_bytes(secret.expose())
-}
-
-/// The household's own relays, or the default ones if it has none.
-/// Addresses that are not valid are left out.
-fn relay_mode(relay_urls: &[String]) -> RelayMode {
-    let urls: Vec<RelayUrl> = relay_urls
-        .iter()
-        .filter_map(|url| url.parse().ok())
-        .collect();
-    if urls.is_empty() {
-        RelayMode::Default
-    } else {
-        RelayMode::Custom(urls.into_iter().collect())
-    }
 }
 
 fn encode(message: &impl Serialize) -> Vec<u8> {
@@ -670,19 +559,6 @@ mod tests {
         for name in ["Laptop", "Tablet"] {
             assert_rejected(&join(&guest, &secret, &joining_device(name)).unwrap());
             assert_eq!(next(&requests).device_name, name);
-        }
-    }
-
-    #[test]
-    fn household_relays_replace_the_default_ones() {
-        let urls = |mode: RelayMode| mode.relay_map().urls::<Vec<_>>();
-        let own = ["https://relay.example".to_owned(), "no address".to_owned()];
-        assert_eq!(
-            urls(relay_mode(&own)),
-            ["https://relay.example".parse().unwrap()]
-        );
-        for none in [&own[1..], &[]] {
-            assert!(matches!(relay_mode(none), RelayMode::Default));
         }
     }
 

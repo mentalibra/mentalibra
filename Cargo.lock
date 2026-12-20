@@ -3377,6 +3377,7 @@ version = "0.1.0"
 name = "mentalibra-household"
 version = "0.1.0"
 dependencies = [
+ "automerge",
  "mentalibra-core",
  "mentalibra-store",
  "mentalibra-sync",
@@ -3384,6 +3385,7 @@ dependencies = [
  "rqrr",
  "serde",
  "tempfile",
+ "tracing",
 ]
 
 [[package]]

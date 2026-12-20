@@ -2,6 +2,7 @@
 
 pub mod area_changes;
 pub mod clock_provider;
+pub mod device_sync;
 pub mod dialog;
 pub mod household_devices;
 pub mod household_invitation_codec;
@@ -25,4 +26,6 @@ pub mod session;
 pub mod setup_interactors;
 pub mod setup_rules;
 pub mod sheet_layout;
+pub mod sync_interactors;
+pub mod sync_rules;
 pub mod waiting_request;

@@ -1,0 +1,480 @@
+//! Brings areas into line with another device of the household.
+//!
+//! The device that calls offers its areas, the other one names those it
+//! shares too. Only these are synced, one after the other. iroh proves the
+//! key of either side while the connection is set up.
+
+use std::{
+    collections::HashSet,
+    fmt,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::Duration,
+};
+
+use iroh::{
+    Endpoint, EndpointId,
+    endpoint::{Connection, Incoming, RecvStream, SendStream},
+};
+use mentalibra_core::household::{AreaDocument, AreaId};
+use mentalibra_store::keys::{KeyedArea, Secret};
+use tokio::{sync::watch, time::timeout};
+
+use crate::{
+    SyncError,
+    frame::{Frame, read_frame, write_frame},
+    network::{Background, Network, relay_mode, secret_key},
+    session::{Role, SyncSession},
+    stream::sync_over,
+};
+
+/// Raise the number whenever the messages change.
+const ALPN: &[u8] = b"mentalibra/sync/1";
+
+/// A device that is switched off must not hold up the others for long.
+const REACH_TIME: Duration = Duration::from_secs(15);
+
+/// Enough for many changes over a slow mobile connection.
+const EXCHANGE_TIME: Duration = Duration::from_secs(120);
+
+/// The other device was not found, or the connection broke.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NotReachable;
+
+/// A device that wants to sync. Nothing was exchanged yet; dropping it turns
+/// the device away.
+#[derive(Debug)]
+pub struct SyncConnection {
+    /// Proven by the connection.
+    pub endpoint_key: [u8; 32],
+    connection: Connection,
+}
+
+/// Called on a thread of its own for every device that connects.
+pub type ConnectionListener = Arc<dyn Fn(SyncConnection) + Send + Sync>;
+
+/// The endpoint once it is ready; `None` before and after.
+type CurrentEndpoint = watch::Sender<Option<Endpoint>>;
+
+/// Connects the devices of a household to each other.
+#[derive(Debug)]
+pub struct SyncPeerProvider {
+    background: Background,
+    network: Network,
+    /// Replaced as a whole whenever the device starts to listen again.
+    endpoint: Mutex<Arc<CurrentEndpoint>>,
+}
+
+impl SyncPeerProvider {
+    /// Uses the internet and the local network.
+    pub fn new() -> Self {
+        Self::on(Network::Everywhere)
+    }
+
+    fn on(network: Network) -> Self {
+        Self {
+            background: Background::new("sync"),
+            network,
+            endpoint: Mutex::new(Arc::new(watch::Sender::new(None))),
+        }
+    }
+
+    /// Makes this device reachable for the others, in place of an earlier
+    /// call.
+    pub fn listen(
+        &self,
+        endpoint_secret: &Secret,
+        relay_urls: &[String],
+        listener: ConnectionListener,
+    ) {
+        self.stop_listening();
+        let current = self.current().clone();
+        let network = self.network.clone();
+        let (key, relays) = (secret_key(endpoint_secret), relay_mode(relay_urls));
+        self.background.spawn(async move {
+            let Some(endpoint) = network.bind(key, relays, ALPN, true).await else {
+                return;
+            };
+            current.send_replace(Some(endpoint.clone()));
+            while let Some(incoming) = endpoint.accept().await {
+                tokio::spawn(receive(incoming, listener.clone()));
+            }
+        });
+    }
+
+    /// Ends every connection. Nobody reaches this device any more.
+    pub fn stop_listening(&self) {
+        let old = std::mem::replace(&mut *self.current(), Arc::new(watch::Sender::new(None)));
+        self.background.spawn(async move {
+            if let Some(endpoint) = ready(&old).await {
+                endpoint.close().await;
+            }
+        });
+    }
+
+    /// Syncs the areas with a device that listens. Returns those that the
+    /// other device changed.
+    pub fn exchange_areas(
+        &self,
+        endpoint_key: &[u8; 32],
+        areas: Vec<KeyedArea>,
+    ) -> Result<Vec<KeyedArea>, NotReachable> {
+        let current = self.current().clone();
+        let endpoint_key = *endpoint_key;
+        let reach_time = reach_time(&self.network);
+        self.background
+            .run(async move {
+                let peer = EndpointId::from_bytes(&endpoint_key).ok()?;
+                let connecting = async {
+                    let endpoint = ready(&current).await?;
+                    endpoint.connect(peer, ALPN).await.ok()
+                };
+                let connection = timeout(reach_time, connecting).await.ok()??;
+                let exchange = call(&connection, areas);
+                let changed = timeout(EXCHANGE_TIME, exchange).await.ok()?.ok()?;
+                connection.close(0u32.into(), b"synced");
+                Some(changed)
+            })
+            .ok_or(NotReachable)
+    }
+
+    /// The other side of [`SyncPeerProvider::exchange_areas`]. Returns the
+    /// areas the other device changed, none if the connection broke.
+    pub fn answer_exchange(
+        &self,
+        connection: SyncConnection,
+        areas: Vec<KeyedArea>,
+    ) -> Vec<KeyedArea> {
+        self.background
+            .run(async move {
+                let exchange = answer(&connection.connection, areas);
+                let changed = timeout(EXCHANGE_TIME, exchange).await.ok()?.ok()?;
+                // The calling device closes the connection once it has read
+                // everything.
+                let _ = timeout(REACH_TIME, connection.connection.closed()).await;
+                Some(changed)
+            })
+            .unwrap_or_default()
+    }
+
+    fn current(&self) -> MutexGuard<'_, Arc<CurrentEndpoint>> {
+        self.endpoint.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Default for SyncPeerProvider {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+const fn reach_time(network: &Network) -> Duration {
+    match network {
+        Network::Everywhere => REACH_TIME,
+        #[cfg(any(test, feature = "test-data"))]
+        Network::Loopback(_) => Duration::from_secs(2),
+    }
+}
+
+/// Waits until the endpoint is there. Callers limit the time.
+async fn ready(current: &CurrentEndpoint) -> Option<Endpoint> {
+    let mut receiver = current.subscribe();
+    let ready = receiver.wait_for(Option::is_some).await.ok()?;
+    ready.clone()
+}
+
+async fn receive(incoming: Incoming, listener: ConnectionListener) {
+    let Ok(connection) = incoming.await else {
+        return;
+    };
+    let connection = SyncConnection {
+        endpoint_key: *connection.remote_id().as_bytes(),
+        connection,
+    };
+    let _ = tokio::task::spawn_blocking(move || listener(connection)).await;
+}
+
+async fn call(connection: &Connection, areas: Vec<KeyedArea>) -> Result<Vec<KeyedArea>, SyncError> {
+    let (mut send, mut receive) = connection.open_bi().await.map_err(broken)?;
+    write_area_ids(&mut send, &areas).await?;
+    let shared = read_area_ids(&mut receive).await?;
+    let areas = keep_shared(areas, &shared);
+    let changed = sync_each(Role::Initiator, areas, &mut receive, &mut send).await?;
+    send.finish().map_err(broken)?;
+    // Their end of the stream says that our last frame has arrived.
+    receive.read_to_end(0).await.map_err(broken)?;
+    Ok(changed)
+}
+
+async fn answer(
+    connection: &Connection,
+    areas: Vec<KeyedArea>,
+) -> Result<Vec<KeyedArea>, SyncError> {
+    let (mut send, mut receive) = connection.accept_bi().await.map_err(broken)?;
+    let offered = read_area_ids(&mut receive).await?;
+    let areas = keep_shared(areas, &offered);
+    write_area_ids(&mut send, &areas).await?;
+    let changed = sync_each(Role::Responder, areas, &mut receive, &mut send).await?;
+    send.finish().map_err(broken)?;
+    Ok(changed)
+}
+
+/// The areas both sides allow, in the same order on both sides.
+fn keep_shared(mut areas: Vec<KeyedArea>, other: &HashSet<AreaId>) -> Vec<KeyedArea> {
+    areas.retain(|area| other.contains(&area.document.area_id));
+    areas.sort_by_key(|area| area.document.area_id.to_string());
+    areas
+}
+
+async fn sync_each(
+    role: Role,
+    areas: Vec<KeyedArea>,
+    receive: &mut RecvStream,
+    send: &mut SendStream,
+) -> Result<Vec<KeyedArea>, SyncError> {
+    let mut changed = Vec::new();
+    for KeyedArea { document, key } in areas {
+        let area_id = document.area_id;
+        let document = Mutex::new(document.document);
+        let outcome = sync_over(&document, role, SyncSession::new(), receive, send).await?;
+        if outcome.changed {
+            let document = document
+                .into_inner()
+                .unwrap_or_else(PoisonError::into_inner);
+            changed.push(KeyedArea {
+                document: AreaDocument { area_id, document },
+                key,
+            });
+        }
+    }
+    Ok(changed)
+}
+
+async fn write_area_ids(send: &mut SendStream, areas: &[KeyedArea]) -> Result<(), SyncError> {
+    let ids: Vec<AreaId> = areas.iter().map(|area| area.document.area_id).collect();
+    let bytes = postcard::to_stdvec(&ids).expect("plain data can always be written");
+    write_frame(send, &Frame::Message(bytes)).await
+}
+
+async fn read_area_ids(receive: &mut RecvStream) -> Result<HashSet<AreaId>, SyncError> {
+    match read_frame(receive).await? {
+        Frame::Message(bytes) => postcard::from_bytes::<Vec<AreaId>>(&bytes)
+            .map(HashSet::from_iter)
+            .map_err(|error| SyncError::InvalidMessage(error.to_string())),
+        Frame::Quiet => Err(SyncError::InvalidMessage("no list of areas".into())),
+    }
+}
+
+fn broken(error: impl fmt::Display) -> SyncError {
+    SyncError::Connection(error.to_string())
+}
+
+/// Devices for tests, also of other crates.
+#[cfg(any(test, feature = "test-data"))]
+pub mod test_data {
+    use iroh::address_lookup::memory::MemoryLookup;
+
+    use super::{Network, SyncPeerProvider};
+
+    /// Devices that can only reach each other, on this computer.
+    pub fn loopback_peers(count: usize) -> Vec<SyncPeerProvider> {
+        let lookup = MemoryLookup::new();
+        (0..count)
+            .map(|_| SyncPeerProvider::on(Network::Loopback(lookup.clone())))
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc::{self, Receiver};
+
+    use automerge::{AutoCommit, ROOT, ReadDoc, transaction::Transactable};
+    use mentalibra_store::{keys::AreaKey, secret_provider::SecretProvider};
+
+    use super::{test_data::loopback_peers, *};
+
+    /// An area on two devices, with a note of its own on each.
+    fn area_on_both(mine: &str, theirs: &str) -> (KeyedArea, KeyedArea) {
+        let key = SecretProvider::draw_personal_key();
+        let mut common = AutoCommit::new();
+        common.put(ROOT, "common", true).unwrap();
+        let mut other = common.fork();
+        common.put(ROOT, mine, true).unwrap();
+        other.put(ROOT, theirs, true).unwrap();
+        (keyed(&key, common), keyed(&key, other))
+    }
+
+    fn keyed(key: &AreaKey, document: AutoCommit) -> KeyedArea {
+        KeyedArea {
+            document: AreaDocument {
+                area_id: key.area_id,
+                document,
+            },
+            key: key.clone(),
+        }
+    }
+
+    fn area_ids(areas: &[KeyedArea]) -> HashSet<AreaId> {
+        areas.iter().map(|area| area.document.area_id).collect()
+    }
+
+    fn has_note(area: &KeyedArea, note: &str) -> bool {
+        area.document.document.get(ROOT, note).unwrap().is_some()
+    }
+
+    /// Two devices; the second one answers with its areas.
+    struct Pair {
+        caller: SyncPeerProvider,
+        /// Dropping it would end its connections.
+        host: Arc<SyncPeerProvider>,
+        host_key: [u8; 32],
+        caller_key: [u8; 32],
+        /// Who called, and what changed on the host.
+        answered: Receiver<([u8; 32], Vec<KeyedArea>)>,
+    }
+
+    fn pair(host_areas: Vec<KeyedArea>) -> Pair {
+        let mut peers = loopback_peers(2);
+        let (host, caller) = (Arc::new(peers.remove(1)), peers.remove(0));
+        let (host_secret, caller_secret) = (draw_secret(), draw_secret());
+        let (sender, answered) = mpsc::channel();
+        let answering = Arc::downgrade(&host);
+        host.listen(
+            &host_secret,
+            &[],
+            Arc::new(move |connection| {
+                let endpoint_key = connection.endpoint_key;
+                let host = answering.upgrade().unwrap();
+                let changed = host.answer_exchange(connection, host_areas.clone());
+                let _ = sender.send((endpoint_key, changed));
+            }),
+        );
+        caller.listen(&caller_secret, &[], Arc::new(drop));
+        Pair {
+            caller,
+            host,
+            host_key: public_key(&host_secret),
+            caller_key: public_key(&caller_secret),
+            answered,
+        }
+    }
+
+    impl Pair {
+        /// Calls until the endpoint of the host is up.
+        fn exchange(&self, areas: &[KeyedArea]) -> Vec<KeyedArea> {
+            (0..50)
+                .find_map(|_| {
+                    self.caller
+                        .exchange_areas(&self.host_key, areas.to_vec())
+                        .inspect_err(|_| std::thread::sleep(Duration::from_millis(50)))
+                        .ok()
+                })
+                .expect("the host is reachable")
+        }
+
+        fn answered(&self) -> ([u8; 32], Vec<KeyedArea>) {
+            self.answered.recv_timeout(Duration::from_secs(5)).unwrap()
+        }
+    }
+
+    fn draw_secret() -> Secret {
+        SecretProvider::draw_device_secrets().endpoint
+    }
+
+    fn public_key(secret: &Secret) -> [u8; 32] {
+        *secret_key(secret).public().as_bytes()
+    }
+
+    #[test]
+    fn several_areas_travel_both_ways_in_one_connection() {
+        let (family, their_family) = area_on_both("milk", "bread");
+        let (private, their_private) = area_on_both("diary", "letter");
+        let pair = pair(vec![their_private, their_family]);
+        let received = pair.exchange(&[family, private]);
+        let (caller, sent) = pair.answered();
+        assert_eq!(caller, pair.caller_key);
+        for side in [&received, &sent] {
+            assert_eq!(side.len(), 2);
+            for notes in [["milk", "bread"], ["diary", "letter"]] {
+                assert!(
+                    side.iter()
+                        .any(|area| notes.iter().all(|note| has_note(area, note)))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn only_areas_that_both_sides_share_are_synced() {
+        let (family, their_family) = area_on_both("milk", "bread");
+        let (mine, _) = area_on_both("diary", "letter");
+        let (_, theirs) = area_on_both("diary", "letter");
+        let family_id = HashSet::from([family.document.area_id]);
+        let pair = pair(vec![theirs, their_family]);
+        assert_eq!(area_ids(&pair.exchange(&[mine, family])), family_id);
+        assert_eq!(area_ids(&pair.answered().1), family_id);
+    }
+
+    #[test]
+    fn unchanged_areas_are_not_returned() {
+        let key = SecretProvider::draw_personal_key();
+        let mut document = AutoCommit::new();
+        document.put(ROOT, "common", true).unwrap();
+        let copy = keyed(&key, document.fork());
+        let pair = pair(vec![copy]);
+        assert!(pair.exchange(&[keyed(&key, document)]).is_empty());
+        assert!(pair.answered().1.is_empty());
+    }
+
+    #[test]
+    fn device_that_is_switched_off_is_not_reachable() {
+        let caller = loopback_peers(1).remove(0);
+        caller.listen(&draw_secret(), &[], Arc::new(drop));
+        let nobody = public_key(&draw_secret());
+        let result = caller.exchange_areas(&nobody, Vec::new());
+        assert_eq!(result.unwrap_err(), NotReachable);
+    }
+
+    #[test]
+    fn refused_device_learns_nothing() {
+        let mut peers = loopback_peers(2);
+        let (host, caller) = (peers.remove(1), peers.remove(0));
+        let host_secret = draw_secret();
+        let (sender, asked) = mpsc::channel();
+        host.listen(
+            &host_secret,
+            &[],
+            Arc::new(move |connection: SyncConnection| {
+                let _ = sender.send(connection.endpoint_key);
+            }),
+        );
+        let caller_secret = draw_secret();
+        caller.listen(&caller_secret, &[], Arc::new(drop));
+        let (area, _) = area_on_both("milk", "bread");
+        let host_key = public_key(&host_secret);
+        let asked = (0..50)
+            .find_map(|_| {
+                let result = caller.exchange_areas(&host_key, vec![area.clone()]);
+                assert_eq!(result.unwrap_err(), NotReachable);
+                asked.recv_timeout(Duration::from_millis(100)).ok()
+            })
+            .expect("the host is asked");
+        assert_eq!(asked, public_key(&caller_secret));
+    }
+
+    #[test]
+    fn nobody_reaches_a_device_that_stopped_listening() {
+        let (area, theirs) = area_on_both("milk", "bread");
+        let pair = pair(vec![theirs]);
+        pair.exchange(std::slice::from_ref(&area));
+        pair.answered();
+        pair.host.stop_listening();
+        let is_gone = (0..50).any(|_| {
+            let result = pair
+                .caller
+                .exchange_areas(&pair.host_key, vec![area.clone()]);
+            result.is_err()
+        });
+        assert!(is_gone);
+    }
+}
