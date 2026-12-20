@@ -6,12 +6,12 @@ use crate::dialog::DeviceSummary;
 
 /// Turns the devices of a household into what the page shows.
 #[derive(Debug)]
-pub struct DeviceLister;
+pub struct HouseholdDevices;
 
-impl DeviceLister {
+impl HouseholdDevices {
     /// In the order the household knows them. A device whose member is
     /// missing, which should not happen, shows an empty member name.
-    pub fn list_devices(household: &Household, this_device: DeviceId) -> Vec<DeviceSummary> {
+    pub fn list(household: &Household, this_device: DeviceId) -> Vec<DeviceSummary> {
         household
             .devices
             .iter()
@@ -83,7 +83,7 @@ mod tests {
     #[test]
     fn household_without_devices_lists_nothing() {
         let alex = member(1, "Alex");
-        let listed = DeviceLister::list_devices(
+        let listed = HouseholdDevices::list(
             &household(vec![alex], Vec::new()),
             DeviceId::from_bytes([1; 16]),
         );
@@ -95,10 +95,8 @@ mod tests {
         let alex = member(1, "Alex");
         let stranger = member(2, "Not in the household");
         let phone = device(3, &stranger, "Phone");
-        let listed = DeviceLister::list_devices(
-            &household(vec![alex], vec![phone.clone()]),
-            phone.device_id,
-        );
+        let listed =
+            HouseholdDevices::list(&household(vec![alex], vec![phone.clone()]), phone.device_id);
         assert_eq!(listed, [summary(&phone, "", true)]);
     }
 
@@ -114,7 +112,7 @@ mod tests {
             vec![phone.clone(), laptop.clone(), tablet.clone()],
         );
         assert_eq!(
-            DeviceLister::list_devices(&all, laptop.device_id),
+            HouseholdDevices::list(&all, laptop.device_id),
             [
                 summary(&phone, "Alex", false),
                 summary(&laptop, "Alex", true),

@@ -1,4 +1,4 @@
-//! Opens the personal key with the app PIN, for unlocking the app and for
+//! The personal key, opened with the app PIN, for unlocking the app and for
 //! opening the private area again.
 
 use mentalibra_store::{
@@ -26,12 +26,12 @@ pub enum PinCheck {
 
 /// Checks the app PIN against the keyring in the session.
 #[derive(Debug, Clone)]
-pub struct PersonalKeyUnlocker {
+pub struct PersonalKey {
     keyrings: KeyringStore,
     session: Session,
 }
 
-impl PersonalKeyUnlocker {
+impl PersonalKey {
     pub const fn new(keyrings: KeyringStore, session: Session) -> Self {
         Self { keyrings, session }
     }
@@ -41,13 +41,13 @@ impl PersonalKeyUnlocker {
     ///
     /// # Panics
     /// If no keyring was loaded yet.
-    pub fn unlock_personal_key(&self, pin: &str) -> Result<PinCheck, SaveError> {
+    pub fn unlock(&self, pin: &str) -> Result<PinCheck, SaveError> {
         let keyring = self.session.read_locked_keyring();
         let now = ClockProvider::read_clock();
         if let Err(WaitSeconds(seconds)) = PinAttempts::check_attempts(&keyring.pin_attempts, now) {
             return Ok(PinCheck::Wait(seconds));
         }
-        let pin_key = PinKeyDeriver::derive_pin_key(pin, &keyring.pin_parameters);
+        let pin_key = PinKeyDeriver::derive(pin, &keyring.pin_parameters);
         match KeyWrapper::unlock_personal_key(&keyring, &pin_key) {
             Ok(key) => {
                 self.remember_attempts(keyring, PinAttempts::forget_attempts())?;

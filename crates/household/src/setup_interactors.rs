@@ -21,7 +21,7 @@ use serde::Serialize;
 use crate::{
     clock_provider::ClockProvider,
     dialog::{HouseholdSummary, InputProblem},
-    personal_key_unlocker::{PersonalKeyUnlocker, PinCheck},
+    personal_key::{PersonalKey, PinCheck},
     session::{OpenHousehold, Session},
     setup_rules::{SetupRules, SetupState},
 };
@@ -62,7 +62,7 @@ pub enum UnlockOutcome {
 #[derive(Debug)]
 pub struct SetupInteractors {
     keyrings: KeyringStore,
-    unlocker: PersonalKeyUnlocker,
+    personal_key: PersonalKey,
     areas: AreaStore,
     households: HouseholdStore,
     session: Session,
@@ -76,7 +76,7 @@ impl SetupInteractors {
         let areas = AreaStore::new(files);
         Self {
             households: HouseholdStore::new(areas.clone(), keyrings.clone()),
-            unlocker: PersonalKeyUnlocker::new(keyrings.clone(), session.clone()),
+            personal_key: PersonalKey::new(keyrings.clone(), session.clone()),
             keyrings,
             areas,
             session,
@@ -129,7 +129,7 @@ impl SetupInteractors {
     /// # Panics
     /// If [`SetupInteractors::start`] did not find a household before.
     pub fn unlock_app(&mut self, pin: &str) -> Result<UnlockOutcome, SaveError> {
-        let personal_key = match self.unlocker.unlock_personal_key(pin)? {
+        let personal_key = match self.personal_key.unlock(pin)? {
             PinCheck::Unlocked(key) => key,
             PinCheck::WrongPin => return Ok(UnlockOutcome::WrongPin),
             PinCheck::Wait(seconds) => return Ok(UnlockOutcome::Wait(seconds)),

@@ -1,6 +1,6 @@
 //! The form of an invitation that people type.
 
-use mentalibra_store::keys::{INVITATION_SYMBOLS, InvitationSecret};
+use mentalibra_store::keys::{HouseholdInvitationSecret, INVITATION_SYMBOLS};
 
 /// Crockford's Base32: no I, L, O or U, which are easily mistaken.
 const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
@@ -12,11 +12,11 @@ pub struct InvalidCode;
 
 /// Translates between an invitation secret and its code.
 #[derive(Debug)]
-pub struct InvitationCodec;
+pub struct HouseholdInvitationCodec;
 
-impl InvitationCodec {
+impl HouseholdInvitationCodec {
     /// The code with its check character, such as `ABCD-EFGH-JKMN-PQRS`.
-    pub fn encode_invitation_code(secret: &InvitationSecret) -> String {
+    pub fn encode_invitation_code(secret: &HouseholdInvitationSecret) -> String {
         let symbols = secret.expose();
         let code: Vec<u8> = symbols
             .iter()
@@ -31,7 +31,7 @@ impl InvitationCodec {
 
     /// The secret in a typed code. Ignores case, spaces and hyphens, and reads
     /// the letters I, L and O as the digits they look like.
-    pub fn decode_invitation_code(code: &str) -> Result<InvitationSecret, InvalidCode> {
+    pub fn decode_invitation_code(code: &str) -> Result<HouseholdInvitationSecret, InvalidCode> {
         let symbols: Vec<u8> = code
             .chars()
             .filter(|character| !character.is_whitespace() && *character != '-')
@@ -41,7 +41,7 @@ impl InvitationCodec {
         let (_, secret) = symbols.split_last().ok_or(InvalidCode)?;
         let secret: [u8; INVITATION_SYMBOLS] = secret.try_into().map_err(|_| InvalidCode)?;
         if checksum(&symbols) == 0 {
-            Ok(InvitationSecret::new(secret))
+            Ok(HouseholdInvitationSecret::new(secret))
         } else {
             Err(InvalidCode)
         }
@@ -84,12 +84,12 @@ mod tests {
 
     use super::*;
 
-    fn decode(code: &str) -> Result<InvitationSecret, InvalidCode> {
-        InvitationCodec::decode_invitation_code(code)
+    fn decode(code: &str) -> Result<HouseholdInvitationSecret, InvalidCode> {
+        HouseholdInvitationCodec::decode_invitation_code(code)
     }
 
-    fn code_of(secret: &InvitationSecret) -> String {
-        InvitationCodec::encode_invitation_code(secret)
+    fn code_of(secret: &HouseholdInvitationSecret) -> String {
+        HouseholdInvitationCodec::encode_invitation_code(secret)
     }
 
     #[test]
@@ -114,7 +114,7 @@ mod tests {
             *symbol = value;
         }
         assert_eq!(
-            code_of(&InvitationSecret::new(symbols)),
+            code_of(&HouseholdInvitationSecret::new(symbols)),
             "GHJK-MNPQ-RSTV-WXY3"
         );
     }
@@ -124,7 +124,7 @@ mod tests {
         let mut symbols = [0; INVITATION_SYMBOLS];
         symbols[0] = 1;
         symbols[1] = 1;
-        let secret = InvitationSecret::new(symbols);
+        let secret = HouseholdInvitationSecret::new(symbols);
         let code = code_of(&secret);
         assert!(code.starts_with("1100-"));
         let typed = format!("Il{}", code[2..].replace('0', "o"));

@@ -38,7 +38,7 @@ impl KeyringStore {
     /// Creates the keyring of a new household and saves it.
     pub fn save_keyring(&self, pin: &str, keys: &NewHouseholdKeys) -> Result<Keyring, SaveError> {
         let parameters = SecretProvider::draw_pin_parameters();
-        let pin_key = PinKeyDeriver::derive_pin_key(pin, &parameters);
+        let pin_key = PinKeyDeriver::derive(pin, &parameters);
         let keyring = KeyWrapper::assemble_keyring(&pin_key, parameters, keys);
         self.rewrite_keyring(&keyring)?;
         Ok(keyring)

@@ -1,7 +1,7 @@
 //! What an invitation is for and how long it is valid.
 
 use mentalibra_core::household::Timestamp;
-use mentalibra_store::keys::InvitationSecret;
+use mentalibra_store::keys::HouseholdInvitationSecret;
 
 /// Long enough to walk over to the other device, short enough to be useless
 /// to anyone who finds the code later.
@@ -9,7 +9,7 @@ const VALID_FOR_MILLIS: i64 = 10 * 60 * 1000;
 
 /// Who joins with the invitation.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum InvitationPurpose {
+pub enum HouseholdInvitationPurpose {
     /// Another device of the inviting member.
     OwnDevice,
     /// Somebody who is not in the household yet.
@@ -18,9 +18,9 @@ pub enum InvitationPurpose {
 
 /// An invitation as the inviting device remembers it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Invitation {
-    pub secret: InvitationSecret,
-    pub purpose: InvitationPurpose,
+pub struct HouseholdInvitation {
+    pub secret: HouseholdInvitationSecret,
+    pub purpose: HouseholdInvitationPurpose,
     pub expires_at: Timestamp,
 }
 
@@ -30,26 +30,26 @@ pub struct Expired;
 
 /// Plans invitations and decides whether they are still valid.
 #[derive(Debug)]
-pub struct InvitationRules;
+pub struct HouseholdInvitationRules;
 
-impl InvitationRules {
-    pub const fn plan_own_device() -> InvitationPurpose {
-        InvitationPurpose::OwnDevice
+impl HouseholdInvitationRules {
+    pub const fn plan_own_device() -> HouseholdInvitationPurpose {
+        HouseholdInvitationPurpose::OwnDevice
     }
 
-    pub fn plan_new_person(name: &str) -> InvitationPurpose {
-        InvitationPurpose::NewPerson {
+    pub fn plan_new_person(name: &str) -> HouseholdInvitationPurpose {
+        HouseholdInvitationPurpose::NewPerson {
             name: name.trim().to_owned(),
         }
     }
 
     /// An invitation that is valid for ten minutes.
     pub const fn create_invitation(
-        purpose: InvitationPurpose,
-        secret: InvitationSecret,
+        purpose: HouseholdInvitationPurpose,
+        secret: HouseholdInvitationSecret,
         now: Timestamp,
-    ) -> Invitation {
-        Invitation {
+    ) -> HouseholdInvitation {
+        HouseholdInvitation {
             secret,
             purpose,
             expires_at: Timestamp {
@@ -60,9 +60,9 @@ impl InvitationRules {
 
     /// The invitation, if it has not expired.
     pub fn check_invitation(
-        invitation: &Invitation,
+        invitation: &HouseholdInvitation,
         now: Timestamp,
-    ) -> Result<&Invitation, Expired> {
+    ) -> Result<&HouseholdInvitation, Expired> {
         if now < invitation.expires_at {
             Ok(invitation)
         } else {
@@ -80,12 +80,12 @@ mod tests {
     #[test]
     fn invitation_is_valid_for_exactly_ten_minutes() {
         let at = |unix_millis| Timestamp { unix_millis };
-        let invitation = InvitationRules::create_invitation(
-            InvitationRules::plan_own_device(),
+        let invitation = HouseholdInvitationRules::create_invitation(
+            HouseholdInvitationRules::plan_own_device(),
             SecretProvider::draw_invitation_secret(),
             at(1_000),
         );
-        let check = |now| InvitationRules::check_invitation(&invitation, at(now));
+        let check = |now| HouseholdInvitationRules::check_invitation(&invitation, at(now));
         assert_eq!(check(1_000), Ok(&invitation));
         assert_eq!(check(600_999), Ok(&invitation));
         assert_eq!(check(601_000), Err(Expired));

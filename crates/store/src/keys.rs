@@ -61,9 +61,9 @@ pub const INVITATION_SYMBOLS: usize = 15;
 
 /// Lets an invited device find the inviting one.
 #[derive(Clone, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
-pub struct InvitationSecret([u8; INVITATION_SYMBOLS]);
+pub struct HouseholdInvitationSecret([u8; INVITATION_SYMBOLS]);
 
-impl InvitationSecret {
+impl HouseholdInvitationSecret {
     /// Every symbol is below 32.
     pub const fn new(symbols: [u8; INVITATION_SYMBOLS]) -> Self {
         Self(symbols)
@@ -75,9 +75,9 @@ impl InvitationSecret {
     }
 }
 
-impl fmt::Debug for InvitationSecret {
+impl fmt::Debug for HouseholdInvitationSecret {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("InvitationSecret(hidden)")
+        f.write_str("HouseholdInvitationSecret(hidden)")
     }
 }
 
@@ -169,8 +169,8 @@ mod tests {
 
     #[test]
     fn debug_output_hides_the_invitation() {
-        let secret = InvitationSecret::new([7; INVITATION_SYMBOLS]);
-        assert_eq!(format!("{secret:?}"), "InvitationSecret(hidden)");
+        let secret = HouseholdInvitationSecret::new([7; INVITATION_SYMBOLS]);
+        assert_eq!(format!("{secret:?}"), "HouseholdInvitationSecret(hidden)");
     }
 
     #[test]

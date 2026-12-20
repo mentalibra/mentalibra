@@ -15,7 +15,7 @@ impl PinKeyDeriver {
     ///
     /// # Panics
     /// If Argon2 does not allow the parameters. `KeyringCodec` rejects those.
-    pub fn derive_pin_key(pin: &str, parameters: &PinParameters) -> PinKey {
+    pub fn derive(pin: &str, parameters: &PinParameters) -> PinKey {
         let cost = argon2_cost(parameters).expect("stored parameters were checked");
         let mut key = Zeroizing::new([0; 32]);
         Argon2::new(Algorithm::Argon2id, Version::V0x13, cost)
@@ -56,7 +56,7 @@ mod tests {
     use super::{test_data::cheap_parameters, *};
 
     fn derive(pin: &str, parameters: &PinParameters) -> [u8; 32] {
-        *PinKeyDeriver::derive_pin_key(pin, parameters).0.expose()
+        *PinKeyDeriver::derive(pin, parameters).0.expose()
     }
 
     #[test]

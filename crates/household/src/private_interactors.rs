@@ -12,7 +12,7 @@ use mentalibra_store::{
 use serde::Serialize;
 
 use crate::{
-    personal_key_unlocker::{PersonalKeyUnlocker, PinCheck},
+    personal_key::{PersonalKey, PinCheck},
     session::Session,
 };
 
@@ -30,7 +30,7 @@ pub enum OpenPrivateOutcome {
 /// The interactions of the private page.
 #[derive(Debug)]
 pub struct PrivateInteractors {
-    unlocker: PersonalKeyUnlocker,
+    personal_key: PersonalKey,
     areas: AreaStore,
     session: Session,
 }
@@ -40,7 +40,7 @@ impl PrivateInteractors {
         let files = HouseholdFileProvider::new(folder);
         let keyrings = KeyringStore::new(files.clone(), KeyringProtector::new(keystore));
         Self {
-            unlocker: PersonalKeyUnlocker::new(keyrings, session.clone()),
+            personal_key: PersonalKey::new(keyrings, session.clone()),
             areas: AreaStore::new(files),
             session,
         }
@@ -51,7 +51,7 @@ impl PrivateInteractors {
     /// # Panics
     /// If the app itself is still locked.
     pub fn open_private_area(&mut self, pin: &str) -> Result<OpenPrivateOutcome, SaveError> {
-        let key = match self.unlocker.unlock_personal_key(pin)? {
+        let key = match self.personal_key.unlock(pin)? {
             PinCheck::Unlocked(key) => key,
             PinCheck::WrongPin => return Ok(OpenPrivateOutcome::WrongPin),
             PinCheck::Wait(seconds) => return Ok(OpenPrivateOutcome::Wait(seconds)),
