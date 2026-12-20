@@ -7,16 +7,20 @@
 //!   peers agree that they are in sync.
 //! - [`stream`]: runs a session over any ordered byte stream.
 //! - [`peer`]: an iroh endpoint that serves and starts sync sessions.
+//! - `network`: how two devices find each other.
 //! - [`rendezvous_provider`]: where an invited device meets the inviting one.
+//! - [`sync_peer_provider`]: syncs areas between the devices of a household.
 //! - [`spike`]: the single shared entry of the M0 feasibility spike (issue #1),
 //!   see `docs/spikes/sync-android-windows.md`.
 
 pub mod error;
 pub mod frame;
+mod network;
 pub mod peer;
 pub mod rendezvous_provider;
 pub mod session;
 pub mod spike;
 pub mod stream;
+pub mod sync_peer_provider;
 
 pub use error::SyncError;

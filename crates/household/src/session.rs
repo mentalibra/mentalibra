@@ -35,6 +35,7 @@ impl OpenHousehold {
 #[derive(Debug, Clone, Default)]
 pub struct Session {
     state: Arc<Mutex<State>>,
+    saving: Arc<Mutex<()>>,
 }
 
 #[derive(Debug, Default)]
@@ -92,23 +93,29 @@ impl Session {
     }
 
     /// Replaces an open area with what `change` makes of it, without letting
-    /// anybody else in between. Returns the new version.
+    /// anybody else in between. Returns the new version, or `None` if the
+    /// area is not open.
     ///
     /// # Panics
-    /// If the household is still locked or the area is not part of it.
+    /// If the household is still locked.
     pub fn change_open_area(
         &self,
         area_id: AreaId,
         change: impl FnOnce(AreaDocument) -> AreaDocument,
-    ) -> AreaDocument {
+    ) -> Option<AreaDocument> {
         let mut state = self.state();
         let area = open_household(&mut state)
             .documents
             .iter_mut()
-            .find(|area| area.area_id == area_id)
-            .expect("only areas of the open household are changed");
+            .find(|area| area.area_id == area_id)?;
         *area = change(area.clone());
-        area.clone()
+        Some(area.clone())
+    }
+
+    /// Lets one change after the other be saved, so that an older version
+    /// never replaces a newer one on the disk. Ends when dropped.
+    pub fn wait_for_saving(&self) -> MutexGuard<'_, ()> {
+        self.saving.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Replaces the keyring, locked or open, for example after a PIN attempt.
@@ -278,7 +285,7 @@ mod tests {
             })
         };
         merge(&session, with_member(one, 1));
-        let merged = merge(&session.clone(), with_member(other, 2));
+        let merged = merge(&session.clone(), with_member(other, 2)).unwrap();
 
         let expected = ["Alex", "Member 1", "Member 2"];
         assert_eq!(member_names(&[merged]), expected);
