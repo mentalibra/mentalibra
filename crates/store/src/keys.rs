@@ -2,7 +2,9 @@
 
 use std::fmt;
 
-use mentalibra_core::household::{AreaDocument, AreaId, DeviceId, NewHouseholdIds, Timestamp};
+use mentalibra_core::household::{
+    AreaDocument, AreaId, DeviceId, JoinRequest, MemberId, NewHouseholdIds, Timestamp,
+};
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
@@ -81,6 +83,30 @@ impl fmt::Debug for HouseholdInvitationSecret {
     }
 }
 
+/// A device that asks to join, on its own side.
+#[derive(Debug, Clone)]
+pub struct JoiningDevice {
+    pub device_secrets: DeviceSecrets,
+    pub request: JoinRequest,
+}
+
+/// The answer to a join request.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum JoinApproval {
+    Approved(SealedJoinApproval),
+    Rejected,
+}
+
+/// What an approved device gets: the areas it may read and their keys,
+/// wrapped so that only this device can open them.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SealedJoinApproval {
+    pub member_id: MemberId,
+    pub device_id: DeviceId,
+    pub keys: Vec<WrappedKey>,
+    pub areas: Vec<EncryptedArea>,
+}
+
 /// An area document with the key that encrypts it.
 #[derive(Debug, Clone)]
 pub struct KeyedArea {
@@ -154,7 +180,7 @@ pub struct ProtectedBlob {
 }
 
 /// An encrypted area document as it lies on disk.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EncryptedArea {
     pub format: u8,
     pub area_id: AreaId,

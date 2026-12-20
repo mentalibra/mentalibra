@@ -63,6 +63,7 @@ impl HouseholdDocumentMapper {
                 area_id: ids.private_area_id,
                 member_id: ids.member_id,
             }],
+            relay_urls: Vec::new(),
             recovery: None,
         }
     }
@@ -94,6 +95,7 @@ impl HouseholdDocumentMapper {
         for area in &household.areas {
             put_area(document, area);
         }
+        map_in(document, &ROOT, schema::RELAYS);
         family
     }
 
@@ -123,6 +125,24 @@ impl HouseholdDocumentMapper {
             .iter()
             .find_map(|area| household_in(&area.document))
             .expect("a household always has its family document")
+    }
+
+    /// Sets the relays every device of the household uses, ordered by address
+    /// when read back. An empty list brings back the default ones.
+    pub fn replace_relays(mut area: AreaDocument, relay_urls: &[String]) -> AreaDocument {
+        let document = &mut area.document;
+        let relays = map_in(document, &ROOT, schema::RELAYS);
+        for known in relays_in(document) {
+            if !relay_urls.contains(&known) {
+                document
+                    .delete(&relays, known)
+                    .expect("the key was just read");
+            }
+        }
+        for url in relay_urls {
+            put(document, &relays, url, true);
+        }
+        area
     }
 
     /// Adds or updates a member in the family document.
@@ -183,6 +203,7 @@ fn household_in(document: &AutoCommit) -> Option<Household> {
         members: entries(document, schema::MEMBERS, member_in),
         devices: entries(document, schema::DEVICES, device_in),
         areas: entries(document, schema::AREAS, area_in),
+        relay_urls: relays_in(document),
         recovery: recovery_in(document),
     })
 }
@@ -211,6 +232,12 @@ fn area_in(document: &AutoCommit, id: &str, entry: &ObjId) -> Option<Area> {
         area_id: AreaId::parse(id)?,
         member_id: MemberId::parse(&text(document, entry, schema::MEMBER_ID)?)?,
     })
+}
+
+fn relays_in(document: &AutoCommit) -> Vec<String> {
+    child(document, &ROOT, schema::RELAYS)
+        .map(|relays| document.keys(&relays).collect())
+        .unwrap_or_default()
 }
 
 fn recovery_in(document: &AutoCommit) -> Option<RecoveryWrap> {
@@ -501,8 +528,41 @@ mod tests {
                     area_id: ids.private_area_id,
                     member_id: ids.member_id,
                 }],
+                relay_urls: Vec::new(),
                 recovery: None,
             }
+        );
+    }
+
+    fn relays_of(area: &AreaDocument) -> Vec<String> {
+        Mapper::read_household(std::slice::from_ref(area)).relay_urls
+    }
+
+    fn urls(names: &[&str]) -> Vec<String> {
+        names
+            .iter()
+            .map(|name| format!("https://{name}.example"))
+            .collect()
+    }
+
+    #[test]
+    fn relays_are_replaced() {
+        let (family, _) = documents();
+        let family = Mapper::replace_relays(family, &urls(&["a", "b"]));
+        assert_eq!(relays_of(&family), urls(&["a", "b"]));
+        let family = Mapper::replace_relays(family, &urls(&["b", "c"]));
+        assert_eq!(relays_of(&family), urls(&["b", "c"]));
+        assert_eq!(relays_of(&Mapper::replace_relays(family, &[])), urls(&[]));
+    }
+
+    #[test]
+    fn relays_added_on_two_devices_are_both_kept() {
+        let (mut family, _) = documents();
+        let other = Mapper::replace_relays(stored_copy(&mut family), &urls(&["b"]));
+        let family = Mapper::replace_relays(family, &urls(&["a"]));
+        assert_eq!(
+            relays_of(&Mapper::merge_areas(family, other).unwrap()),
+            urls(&["a", "b"])
         );
     }
 
