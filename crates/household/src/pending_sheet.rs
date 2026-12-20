@@ -40,10 +40,10 @@ mod tests {
     use mentalibra_store::secret_provider::SecretProvider;
 
     use super::*;
-    use crate::recovery_code_rules::RecoveryCodeRules;
+    use crate::recovery_code_factory::RecoveryCodeFactory;
 
     fn code() -> RecoveryCode {
-        RecoveryCodeRules::build_recovery_code(&SecretProvider::draw_recovery_digits())
+        RecoveryCodeFactory::create(&SecretProvider::draw_recovery_digits())
     }
 
     fn wrap(number: u8) -> RecoveryWrap {

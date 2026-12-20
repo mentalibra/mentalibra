@@ -14,6 +14,7 @@ use crate::{
     clock_provider::ClockProvider,
     dialog::RecoverySheet,
     pending_sheet::{Mismatch, PendingSheet},
+    recovery_code_factory::RecoveryCodeFactory,
     recovery_code_rules::{RecoveryCodeRules, Typo},
     session::Session,
     sheet_layout::SheetLayout,
@@ -58,7 +59,7 @@ impl RecoveryInteractors {
     /// If the household is locked.
     pub fn create_recovery_sheet(&mut self) -> RecoverySheet {
         let digits = SecretProvider::draw_recovery_digits();
-        let code = RecoveryCodeRules::build_recovery_code(digits.as_slice());
+        let code = RecoveryCodeFactory::create(digits.as_slice());
         let now = ClockProvider::read_clock();
         let open = self.session.read_open_household();
         let wrap = KeyWrapper::wrap_with_recovery_code(&code, &open.keyring.family_key, now);
