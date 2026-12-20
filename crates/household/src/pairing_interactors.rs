@@ -413,6 +413,15 @@ mod tests {
     }
 
     #[test]
+    fn debug_output_names_the_type() {
+        let listeners = PairingListeners {
+            on_join_request: Arc::new(drop),
+            on_join_answer: Arc::new(drop),
+        };
+        assert_eq!(format!("{listeners:?}"), "PairingListeners");
+    }
+
+    #[test]
     fn founded_household_shows_its_one_device_as_this_one() {
         let (host, _) = pages();
         let shown = host.page.show_devices();

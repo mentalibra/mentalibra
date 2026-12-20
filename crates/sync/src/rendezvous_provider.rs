@@ -167,7 +167,7 @@ impl RendezvousProvider {
             else {
                 return;
             };
-            let deadline = Instant::now() + reach_for(&network);
+            let deadline = Instant::now() + network.wait_at_most(REACH_FOR);
             match reach(&endpoint, host, &request, deadline).await {
                 Some((connection, answer)) => {
                     let _ = sent.send(());
@@ -233,16 +233,6 @@ impl WaitingPeer {
         {
             warn!("the answer to a join request was not delivered");
         }
-    }
-}
-
-/// The device with the code tries for a while; the other one may still be
-/// getting ready.
-const fn reach_for(network: &Network) -> Duration {
-    match network {
-        Network::Everywhere => REACH_FOR,
-        #[cfg(any(test, feature = "test-data"))]
-        Network::Loopback(_) => Duration::from_secs(2),
     }
 }
 

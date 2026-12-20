@@ -1,8 +1,8 @@
 //! What every connection between two devices needs.
 
-use std::{future::Future, sync::mpsc};
+use std::{future::Future, sync::mpsc, time::Duration};
 
-use iroh::{Endpoint, RelayMode, RelayUrl, SecretKey, endpoint::presets};
+use iroh::{Endpoint, RelayMode, RelayUrl, SecretKey, dns::DnsResolver, endpoint::presets};
 use iroh_mdns_address_lookup::MdnsAddressLookup;
 use mentalibra_store::keys::Secret;
 use tokio::runtime::Runtime;
@@ -19,6 +19,16 @@ pub enum Network {
 }
 
 impl Network {
+    /// How long to wait for something that may take up to `time`. On this
+    /// computer everything answers at once or never.
+    pub fn wait_at_most(&self, time: Duration) -> Duration {
+        match self {
+            Self::Everywhere => time,
+            #[cfg(any(test, feature = "test-data"))]
+            Self::Loopback(_) => time.min(Duration::from_secs(2)),
+        }
+    }
+
     /// An endpoint for one protocol. Only a device that should be found is
     /// announced in the local network.
     pub async fn bind(
@@ -32,6 +42,7 @@ impl Network {
             Self::Everywhere => {
                 Endpoint::builder(presets::N0)
                     .relay_mode(relays)
+                    .dns_resolver(system_dns())
                     .secret_key(key)
                     .alpns(vec![alpn.to_vec()])
                     .bind()
@@ -61,6 +72,15 @@ impl Network {
         }
         Some(endpoint)
     }
+}
+
+/// Only the name servers of this device. Without this, iroh would also ask
+/// public ones when they fail, Google's among them (ADR 0007).
+fn system_dns() -> DnsResolver {
+    DnsResolver::builder()
+        .with_system_defaults()
+        .disable_fallback()
+        .build()
 }
 
 /// Finds devices in the same network without the internet (mDNS). Devices
@@ -147,6 +167,22 @@ impl Drop for Background {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_tests_on_this_computer_wait_shorter() {
+        let (short, long) = (Duration::from_secs(1), Duration::from_secs(60));
+        assert_eq!(Network::Everywhere.wait_at_most(long), long);
+        let loopback = Network::Loopback(Default::default());
+        assert_eq!(loopback.wait_at_most(long), Duration::from_secs(2));
+        assert_eq!(loopback.wait_at_most(short), short);
+    }
+
+    #[test]
+    fn no_public_name_server_is_asked() {
+        let google = "8.8.8.8";
+        assert!(format!("{:?}", DnsResolver::new()).contains(google));
+        assert!(!format!("{:?}", system_dns()).contains(google));
+    }
 
     #[test]
     fn household_relays_replace_the_default_ones() {

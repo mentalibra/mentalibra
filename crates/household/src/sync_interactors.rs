@@ -124,7 +124,6 @@ fn summarize(session: &Session) -> Option<HouseholdSummary> {
 mod tests {
     use std::{
         sync::mpsc::{self, Receiver},
-        thread::sleep,
         time::Duration,
     };
 
@@ -134,7 +133,7 @@ mod tests {
         keys::{JoinApproval, KeyedArea},
         secret_provider::SecretProvider,
     };
-    use mentalibra_sync::sync_peer_provider::test_data::loopback_peers;
+    use mentalibra_sync::sync_peer_provider::test_data::{loopback_peers, try_for_a_while};
 
     use super::*;
     use crate::{
@@ -271,14 +270,11 @@ mod tests {
 
         /// Syncs until every partner that is switched on was reached.
         fn sync_until(&self, is_done: impl Fn() -> bool) {
-            let done = (0..50).any(|_| {
+            try_for_a_while(|| {
                 self.sync.sync_changes(SyncTrigger::Changed);
-                is_done() || {
-                    sleep(Duration::from_millis(50));
-                    false
-                }
-            });
-            assert!(done, "the devices did not sync");
+                is_done().then_some(())
+            })
+            .expect("the devices sync");
         }
     }
 

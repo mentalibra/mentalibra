@@ -127,7 +127,8 @@ impl SyncPeerProvider {
     ) -> Result<Vec<KeyedArea>, NotReachable> {
         let current = self.current().clone();
         let endpoint_key = *endpoint_key;
-        let reach_time = reach_time(&self.network);
+        let reach_time = self.network.wait_at_most(REACH_TIME);
+        let exchange_time = self.network.wait_at_most(EXCHANGE_TIME);
         self.background
             .run(async move {
                 let peer = EndpointId::from_bytes(&endpoint_key).ok()?;
@@ -137,7 +138,7 @@ impl SyncPeerProvider {
                 };
                 let connection = timeout(reach_time, connecting).await.ok()??;
                 let exchange = call(&connection, areas);
-                let changed = timeout(EXCHANGE_TIME, exchange).await.ok()?.ok()?;
+                let changed = timeout(exchange_time, exchange).await.ok()?.ok()?;
                 connection.close(0u32.into(), b"synced");
                 Some(changed)
             })
@@ -151,13 +152,15 @@ impl SyncPeerProvider {
         connection: SyncConnection,
         areas: Vec<KeyedArea>,
     ) -> Vec<KeyedArea> {
+        let reach_time = self.network.wait_at_most(REACH_TIME);
+        let exchange_time = self.network.wait_at_most(EXCHANGE_TIME);
         self.background
             .run(async move {
                 let exchange = answer(&connection.connection, areas);
-                let changed = timeout(EXCHANGE_TIME, exchange).await.ok()?.ok()?;
+                let changed = timeout(exchange_time, exchange).await.ok()?.ok()?;
                 // The calling device closes the connection once it has read
                 // everything.
-                let _ = timeout(REACH_TIME, connection.connection.closed()).await;
+                let _ = timeout(reach_time, connection.connection.closed()).await;
                 Some(changed)
             })
             .unwrap_or_default()
@@ -171,14 +174,6 @@ impl SyncPeerProvider {
 impl Default for SyncPeerProvider {
     fn default() -> Self {
         Self::new()
-    }
-}
-
-const fn reach_time(network: &Network) -> Duration {
-    match network {
-        Network::Everywhere => REACH_TIME,
-        #[cfg(any(test, feature = "test-data"))]
-        Network::Loopback(_) => Duration::from_secs(2),
     }
 }
 
@@ -295,6 +290,11 @@ fn broken(error: impl fmt::Display) -> SyncError {
 /// Devices for tests, also of other crates.
 #[cfg(any(test, feature = "test-data"))]
 pub mod test_data {
+    use std::{
+        thread::sleep,
+        time::{Duration, Instant},
+    };
+
     use iroh::address_lookup::memory::MemoryLookup;
 
     use super::{Network, SyncPeerProvider};
@@ -306,6 +306,19 @@ pub mod test_data {
             .map(|_| SyncPeerProvider::on(Network::Loopback(lookup.clone())))
             .collect()
     }
+
+    /// Repeats what may need a moment, such as an endpoint that is still
+    /// getting ready. Gives up after ten seconds.
+    pub fn try_for_a_while<T>(mut attempt: impl FnMut() -> Option<T>) -> Option<T> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let result = attempt();
+            if result.is_some() || Instant::now() >= deadline {
+                return result;
+            }
+            sleep(Duration::from_millis(50));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -315,7 +328,10 @@ mod tests {
     use automerge::{AutoCommit, ROOT, ReadDoc, transaction::Transactable};
     use mentalibra_store::{keys::AreaKey, secret_provider::SecretProvider};
 
-    use super::{test_data::loopback_peers, *};
+    use super::{
+        test_data::{loopback_peers, try_for_a_while},
+        *,
+    };
 
     /// An area on two devices, with a note of its own on each.
     fn area_on_both(mine: &str, theirs: &str) -> (KeyedArea, KeyedArea) {
@@ -387,14 +403,12 @@ mod tests {
     impl Pair {
         /// Calls until the endpoint of the host is up.
         fn exchange(&self, areas: &[KeyedArea]) -> Vec<KeyedArea> {
-            (0..50)
-                .find_map(|_| {
-                    self.caller
-                        .exchange_areas(&self.host_key, areas.to_vec())
-                        .inspect_err(|_| std::thread::sleep(Duration::from_millis(50)))
-                        .ok()
-                })
-                .expect("the host is reachable")
+            try_for_a_while(|| {
+                self.caller
+                    .exchange_areas(&self.host_key, areas.to_vec())
+                    .ok()
+            })
+            .expect("the host is reachable")
         }
 
         fn answered(&self) -> ([u8; 32], Vec<KeyedArea>) {
@@ -478,13 +492,12 @@ mod tests {
         caller.listen(&caller_secret, &[], Arc::new(drop), Arc::new(|| ()));
         let (area, _) = area_on_both("milk", "bread");
         let host_key = public_key(&host_secret);
-        let asked = (0..50)
-            .find_map(|_| {
-                let result = caller.exchange_areas(&host_key, vec![area.clone()]);
-                assert_eq!(result.unwrap_err(), NotReachable);
-                asked.recv_timeout(Duration::from_millis(100)).ok()
-            })
-            .expect("the host is asked");
+        let asked = try_for_a_while(|| {
+            let result = caller.exchange_areas(&host_key, vec![area.clone()]);
+            assert_eq!(result.unwrap_err(), NotReachable);
+            asked.recv_timeout(Duration::from_millis(100)).ok()
+        })
+        .expect("the host is asked");
         assert_eq!(asked, public_key(&caller_secret));
     }
 
@@ -495,13 +508,13 @@ mod tests {
         pair.exchange(std::slice::from_ref(&area));
         pair.answered();
         pair.host.stop_listening();
-        let is_gone = (0..50).any(|_| {
+        let is_gone = try_for_a_while(|| {
             let result = pair
                 .caller
                 .exchange_areas(&pair.host_key, vec![area.clone()]);
-            result.is_err()
+            result.err()
         });
-        assert!(is_gone);
+        assert_eq!(is_gone, Some(NotReachable));
     }
 
     #[test]
@@ -520,7 +533,8 @@ mod tests {
         let change = |is_added: bool| {
             let current = current.clone();
             let changed = peer.background.run(async move {
-                let endpoint = ready(&current).await?;
+                let ready = timeout(Duration::from_secs(5), ready(&current));
+                let endpoint = ready.await.ok()??;
                 let address = "127.0.0.1:9".parse().ok()?;
                 // Wait until somebody watches.
                 tokio::time::sleep(Duration::from_millis(100)).await;

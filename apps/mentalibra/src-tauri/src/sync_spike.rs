@@ -75,6 +75,13 @@ async fn start(app: AppHandle) -> Result<Spike, String> {
     // n0 defaults: public relays and DNS lookup so that phones on mobile data
     // can find the laptop. Relays only see encrypted QUIC packets.
     let endpoint = Endpoint::builder(presets::N0)
+        .dns_resolver(
+            // No public name servers, see `network.rs` in mentalibra-sync.
+            iroh::dns::DnsResolver::builder()
+                .with_system_defaults()
+                .disable_fallback()
+                .build(),
+        )
         .secret_key(secret_key)
         .bind()
         .await
