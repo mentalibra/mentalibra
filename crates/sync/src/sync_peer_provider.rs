@@ -545,7 +545,8 @@ mod tests {
         let change = |is_added: bool| {
             let current = current.clone();
             let changed = peer.background.run(async move {
-                let endpoint = ready(&current).await?;
+                let ready = timeout(Duration::from_secs(5), ready(&current));
+                let endpoint = ready.await.ok()??;
                 let address = "127.0.0.1:9".parse().ok()?;
                 // Wait until somebody watches.
                 tokio::time::sleep(Duration::from_millis(100)).await;
