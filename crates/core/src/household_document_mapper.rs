@@ -552,6 +552,18 @@ mod tests {
     }
 
     #[test]
+    fn family_area_is_found_wherever_it_is_in_the_list() {
+        let (family, private) = documents();
+        let family_area_id = family.area_id;
+        assert_eq!(
+            Mapper::find_family_area(&[private, family]),
+            Some(family_area_id)
+        );
+        let (_, private) = documents();
+        assert_eq!(Mapper::find_family_area(&[private]), None);
+    }
+
+    #[test]
     #[should_panic(expected = "family document")]
     fn private_documents_alone_hold_no_household() {
         let (_, private) = documents();

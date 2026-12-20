@@ -1,6 +1,6 @@
 //! What every connection between two devices needs.
 
-use std::{future::Future, sync::mpsc};
+use std::{future::Future, sync::mpsc, time::Duration};
 
 use iroh::{Endpoint, RelayMode, RelayUrl, SecretKey, dns::DnsResolver, endpoint::presets};
 use iroh_mdns_address_lookup::MdnsAddressLookup;
@@ -19,6 +19,16 @@ pub enum Network {
 }
 
 impl Network {
+    /// How long to wait for something that may take up to `time`. On this
+    /// computer everything answers at once or never.
+    pub fn wait_at_most(&self, time: Duration) -> Duration {
+        match self {
+            Self::Everywhere => time,
+            #[cfg(any(test, feature = "test-data"))]
+            Self::Loopback(_) => time.min(Duration::from_secs(2)),
+        }
+    }
+
     /// An endpoint for one protocol. Only a device that should be found is
     /// announced in the local network.
     pub async fn bind(
@@ -157,6 +167,15 @@ impl Drop for Background {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_tests_on_this_computer_wait_shorter() {
+        let (short, long) = (Duration::from_secs(1), Duration::from_secs(60));
+        assert_eq!(Network::Everywhere.wait_at_most(long), long);
+        let loopback = Network::Loopback(Default::default());
+        assert_eq!(loopback.wait_at_most(long), Duration::from_secs(2));
+        assert_eq!(loopback.wait_at_most(short), short);
+    }
 
     #[test]
     fn no_public_name_server_is_asked() {
