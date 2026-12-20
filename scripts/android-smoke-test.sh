@@ -83,7 +83,7 @@ adb logcat -c
 adb shell settings put global auto_time 0
 adb shell "date @\$((\$(date +%s) + 1800))"
 job_line="$(adb shell dumpsys jobscheduler | grep -E "JOB .*$pkg/androidx\.work" | head -n 1)"
-job_id="$(echo "$job_line" | sed -nE 's|.*#u[0-9a-z]+/([0-9]+).*|\1|p')"
+job_id="$(echo "$job_line" | sed -nE 's|.*JOB [^ ]*u[0-9]+[a-z]+[0-9]+/([0-9]+):.*|\1|p')"
 namespace="$(echo "$job_line" | grep -oE "androidx\.work\.systemjobscheduler" | head -n 1 || true)"
 echo "Job: $job_line"
 [ -n "$job_id" ] || fail "Android knows no job for the regular sync."
