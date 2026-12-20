@@ -5,6 +5,7 @@ use std::path::Path;
 use mentalibra_core::{
     household::{HouseholdDraft, StoreProblem},
     household_document_mapper::HouseholdDocumentMapper,
+    household_factory::HouseholdFactory,
 };
 use mentalibra_store::{
     area_store::AreaStore,
@@ -109,19 +110,18 @@ impl SetupInteractors {
         };
         let keys = SecretProvider::draw_new_household_keys();
         let now = ClockProvider::read_clock();
-        let documents = HouseholdDocumentMapper::create_household_documents(&draft, &keys.ids, now);
+        let household = HouseholdFactory::create(&draft, &keys.ids, now);
+        let documents =
+            HouseholdDocumentMapper::write_household(keys.ids.family_area_id, &household);
         let keyring =
             self.households
                 .persist_household(pin, &keys.device_keys(), documents.clone())?;
-        let household = HouseholdDocumentMapper::read_household(&documents);
         self.session.open_session(OpenHousehold {
             keyring,
             area_keys: vec![keys.family_key, keys.personal_key],
             documents,
         });
-        Ok(CreateOutcome::Created(SetupRules::summarize_household(
-            &household,
-        )))
+        Ok(CreateOutcome::Created(HouseholdSummary::from(&household)))
     }
 
     /// Opens the household with the app PIN. Slow on purpose.

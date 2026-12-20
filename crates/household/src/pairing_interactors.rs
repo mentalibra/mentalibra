@@ -315,7 +315,7 @@ fn receive_join_approval(pending: &PendingJoinApproval, approval: &JoinApproval)
 }
 
 fn summarize(documents: &[AreaDocument]) -> HouseholdSummary {
-    SetupRules::summarize_household(&HouseholdDocumentMapper::read_household(documents))
+    HouseholdSummary::from(&HouseholdDocumentMapper::read_household(documents))
 }
 
 #[cfg(test)]

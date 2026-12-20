@@ -46,6 +46,7 @@ pub(crate) mod test_data {
     use mentalibra_core::{
         household::{AreaDocument, HouseholdDraft, Timestamp},
         household_document_mapper::HouseholdDocumentMapper,
+        household_factory::HouseholdFactory,
     };
 
     use crate::keys::NewHouseholdKeys;
@@ -54,7 +55,7 @@ pub(crate) mod test_data {
     pub const MEMBER_NAME: &str = "Sample member";
 
     pub fn founding_documents(keys: &NewHouseholdKeys) -> Vec<AreaDocument> {
-        HouseholdDocumentMapper::create_household_documents(
+        let household = HouseholdFactory::create(
             &HouseholdDraft {
                 household_name: HOUSEHOLD_NAME.into(),
                 member_name: MEMBER_NAME.into(),
@@ -64,7 +65,8 @@ pub(crate) mod test_data {
             Timestamp {
                 unix_millis: 1_800_000_000_000,
             },
-        )
+        );
+        HouseholdDocumentMapper::write_household(keys.ids.family_area_id, &household)
     }
 }
 
