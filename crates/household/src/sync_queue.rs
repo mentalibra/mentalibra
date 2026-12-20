@@ -88,7 +88,8 @@ impl SyncRequests {
 mod tests {
     use super::*;
 
-    const LONG: Duration = Duration::from_secs(60);
+    /// Longer than any test takes, so reaching it means waiting in vain.
+    const LONG: Duration = Duration::from_secs(10);
 
     fn queue(after_change: Duration, without_trigger: Duration) -> (SyncQueue, SyncRequests) {
         SyncQueue::new(SyncPauses {
@@ -124,6 +125,7 @@ mod tests {
     #[test]
     fn other_triggers_do_not_wait_for_changes() {
         let (queue, requests) = queue(LONG, LONG);
+        let started = Instant::now();
         queue.add(SyncTrigger::Started);
         assert_eq!(requests.wait_for_next(), Some(SyncTrigger::Started));
         queue.add(SyncTrigger::Changed);
@@ -132,6 +134,7 @@ mod tests {
             requests.wait_for_next(),
             Some(SyncTrigger::NetworkAvailable)
         );
+        assert!(started.elapsed() < LONG);
     }
 
     #[test]
