@@ -94,6 +94,13 @@ pub struct DevicePublicKeys {
     pub sealing: [u8; 32],
 }
 
+/// What a new device sends to the one that invited it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JoinRequest {
+    pub device_name: String,
+    pub public_keys: DevicePublicKeys,
+}
+
 /// The readable state of a household, taken from its family document.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Household {
@@ -104,6 +111,9 @@ pub struct Household {
     pub devices: Vec<Device>,
     /// The private area of each member. The family area is not listed.
     pub areas: Vec<Area>,
+    /// Relays that help the devices reach each other. Empty means the
+    /// default ones.
+    pub relay_urls: Vec<String>,
     /// Set once a recovery sheet was confirmed.
     pub recovery: Option<RecoveryWrap>,
 }

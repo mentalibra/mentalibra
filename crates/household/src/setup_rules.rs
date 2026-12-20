@@ -109,6 +109,7 @@ mod tests {
             members: vec![member(1, "Alex"), member(2, "Robin")],
             devices: Vec::new(),
             areas: Vec::new(),
+            relay_urls: Vec::new(),
             recovery,
         }
     }

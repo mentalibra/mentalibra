@@ -1,10 +1,10 @@
 //! Which devices belong to the household, and whose they are.
 
-use mentalibra_core::household::{DeviceId, Household};
+use mentalibra_core::household::{Device, DeviceId, Household};
 
 use crate::dialog::DeviceSummary;
 
-/// Turns the devices of a household into what the page shows.
+/// Reads the devices of a household.
 #[derive(Debug)]
 pub struct HouseholdDevices;
 
@@ -28,13 +28,20 @@ impl HouseholdDevices {
             })
             .collect()
     }
+
+    /// The device that proved this endpoint key. Only such devices may
+    /// connect; anybody else is a stranger.
+    pub fn find<'a>(household: &'a Household, endpoint_key: &[u8; 32]) -> Option<&'a Device> {
+        household
+            .devices
+            .iter()
+            .find(|device| device.public_keys.endpoint == *endpoint_key)
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use mentalibra_core::household::{
-        Device, DevicePublicKeys, HouseholdId, Member, MemberId, Timestamp,
-    };
+    use mentalibra_core::household::{DevicePublicKeys, HouseholdId, Member, MemberId, Timestamp};
 
     use super::*;
 
@@ -67,6 +74,7 @@ mod tests {
             members,
             devices,
             areas: Vec::new(),
+            relay_urls: Vec::new(),
             recovery: None,
         }
     }
@@ -98,6 +106,15 @@ mod tests {
         let listed =
             HouseholdDevices::list(&household(vec![alex], vec![phone.clone()]), phone.device_id);
         assert_eq!(listed, [summary(&phone, "", true)]);
+    }
+
+    #[test]
+    fn only_devices_of_the_household_are_found() {
+        let alex = member(1, "Alex");
+        let (phone, laptop) = (device(3, &alex, "Phone"), device(4, &alex, "Laptop"));
+        let all = household(vec![alex], vec![phone, laptop.clone()]);
+        assert_eq!(HouseholdDevices::find(&all, &[4; 32]), Some(&laptop));
+        assert_eq!(HouseholdDevices::find(&all, &[5; 32]), None);
     }
 
     #[test]

@@ -10,6 +10,7 @@
 //!   members    { <id>: { name } }       created_at
 //!   devices    { <id>: { member_id, name, endpoint_key, sealing_key } }
 //!   areas      { <id>: { member_id } }
+//!   relays     { <url>: true }
 //!   recovery   { id, area_id, key_version, salt, nonce, wrapped_key,
 //!                proof_key, created_at }
 //! ```
@@ -27,6 +28,8 @@ pub(crate) const HOUSEHOLD: &str = "household";
 pub(crate) const MEMBERS: &str = "members";
 pub(crate) const DEVICES: &str = "devices";
 pub(crate) const AREAS: &str = "areas";
+
+pub(crate) const RELAYS: &str = "relays";
 
 pub(crate) const RECOVERY: &str = "recovery";
 
