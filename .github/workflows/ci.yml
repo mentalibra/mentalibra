@@ -86,7 +86,9 @@ jobs:
         run: |
           git diff "origin/${{ github.base_ref }}...HEAD" -- 'crates/**/*.rs' > pr.diff
           if [ ! -s pr.diff ]; then echo "No Rust code changed in crates/."; exit 0; fi
-          cargo mutants --in-diff pr.diff --no-shuffle -vV
+          # Without --cap-lints, RUSTFLAGS above turns every unused variable into
+          # an error. Most mutants then never build and are not tested at all.
+          cargo mutants --in-diff pr.diff --no-shuffle -vV --cap-lints=true
       - uses: actions/upload-artifact@v7
         if: always()
         with:
