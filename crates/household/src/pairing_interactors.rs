@@ -3,7 +3,7 @@
 use mentalibra_core::household_document_mapper::HouseholdDocumentMapper;
 
 use crate::{
-    dialog::{DeviceSummary, ShareableInvitation},
+    dialog::{DeviceSummary, ShareableHouseholdInvitation},
     household_devices::HouseholdDevices,
     household_invitation_rules::HouseholdInvitationRules,
     household_invitations::HouseholdInvitations,
@@ -40,13 +40,13 @@ impl PairingInteractors {
     }
 
     /// Invites another device of the member who uses this one.
-    pub fn invite_own_device(&self) -> ShareableInvitation {
+    pub fn invite_own_device(&self) -> ShareableHouseholdInvitation {
         let purpose = HouseholdInvitationRules::plan_own_device();
         self.household_invitations.create(purpose)
     }
 
     /// Invites somebody who is not in the household yet.
-    pub fn invite_person(&self, name: &str) -> ShareableInvitation {
+    pub fn invite_person(&self, name: &str) -> ShareableHouseholdInvitation {
         let purpose = HouseholdInvitationRules::plan_new_person(name);
         self.household_invitations.create(purpose)
     }
