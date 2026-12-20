@@ -42,7 +42,7 @@ serde_json.workspace = true
 
 [target.'cfg(target_os = "android")'.dependencies]
 # The versions that Tauri and the key store use.
-jni = "0.21"
+jni = "0.22"
 ndk-context = "0.1"
 
 [features]
