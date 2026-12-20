@@ -8,6 +8,9 @@ exclude_re = [
   # One version per operating system; tests only ever build one of them. The
   # Windows version is covered by a test that runs on Windows.
   "replace system_store ",
+  # Opens multicast sockets in the local network. Tests stay on loopback, so
+  # this is checked on real devices.
+  "search_local_network",
   # Returns the default record already, so this mutant changes nothing.
   "replace PinAttempts::forget_attempts -> PinAttemptRecord with Default::default\\(\\)",
 ]

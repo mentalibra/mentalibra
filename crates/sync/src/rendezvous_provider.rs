@@ -34,7 +34,7 @@ const ALPN: &[u8] = b"mentalibra/pairing/1";
 const KEY_PURPOSE: &[u8] = b"mentalibra rendezvous endpoint v1";
 
 /// More than any name needs.
-const REQUEST_LIMIT: usize = 4 * 1024;
+const REQUEST_LIMIT: usize = 4_096;
 
 /// Room for the family and private area of a household after many years.
 const ANSWER_LIMIT: usize = 64 * 1024 * 1024;
@@ -313,11 +313,7 @@ impl Network {
         match self {
             Self::Everywhere => search_local_network(&endpoint, side),
             #[cfg(test)]
-            Self::Loopback(lookup) if side == Side::Inviting => {
-                lookup.add_endpoint_info(endpoint.addr());
-            }
-            #[cfg(test)]
-            Self::Loopback(_) => {}
+            Self::Loopback(lookup) => lookup.add_endpoint_info(endpoint.addr()),
         }
         Some(endpoint)
     }
@@ -537,7 +533,7 @@ mod tests {
 
     /// Fails instead of hanging.
     fn next<T>(receiver: &mpsc::Receiver<T>) -> T {
-        receiver.recv_timeout(Duration::from_secs(20)).unwrap()
+        receiver.recv_timeout(Duration::from_secs(5)).unwrap()
     }
 
     fn assert_rejected(answers: &mpsc::Receiver<JoinApproval>) {
@@ -624,6 +620,26 @@ mod tests {
             Reception::Held,
         );
         assert_rejected(&answers);
+    }
+
+    #[test]
+    fn new_invitation_replaces_one_that_is_still_opening() {
+        let (host, guest, _) = devices();
+        let old = SecretProvider::draw_invitation_secret();
+        let new = SecretProvider::draw_invitation_secret();
+        open(&host, &old, Reception::Held);
+        let requests = open(&host, &new, Reception::Held);
+        join(&guest, &new, &joining_device("Laptop")).unwrap();
+        next(&requests);
+        assert!(join(&guest, &old, &joining_device("Tablet")).is_err());
+    }
+
+    #[test]
+    fn provider_may_be_dropped_inside_another_runtime() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        runtime.block_on(async { drop(RendezvousProvider::new()) });
     }
 
     #[test]
