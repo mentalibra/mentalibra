@@ -19,6 +19,14 @@ impl OpenHouseholdInvitations {
             .unwrap_or_else(PoisonError::into_inner) = Some(invitation);
     }
 
+    /// Ends the invitation. Its code is worthless from now on.
+    pub fn close_invitation(&self) {
+        *self
+            .invitation
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
     /// The open invitation. It may have expired in the meantime.
     pub fn read_open_invitation(&self) -> Option<HouseholdInvitation> {
         self.invitation
@@ -52,5 +60,7 @@ mod tests {
         assert_eq!(open.read_open_invitation(), Some(first));
         open.clone().remember_invitation(second.clone());
         assert_eq!(open.read_open_invitation(), Some(second));
+        open.close_invitation();
+        assert_eq!(open.read_open_invitation(), None);
     }
 }

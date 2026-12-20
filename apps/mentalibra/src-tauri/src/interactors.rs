@@ -1,13 +1,16 @@
 //! Gives the commands access to the interactors.
 
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use mentalibra_household::{
-    open_household_invitations::OpenHouseholdInvitations, pairing_interactors::PairingInteractors,
-    private_interactors::PrivateInteractors, recovery_interactors::RecoveryInteractors,
-    session::Session, setup_interactors::SetupInteractors,
+    pairing_interactors::{PairingInteractors, PairingListeners},
+    private_interactors::PrivateInteractors,
+    recovery_interactors::RecoveryInteractors,
+    session::Session,
+    setup_interactors::SetupInteractors,
 };
 use mentalibra_store::keystore_provider::KeystoreProvider;
+use mentalibra_sync::rendezvous_provider::RendezvousProvider;
 use tauri::{AppHandle, Manager};
 
 /// The interactors of every page, sharing one session.
@@ -32,8 +35,22 @@ impl Interactors {
             setup: SetupInteractors::new(&folder, keystore.clone(), session.clone()),
             recovery: RecoveryInteractors::new(&folder, session.clone()),
             private: PrivateInteractors::new(&folder, keystore, session.clone()),
-            pairing: PairingInteractors::new(OpenHouseholdInvitations::default(), session),
+            pairing: PairingInteractors::new(
+                &folder,
+                session,
+                RendezvousProvider::new(),
+                pairing_listeners(),
+            ),
         }
+    }
+}
+
+/// The pages neither invite nor join yet, so nothing arrives. They start to
+/// listen once a new device can finish joining (#68).
+fn pairing_listeners() -> PairingListeners {
+    PairingListeners {
+        on_join_request: Arc::new(|_| {}),
+        on_join_answer: Arc::new(|_| {}),
     }
 }
 
