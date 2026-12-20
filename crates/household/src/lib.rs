@@ -1,6 +1,7 @@
 //! What the app can do with a household. Knows nothing about the UI.
 
 pub mod area_changes;
+mod check_digit;
 pub mod clock_provider;
 pub mod device_sync;
 pub mod dialog;
@@ -8,10 +9,13 @@ pub mod family_key_rotation;
 mod family_keys;
 pub mod household_devices;
 pub mod household_invitation_codec;
+pub mod household_invitation_factory;
 pub mod household_invitation_rules;
 pub mod household_invitations;
 mod household_summary_mapping;
 pub mod join_approval_envelope;
+pub mod join_request_factory;
+mod join_request_summary_mapping;
 pub mod join_rules;
 pub mod key_rotation_rules;
 pub mod open_household_invitations;
@@ -23,6 +27,7 @@ pub mod pin_attempts;
 pub mod private_area;
 pub mod private_interactors;
 pub mod qr_code;
+pub mod recovery_code_factory;
 pub mod recovery_code_rules;
 pub mod recovery_interactors;
 pub mod session;

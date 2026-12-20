@@ -25,9 +25,11 @@ use crate::{
     family_key_rotation::{FamilyKeyRotation, RotationProblem},
     household_devices::HouseholdDevices,
     household_invitation_codec::HouseholdInvitationCodec,
+    household_invitation_factory::HouseholdInvitationFactory,
     household_invitation_rules::{HouseholdInvitationPurpose, HouseholdInvitationRules},
     household_invitations::HouseholdInvitations,
     join_approval_envelope::JoinApprovalEnvelope,
+    join_request_factory::JoinRequestFactory,
     join_rules::JoinRules,
     open_household_invitations::OpenHouseholdInvitations,
     pending_join_approval::PendingJoinApproval,
@@ -193,7 +195,7 @@ impl PairingInteractors {
     /// # Panics
     /// If the household is not open.
     pub fn invite_own_device(&self) -> ShareableHouseholdInvitation {
-        self.invite(HouseholdInvitationRules::plan_own_device())
+        self.invite(HouseholdInvitationFactory::create_for_own_device())
     }
 
     /// Invites somebody who is not in the household yet.
@@ -201,7 +203,7 @@ impl PairingInteractors {
     /// # Panics
     /// If the household is not open.
     pub fn invite_person(&self, name: &str) -> ShareableHouseholdInvitation {
-        self.invite(HouseholdInvitationRules::plan_new_person(name))
+        self.invite(HouseholdInvitationFactory::create_for_person(name))
     }
 
     /// Asks the inviting device to let this one in. Takes up to half a minute
@@ -211,7 +213,7 @@ impl PairingInteractors {
             return JoinOutcome::InvalidCode;
         };
         let device_secrets = SecretProvider::draw_device_secrets();
-        let device = JoinRules::compose_join_request(device_secrets, device_name);
+        let device = JoinRequestFactory::create(device_secrets, device_name);
         self.pending_join_approval
             .hold_joining_device(device.clone());
         let pending = self.pending_join_approval.clone();
@@ -338,7 +340,7 @@ fn receive_join_request(
     let now = ClockProvider::read_clock();
     let valid = HouseholdInvitationRules::check_invitation(&invitation, now).ok()?;
     let waiting = waiting_request.hold(request, valid.purpose.clone()).ok()?;
-    Some(JoinRules::summarize_join_request(&waiting))
+    Some(JoinRequestSummary::from(&waiting))
 }
 
 /// Keeps an approval until the app PIN is chosen. One that cannot be opened
@@ -815,8 +817,8 @@ mod tests {
         let waiting = WaitingRequest::default();
         let receive = || receive_join_request(&open, &waiting, join_request());
         let invite = |created_at| {
-            open.remember_invitation(HouseholdInvitationRules::create_invitation(
-                HouseholdInvitationRules::plan_own_device(),
+            open.remember_invitation(HouseholdInvitationFactory::create(
+                HouseholdInvitationFactory::create_for_own_device(),
                 SecretProvider::draw_invitation_secret(),
                 created_at,
             ));
@@ -915,7 +917,7 @@ mod tests {
     fn altered_or_foreign_approval_counts_as_a_rejection() {
         let (host, _) = pages();
         let secrets = SecretProvider::draw_device_secrets();
-        let joining = JoinRules::compose_join_request(secrets, "Laptop");
+        let joining = JoinRequestFactory::create(secrets, "Laptop");
         let waiting = WaitingRequest::default()
             .hold(
                 joining.request.clone(),
@@ -957,7 +959,7 @@ mod tests {
         ] {
             assert!(!receive(&altered), "{what}");
         }
-        pending.hold_joining_device(JoinRules::compose_join_request(
+        pending.hold_joining_device(JoinRequestFactory::create(
             SecretProvider::draw_device_secrets(),
             "Tablet",
         ));
@@ -975,7 +977,7 @@ mod tests {
         guest
             .page
             .pending_join_approval
-            .hold_joining_device(JoinRules::compose_join_request(
+            .hold_joining_device(JoinRequestFactory::create(
                 SecretProvider::draw_device_secrets(),
                 "Laptop",
             ));
