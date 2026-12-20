@@ -15,6 +15,7 @@ pub mod pending_join_approval;
 pub mod pending_sheet;
 pub mod personal_key;
 pub mod pin_attempts;
+pub mod private_area;
 pub mod private_interactors;
 pub mod qr_code;
 pub mod recovery_code_rules;

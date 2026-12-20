@@ -10,7 +10,7 @@ use zeroize::Zeroizing;
 use crate::{
     aead::{self, NONCE_LENGTH},
     keys::{
-        AreaKey, Keyring, NewHouseholdKeys, PinAttemptRecord, PinKey, PinParameters, PinWrappedKey,
+        AreaKey, DeviceKeys, Keyring, PinAttemptRecord, PinKey, PinParameters, PinWrappedKey,
         Secret, WrappedKey,
     },
     secret_provider::draw_bytes,
@@ -38,17 +38,17 @@ pub struct WrongCode;
 pub struct KeyWrapper;
 
 impl KeyWrapper {
-    /// The keyring of the founding device, with the personal key wrapped.
+    /// The keyring of a device, with the personal key wrapped.
     pub fn assemble_keyring(
         pin_key: &PinKey,
         pin_parameters: PinParameters,
-        keys: &NewHouseholdKeys,
+        keys: &DeviceKeys,
     ) -> Keyring {
         let personal = &keys.personal_key;
         let header = header(PIN_CONTEXT, personal.area_id, personal.version);
         let (nonce, ciphertext) = aead::seal(&pin_key.0, &header, personal.secret.expose());
         Keyring {
-            device_id: keys.ids.device_id,
+            device_id: keys.device_id,
             device_secrets: keys.device_secrets.clone(),
             family_key: keys.family_key.clone(),
             personal_key_wrapped: PinWrappedKey {
@@ -231,7 +231,10 @@ mod tests {
     use mentalibra_core::household::CodeLine;
 
     use super::*;
-    use crate::{pin_key_deriver::test_data::cheap_parameters, secret_provider::SecretProvider};
+    use crate::{
+        keys::NewHouseholdKeys, pin_key_deriver::test_data::cheap_parameters,
+        secret_provider::SecretProvider,
+    };
 
     fn pin_key() -> PinKey {
         PinKey(Secret::new(draw_bytes()))
@@ -239,7 +242,8 @@ mod tests {
 
     fn keyring(pin_key: &PinKey) -> (NewHouseholdKeys, Keyring) {
         let keys = SecretProvider::draw_new_household_keys();
-        let keyring = KeyWrapper::assemble_keyring(pin_key, cheap_parameters(), &keys);
+        let keyring =
+            KeyWrapper::assemble_keyring(pin_key, cheap_parameters(), &keys.device_keys());
         (keys, keyring)
     }
 

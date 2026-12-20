@@ -30,7 +30,6 @@ impl SetupRules {
             member_name: draft.member_name.trim().to_owned(),
             device_name: draft.device_name.trim().to_owned(),
         };
-        let digits = pin.chars().filter(char::is_ascii_digit).count();
         let problems: Vec<_> = [
             (
                 draft.household_name.is_empty(),
@@ -44,7 +43,7 @@ impl SetupRules {
                 draft.device_name.is_empty(),
                 InputProblem::DeviceNameMissing,
             ),
-            (digits < MIN_PIN_DIGITS, InputProblem::PinTooShort),
+            (Self::check_pin(pin).is_err(), InputProblem::PinTooShort),
         ]
         .into_iter()
         .filter_map(|(is_wrong, problem)| is_wrong.then_some(problem))
@@ -53,6 +52,15 @@ impl SetupRules {
             Ok(draft)
         } else {
             Err(problems)
+        }
+    }
+
+    /// Whether the app PIN is long enough.
+    pub fn check_pin(pin: &str) -> Result<(), InputProblem> {
+        if pin.chars().filter(char::is_ascii_digit).count() < MIN_PIN_DIGITS {
+            Err(InputProblem::PinTooShort)
+        } else {
+            Ok(())
         }
     }
 

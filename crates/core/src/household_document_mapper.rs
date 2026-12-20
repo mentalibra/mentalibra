@@ -35,7 +35,7 @@ impl HouseholdDocumentMapper {
         let household = Self::build_household_record(draft, ids, now);
         vec![
             Self::create_family_document(ids.family_area_id, &household),
-            Self::create_private_document(ids, now),
+            Self::create_private_document(ids.private_area_id, ids.member_id, now),
         ]
     }
 
@@ -99,16 +99,15 @@ impl HouseholdDocumentMapper {
         family
     }
 
-    /// The empty private document of the founding member.
-    fn create_private_document(ids: &NewHouseholdIds, now: Timestamp) -> AreaDocument {
-        let mut private = create_area(ids.private_area_id, schema::KIND_PRIVATE);
+    /// The empty private document of a member.
+    pub fn create_private_document(
+        area_id: AreaId,
+        member_id: MemberId,
+        now: Timestamp,
+    ) -> AreaDocument {
+        let mut private = create_area(area_id, schema::KIND_PRIVATE);
         let document = &mut private.document;
-        put(
-            document,
-            &ROOT,
-            schema::MEMBER_ID,
-            ids.member_id.to_string(),
-        );
+        put(document, &ROOT, schema::MEMBER_ID, member_id.to_string());
         put(document, &ROOT, schema::CREATED_AT, now.unix_millis);
         private
     }
@@ -155,6 +154,20 @@ impl HouseholdDocumentMapper {
     pub fn add_device(mut area: AreaDocument, device: &Device) -> AreaDocument {
         put_device(&mut area.document, device);
         area
+    }
+
+    /// Records in the family document whose private area this is.
+    pub fn add_area(mut area: AreaDocument, private: &Area) -> AreaDocument {
+        put_area(&mut area.document, private);
+        area
+    }
+
+    /// Which of the documents is the family document, if there is one.
+    pub fn find_family_area(areas: &[AreaDocument]) -> Option<AreaId> {
+        areas
+            .iter()
+            .find(|area| household_in(&area.document).is_some())
+            .map(|area| area.area_id)
     }
 
     /// Makes a recovery sheet the valid one in the family document.

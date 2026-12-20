@@ -43,6 +43,28 @@ pub struct NewHouseholdKeys {
     pub personal_key: AreaKey,
 }
 
+impl NewHouseholdKeys {
+    /// What the founding device keeps of them.
+    pub fn device_keys(&self) -> DeviceKeys {
+        DeviceKeys {
+            device_id: self.ids.device_id,
+            device_secrets: self.device_secrets.clone(),
+            family_key: self.family_key.clone(),
+            personal_key: self.personal_key.clone(),
+        }
+    }
+}
+
+/// What a device needs for its keyring, whether it founded the household or
+/// joined it.
+#[derive(Debug, Clone)]
+pub struct DeviceKeys {
+    pub device_id: DeviceId,
+    pub device_secrets: DeviceSecrets,
+    pub family_key: AreaKey,
+    pub personal_key: AreaKey,
+}
+
 /// The secret halves of a device's two key pairs.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeviceSecrets {
