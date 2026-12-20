@@ -556,6 +556,15 @@ mod tests {
     }
 
     #[test]
+    fn household_from_before_the_relay_list_still_works() {
+        let (mut family, _) = documents();
+        family.document.delete(ROOT, schema::RELAYS).unwrap();
+        assert_eq!(relays_of(&family), urls(&[]));
+        let family = Mapper::replace_relays(family, &urls(&["a"]));
+        assert_eq!(relays_of(&family), urls(&["a"]));
+    }
+
+    #[test]
     fn relays_added_on_two_devices_are_both_kept() {
         let (mut family, _) = documents();
         let other = Mapper::replace_relays(stored_copy(&mut family), &urls(&["b"]));
