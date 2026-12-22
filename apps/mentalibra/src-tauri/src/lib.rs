@@ -55,6 +55,7 @@ pub fn run() {
             pairing::join_with_code,
             pairing::reject_join,
             pairing::show_devices,
+            pairing::remove_device,
             private::lock_private_area,
             private::open_private_area,
             recovery::create_recovery_sheet,

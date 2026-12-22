@@ -1,13 +1,13 @@
 //! Which devices belong to the household, and whose they are.
 
 use mentalibra_core::{
-    household::{Device, DeviceId, Household, JoiningIds},
+    household::{Device, DeviceId, DeviceRemoval, Household, JoiningIds, Timestamp},
     household_document_mapper::HouseholdDocumentMapper,
 };
 use mentalibra_store::keys::KeyedArea;
 
 use crate::{
-    dialog::DeviceSummary, join_rules::JoinRules, session::OpenHousehold,
+    device_factory::DeviceFactory, dialog::DeviceSummary, session::OpenHousehold,
     waiting_request::WaitingJoin,
 };
 
@@ -22,6 +22,7 @@ impl HouseholdDevices {
         household
             .devices
             .iter()
+            .filter(|device| device.removal.is_none())
             .map(|device| DeviceSummary {
                 device_id: device.device_id.to_string(),
                 device_name: device.name.clone(),
@@ -50,7 +51,7 @@ impl HouseholdDevices {
             .find(|device| device.device_id == open.keyring.device_id)
             .expect("this device belongs to its household")
             .member_id;
-        let (member, device) = JoinRules::plan_entries(waiting, ids, inviting_member);
+        let (member, device) = DeviceFactory::create(waiting, ids, inviting_member);
         let mut area = open.into_family_area();
         if let Some(member) = member {
             area.document = HouseholdDocumentMapper::write_member(area.document, &member);
@@ -59,13 +60,46 @@ impl HouseholdDevices {
         (area, device)
     }
 
+    /// Marks another active device as removed by the current device's member.
+    pub fn remove(
+        household: &Household,
+        this_device: DeviceId,
+        target: DeviceId,
+        now: Timestamp,
+    ) -> Option<Device> {
+        if this_device == target {
+            return None;
+        }
+        let mut active = household
+            .devices
+            .iter()
+            .filter(|device| device.removal.is_none());
+        let this = active
+            .clone()
+            .find(|device| device.device_id == this_device)?;
+        let mut removed = active.find(|device| device.device_id == target)?.clone();
+        removed.removal = Some(DeviceRemoval {
+            removed_at: now,
+            removed_by: this.member_id,
+        });
+        Some(removed)
+    }
+
+    /// Whether the device belongs to the household and was not removed.
+    pub fn is_active(household: &Household, device_id: DeviceId) -> bool {
+        household
+            .devices
+            .iter()
+            .any(|device| device.device_id == device_id && device.removal.is_none())
+    }
+
     /// The device that proved this endpoint key. Only such devices may
     /// connect; anybody else is a stranger.
     pub fn find<'a>(household: &'a Household, endpoint_key: &[u8; 32]) -> Option<&'a Device> {
         household
             .devices
             .iter()
-            .find(|device| device.public_keys.endpoint == *endpoint_key)
+            .find(|device| device.removal.is_none() && device.public_keys.endpoint == *endpoint_key)
     }
 }
 
@@ -86,6 +120,7 @@ mod tests {
         Device {
             device_id: DeviceId::from_bytes([number; 16]),
             member_id: owner.member_id,
+            removal: None,
             name: name.into(),
             public_keys: DevicePublicKeys {
                 endpoint: [number; 32],

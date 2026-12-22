@@ -22,6 +22,7 @@ use serde::Serialize;
 use crate::{
     clock_provider::ClockProvider,
     dialog::{HouseholdSummary, InputProblem},
+    family_keys::FamilyKeys,
     personal_key::{PersonalKey, PinCheck},
     session::{OpenHousehold, Session},
     setup_rules::{SetupRules, SetupState},
@@ -90,9 +91,25 @@ impl SetupInteractors {
         // A sync must not save between loading and holding.
         let _saving = self.session.wait_for_saving();
         match self.keyrings.load_keyring() {
-            LoadedKeyring::Found(keyring) => {
-                // An unreadable area is reported once the PIN is typed.
-                let family_area = self.areas.load_area(&keyring.family_key).ok();
+            LoadedKeyring::Found(mut keyring) => {
+                // A restart may land on either side of replacing the family file.
+                let mut family_area = self.areas.load_area(&keyring.family_key).ok();
+                if let Some((new, _)) = &keyring.pending_family_key {
+                    if family_area.is_none() {
+                        family_area = self.areas.load_area(new).ok();
+                        if family_area.is_some() {
+                            keyring = FamilyKeys::only_keep_newest(keyring);
+                        }
+                    } else {
+                        keyring.pending_family_key = None;
+                    }
+                    if family_area.is_some() {
+                        // Both keys on disk also let the next start recover.
+                        if let Err(error) = self.keyrings.rewrite_keyring(&keyring) {
+                            tracing::warn!("could not clean up family keys: {error}");
+                        }
+                    }
+                }
                 self.session.hold_locked_household(keyring, family_area);
                 StartOutcome::Locked
             }
@@ -139,10 +156,10 @@ impl SetupInteractors {
             PinCheck::WrongPin => return Ok(UnlockOutcome::WrongPin),
             PinCheck::Wait(seconds) => return Ok(UnlockOutcome::Wait(seconds)),
         };
-        let keyring = self.session.read_locked_keyring();
-        let area_keys = vec![keyring.family_key.clone(), personal_key];
         // A sync must not save between loading and opening.
         let _saving = self.session.wait_for_saving();
+        let keyring = self.session.read_locked_keyring();
+        let area_keys = vec![keyring.family_key.clone(), personal_key];
         let documents = match self.areas.load_areas(&area_keys) {
             Ok(documents) => documents,
             Err(problem) => return Ok(UnlockOutcome::Unreadable(problem)),
@@ -187,7 +204,7 @@ pub(crate) mod test_data {
 
     pub struct TestDevice {
         pub folder: TempDir,
-        keystore: KeystoreProvider,
+        pub(crate) keystore: KeystoreProvider,
     }
 
     impl TestDevice {

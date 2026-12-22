@@ -19,6 +19,7 @@ use crate::{
 const PIN_CONTEXT: &[u8] = b"mentalibra pin wrap 1";
 const DEVICE_CONTEXT: &[u8] = b"mentalibra device wrap 1";
 const RECOVERY_CONTEXT: &[u8] = b"mentalibra recovery wrap 1";
+const RECOVERY_SEALING_CONTEXT: &[u8] = b"mentalibra recovery sealing 1";
 const PROOF_CONTEXT: &[u8] = b"mentalibra recovery proof 1";
 
 /// The app PIN does not open the personal key.
@@ -59,6 +60,8 @@ impl KeyWrapper {
             },
             pin_parameters,
             pin_attempts: PinAttemptRecord::default(),
+            family_key_author: None,
+            pending_family_key: None,
         }
     }
 
@@ -85,23 +88,37 @@ impl KeyWrapper {
     ///
     /// Anyone can do this: unwrapping does not prove who wrapped the key.
     pub fn wrap_for_device(key: &AreaKey, sealing_public_key: &[u8; 32]) -> WrappedKey {
+        Self::seal_for_device(key, sealing_public_key, false)
+            .expect("legacy wrapping accepts all public keys")
+    }
+
+    /// Wraps a rotated key for a valid receiving device.
+    pub fn wrap_rotated_key(key: &AreaKey, sealing_public_key: &[u8; 32]) -> Option<WrappedKey> {
+        Self::seal_for_device(key, sealing_public_key, true)
+    }
+
+    fn seal_for_device(
+        key: &AreaKey,
+        sealing_public_key: &[u8; 32],
+        require_contribution: bool,
+    ) -> Option<WrappedKey> {
         let recipient = PublicKey::from(*sealing_public_key);
         let ephemeral = StaticSecret::from(draw_bytes::<32>());
         let ephemeral_public = PublicKey::from(&ephemeral);
-        let wrapping_key = derive_wrapping_key(
-            &ephemeral.diffie_hellman(&recipient),
-            &ephemeral_public,
-            &recipient,
-        );
+        let shared = ephemeral.diffie_hellman(&recipient);
+        if require_contribution && !shared.was_contributory() {
+            return None;
+        }
+        let wrapping_key = derive_wrapping_key(&shared, &ephemeral_public, &recipient);
         let header = header(DEVICE_CONTEXT, key.area_id, key.version);
         let (nonce, ciphertext) = aead::seal(&wrapping_key, &header, key.secret.expose());
-        WrappedKey {
+        Some(WrappedKey {
             area_id: key.area_id,
             version: key.version,
             ephemeral_public: ephemeral_public.to_bytes(),
             nonce,
             ciphertext,
-        }
+        })
     }
 
     /// Opens a key wrapped by [`KeyWrapper::wrap_for_device`].
@@ -145,15 +162,44 @@ impl KeyWrapper {
             nonce,
             wrapped_key,
             proof_public_key: derive_proof_public_key(code),
+            sealing_public_key: Some(recovery_public_key(code, sheet_id)),
+            rotated_key: None,
             created_at: now,
         }
     }
 
-    /// Opens a key wrapped by [`KeyWrapper::wrap_with_recovery_code`].
+    /// Upgrades a confirmed legacy sheet without changing the printed digits.
+    pub fn prepare_recovery_wrap(
+        code: &RecoveryCode,
+        wrap: &RecoveryWrap,
+    ) -> Result<RecoveryWrap, WrongCode> {
+        Self::unwrap_with_recovery_code(code, wrap)?;
+        Ok(RecoveryWrap {
+            sealing_public_key: Some(recovery_public_key(code, wrap.sheet_id)),
+            ..wrap.clone()
+        })
+    }
+
+    /// Seals a new family key for whoever holds the already confirmed sheet.
+    pub fn wrap_for_recovery_sheet(key: &AreaKey, sheet: &RecoveryWrap) -> Option<WrappedKey> {
+        Self::wrap_rotated_key(key, sheet.sealing_public_key.as_ref()?)
+    }
+
+    /// Opens the most recent wrapping for this sheet.
     pub fn unwrap_with_recovery_code(
         code: &RecoveryCode,
         wrap: &RecoveryWrap,
     ) -> Result<AreaKey, WrongCode> {
+        if let Some(rotated) = &wrap.rotated_key {
+            if rotated.area_id != wrap.area_id {
+                return Err(WrongCode);
+            }
+            return Self::unwrap_with_device(
+                rotated,
+                &recovery_sealing_secret(code, wrap.sheet_id),
+            )
+            .map_err(|_| WrongCode);
+        }
         let wrapping_key = derive_from_code(code, Some(&wrap.salt), RECOVERY_CONTEXT);
         let header = recovery_header(wrap.sheet_id, wrap.area_id, wrap.key_version);
         let secret =
@@ -186,6 +232,15 @@ fn derive_from_code(code: &RecoveryCode, salt: Option<&[u8]>, context: &[u8]) ->
         .expand(context, key.as_mut())
         .expect("32 bytes are within HKDF's limit");
     Secret::new(*key)
+}
+
+fn recovery_sealing_secret(code: &RecoveryCode, sheet_id: SheetId) -> Secret {
+    derive_from_code(code, Some(&sheet_id.to_bytes()), RECOVERY_SEALING_CONTEXT)
+}
+
+fn recovery_public_key(code: &RecoveryCode, sheet_id: SheetId) -> [u8; 32] {
+    let secret = recovery_sealing_secret(code, sheet_id);
+    PublicKey::from(&StaticSecret::from(*secret.expose())).to_bytes()
 }
 
 /// Lets a new device prove that it knows the code without sending it. Without
@@ -384,6 +439,26 @@ mod tests {
     }
 
     const NOW: Timestamp = Timestamp { unix_millis: 5 };
+
+    #[test]
+    fn legacy_sheet_opens_the_rotated_key_with_the_same_digits() {
+        let keys = SecretProvider::draw_new_household_keys();
+        let code = recovery_code();
+        let mut legacy = KeyWrapper::wrap_with_recovery_code(&code, &keys.family_key, NOW);
+        legacy.sealing_public_key = None;
+        assert!(KeyWrapper::prepare_recovery_wrap(&recovery_code(), &legacy).is_err());
+        let mut prepared = KeyWrapper::prepare_recovery_wrap(&code, &legacy).unwrap();
+        assert_eq!(prepared.sheet_id, legacy.sheet_id);
+        let mut new_key = SecretProvider::draw_personal_key();
+        new_key.area_id = keys.family_key.area_id;
+        new_key.version = keys.family_key.version + 1;
+        prepared.rotated_key = KeyWrapper::wrap_for_recovery_sheet(&new_key, &prepared);
+        let opened = KeyWrapper::unwrap_with_recovery_code(&code, &prepared).unwrap();
+        assert_same_key(&opened, &new_key);
+        assert!(KeyWrapper::unwrap_with_recovery_code(&recovery_code(), &prepared).is_err());
+        prepared.sheet_id = SheetId::from_bytes(draw_bytes());
+        assert!(KeyWrapper::unwrap_with_recovery_code(&code, &prepared).is_err());
+    }
 
     #[test]
     fn only_its_own_code_opens_a_recovery_wrap() {

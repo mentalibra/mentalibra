@@ -169,7 +169,30 @@ pub struct RecoveryWrap {
     pub wrapped_key: Vec<u8>,
     /// Checks a proof that someone holds the sheet (Ed25519).
     pub proof_public_key: [u8; 32],
+    /// The public encryption key derived separately from the same printed code.
+    pub sealing_public_key: Option<[u8; 32]>,
+    /// A more recent wrapping of the family key for this very sheet.
+    pub rotated_key: Option<WrappedKey>,
     pub created_at: Timestamp,
+}
+
+/// An area key sealed for a recipient.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WrappedKey {
+    pub area_id: AreaId,
+    pub version: u32,
+    pub ephemeral_public: [u8; 32],
+    pub nonce: [u8; 24],
+    pub ciphertext: Vec<u8>,
+}
+
+/// A change of family key distributed through the family document.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FamilyKeyUpdate {
+    pub author: DeviceId,
+    pub version: u32,
+    pub devices: Vec<(DeviceId, WrappedKey)>,
+    pub recovery: Option<(SheetId, WrappedKey)>,
 }
 
 /// A person with access to the household.
@@ -186,6 +209,14 @@ pub struct Device {
     pub member_id: MemberId,
     pub name: String,
     pub public_keys: DevicePublicKeys,
+    pub removal: Option<DeviceRemoval>,
+}
+
+/// The record of when a device was removed and by whom.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeviceRemoval {
+    pub removed_at: Timestamp,
+    pub removed_by: MemberId,
 }
 
 /// A private area and its owner.

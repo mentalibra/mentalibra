@@ -3,6 +3,7 @@
 use std::fmt;
 
 use ed25519_dalek::SigningKey;
+pub use mentalibra_core::household::WrappedKey;
 use mentalibra_core::household::{
     AreaDocument, AreaId, DeviceId, DevicePublicKeys, JoinRequest, MemberId, NewHouseholdIds,
     Timestamp,
@@ -173,6 +174,10 @@ pub struct Keyring {
     pub personal_key_wrapped: PinWrappedKey,
     pub pin_parameters: PinParameters,
     pub pin_attempts: PinAttemptRecord,
+    /// The author distinguishes keys from concurrent rotations of the same version.
+    pub family_key_author: Option<DeviceId>,
+    /// Retained across the file replacement so that either file can be opened.
+    pub pending_family_key: Option<(AreaKey, DeviceId)>,
 }
 
 /// Failed PIN attempts since the last right one. Kept in the keyring, so
@@ -189,17 +194,6 @@ pub struct PinAttemptRecord {
 pub struct PinWrappedKey {
     pub area_id: AreaId,
     pub version: u32,
-    pub nonce: [u8; NONCE_LENGTH],
-    pub ciphertext: Vec<u8>,
-}
-
-/// An area key that only one device opens.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WrappedKey {
-    pub area_id: AreaId,
-    pub version: u32,
-    /// Public half of the key pair used for this one wrapping.
-    pub ephemeral_public: [u8; 32],
     pub nonce: [u8; NONCE_LENGTH],
     pub ciphertext: Vec<u8>,
 }

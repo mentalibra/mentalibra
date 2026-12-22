@@ -158,6 +158,27 @@ impl Session {
         open.documents.push(area.document);
     }
 
+    /// Installs the saved family document and its active key together.
+    pub fn install_family_area(&self, keyring: Keyring, area: AreaDocument) {
+        let mut state = self.state();
+        match &mut *state {
+            State::Locked(locked) => {
+                locked.keyring = keyring;
+                locked.documents = vec![area];
+            }
+            State::Open(open) => {
+                let area_id = area.area_id;
+                open.area_keys.retain(|key| key.area_id != area_id);
+                open.area_keys.push(keyring.family_key.clone());
+                open.keyring = keyring;
+                open.documents
+                    .retain(|document| document.area_id != area_id);
+                open.documents.push(area);
+            }
+            State::Empty => panic!("a family area belongs to a loaded household"),
+        }
+    }
+
     /// Drops every area but the family area, keys included. Does nothing
     /// while the household is locked.
     pub fn forget_private_area(&self) {

@@ -56,6 +56,14 @@ impl SecretProvider {
         }
     }
 
+    /// Draws a new independent key for an existing area.
+    pub fn draw_rotated_key(area_id: AreaId, version: u32) -> AreaKey {
+        AreaKey {
+            version,
+            ..draw_area_key(area_id)
+        }
+    }
+
     /// The key of a private area that does not exist yet.
     pub fn draw_personal_key() -> AreaKey {
         draw_area_key(AreaId::from_bytes(draw_bytes()))
@@ -123,6 +131,15 @@ mod tests {
     use ed25519_dalek::SigningKey;
 
     use super::*;
+
+    #[test]
+    fn a_rotated_key_keeps_its_area_and_version_but_not_its_secret() {
+        let area_id = AreaId::from_bytes([7; 16]);
+        let one = SecretProvider::draw_rotated_key(area_id, 5);
+        let two = SecretProvider::draw_rotated_key(area_id, 5);
+        assert_eq!((one.area_id, one.version), (area_id, 5));
+        assert_ne!(one.secret.expose(), two.secret.expose());
+    }
 
     #[test]
     fn each_digit_has_the_same_number_of_bytes() {

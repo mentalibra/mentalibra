@@ -25,7 +25,7 @@ impl SyncRules {
         household
             .devices
             .iter()
-            .filter(|device| device.device_id != this_device)
+            .filter(|device| device.removal.is_none() && device.device_id != this_device)
             .map(|device| describe_partner(household, device))
             .collect()
     }
@@ -89,6 +89,7 @@ mod tests {
         Device {
             device_id: DeviceId::from_bytes([number; 16]),
             member_id,
+            removal: None,
             name: format!("Device {number}"),
             public_keys: DevicePublicKeys {
                 endpoint: [number; 32],

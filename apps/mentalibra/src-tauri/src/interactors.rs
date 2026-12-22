@@ -37,7 +37,7 @@ impl Interactors {
             .join("household");
         let keystore = KeystoreProvider::for_this_system(&app.config().identifier);
         announce_to_pages(app);
-        let household = SyncedHousehold::shared(&folder);
+        let household = SyncedHousehold::shared(&folder, keystore.clone());
         let session = household.session.clone();
         Self {
             setup: SetupInteractors::new(&folder, keystore.clone(), session.clone()),

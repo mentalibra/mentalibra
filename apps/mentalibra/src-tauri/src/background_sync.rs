@@ -78,8 +78,8 @@ pub extern "system" fn Java_org_mentalibra_app_BackgroundSync_checkNetwork(
 
 fn sync_once(data_folder: &Path) -> bool {
     let folder = data_folder.join("household");
-    let household = SyncedHousehold::shared(&folder);
     let keystore = KeystoreProvider::for_this_system(&app_identifier());
+    let household = SyncedHousehold::shared(&folder, keystore.clone());
     let mut setup = SetupInteractors::new(&folder, keystore, household.session.clone());
     household.sync_once(&mut setup)
 }

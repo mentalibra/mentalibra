@@ -7,7 +7,10 @@ use std::{
 };
 
 use mentalibra_core::household_document_mapper::HouseholdDocumentMapper;
-use mentalibra_store::{area_store::AreaStore, household_file_provider::HouseholdFileProvider};
+use mentalibra_store::{
+    area_store::AreaStore, household_file_provider::HouseholdFileProvider,
+    keystore_provider::KeystoreProvider,
+};
 use mentalibra_sync::sync_peer_provider::{SyncConnection, SyncPeerProvider};
 use tracing::debug;
 
@@ -15,6 +18,7 @@ use crate::{
     area_changes::AreaChanges,
     device_sync::DeviceSync,
     dialog::HouseholdSummary,
+    family_key_rotation::FamilyKeyRotation,
     session::Session,
     sync_queue::{SyncQueue, SyncTrigger},
     sync_rules::SyncRules,
@@ -42,6 +46,7 @@ impl SyncInteractors {
     /// Works on the household in `folder` that is open in `session`.
     pub fn new(
         folder: &Path,
+        keystore: KeystoreProvider,
         session: Session,
         peers: SyncPeerProvider,
         sync_queue: SyncQueue,
@@ -49,12 +54,15 @@ impl SyncInteractors {
     ) -> Self {
         let areas = AreaStore::new(HouseholdFileProvider::new(folder));
         let peers = Arc::new(peers);
+        let rotation =
+            FamilyKeyRotation::new(folder, keystore, session.clone(), sync_queue.clone());
         let area_changes = AreaChanges::new(session.clone(), areas, sync_queue.clone());
         Self {
             device_sync: Arc::new(DeviceSync::new(
                 session.clone(),
                 peers.clone(),
                 area_changes,
+                rotation,
             )),
             session,
             peers,
@@ -134,7 +142,7 @@ mod tests {
     };
 
     use automerge::{ROOT, ReadDoc, transaction::Transactable};
-    use mentalibra_core::household::{AreaDocument, JoinRequest};
+    use mentalibra_core::household::{AreaDocument, FamilyKeyUpdate, JoinRequest};
     use mentalibra_store::{
         keys::{JoinApproval, KeyedArea},
         secret_provider::SecretProvider,
@@ -177,8 +185,14 @@ mod tests {
                 without_trigger: Duration::ZERO,
             });
             let folder = device.folder.path();
-            let sync =
-                SyncInteractors::new(folder, session.clone(), peers, queue.clone(), on_synced);
+            let sync = SyncInteractors::new(
+                folder,
+                device.keystore.clone(),
+                session.clone(),
+                peers,
+                queue.clone(),
+                on_synced,
+            );
             Self {
                 session,
                 sync,
@@ -269,6 +283,8 @@ mod tests {
 
         /// Whether a note is open here, and whether it lies on the disk.
         fn has_note(&self, note: &str) -> (bool, bool) {
+            // Not in the middle of a change of key, like every other reader.
+            let _saving = self.session.wait_for_saving();
             let open = self.session.read_open_household();
             let saved = self.areas().load_areas(&open.area_keys).unwrap();
             (contains(&open.documents, note), contains(&saved, note))
@@ -333,6 +349,204 @@ mod tests {
             .unwrap()
             .member_names;
         assert!(members.contains(&"Robin".to_owned()), "{members:?}");
+    }
+
+    #[test]
+    fn a_removed_device_can_no_longer_sync_with_either_remaining_device() {
+        let mut peers = loopback_peers(3).into_iter();
+        let phone = TestHome::founded(peers.next().unwrap());
+        let removed = phone.invite(peers.next().unwrap(), HouseholdInvitationPurpose::OwnDevice);
+        let laptop = phone.invite(peers.next().unwrap(), robin());
+        for home in [&phone, &removed, &laptop] {
+            home.sync.start_answering();
+        }
+        phone.note_for_family("before removal");
+        phone.sync_until(|| {
+            removed.has_note("before removal") == BOTH && laptop.has_note("before removal") == BOTH
+        });
+        let removed_ring = removed.session.read_locked_keyring();
+        let rotation = FamilyKeyRotation::new(
+            phone.device.folder.path(),
+            phone.device.keystore.clone(),
+            phone.session.clone(),
+            phone.queue.clone(),
+        );
+        rotation.run(removed_ring.device_id, None).unwrap();
+        let rotated = phone.session.read_open_household().into_family_area();
+        let updates = HouseholdDocumentMapper::read_family_key_updates(&rotated.document);
+        let issued = &updates[0];
+        assert!(
+            !issued
+                .devices
+                .iter()
+                .any(|(id, _)| *id == removed_ring.device_id)
+        );
+        for (_, package) in &issued.devices {
+            assert!(
+                mentalibra_store::key_wrapper::KeyWrapper::unwrap_with_device(
+                    package,
+                    &removed_ring.device_secrets.sealing,
+                )
+                .is_err()
+            );
+        }
+        let mut locked = laptop.device.launch_app(&laptop.session);
+        assert!(matches!(
+            locked.start(),
+            crate::setup_interactors::StartOutcome::Locked
+        ));
+        phone.note_for_family("after removal");
+        phone.sync_until(|| {
+            laptop.session.read_locked_keyring().family_key.version == rotated.key.version
+        });
+        assert!(matches!(
+            locked.unlock_app(PIN).unwrap(),
+            crate::setup_interactors::UnlockOutcome::SheetMissing(_)
+        ));
+        phone.sync_until(|| laptop.has_note("after removal") == BOTH);
+        assert_eq!(removed.has_note("after removal"), NEITHER);
+        let laptop_key = laptop.session.read_locked_keyring().family_key;
+        assert_eq!(laptop_key.version, rotated.key.version);
+        assert_eq!(laptop_key.secret.expose(), rotated.key.secret.expose());
+        assert_eq!(
+            laptop.areas().load_area(&removed_ring.family_key).err(),
+            Some(mentalibra_core::household::StoreProblem::AreaDamaged(
+                laptop_key.area_id
+            ))
+        );
+
+        removed.note_for_family("from removed device");
+        removed.sync.sync_changes(SyncTrigger::Scheduled);
+        for home in [&phone, &laptop] {
+            assert_eq!(home.has_note("from removed device"), NEITHER);
+        }
+        laptop.note_for_family("from remaining device");
+        laptop.sync_until(|| phone.has_note("from remaining device") == BOTH);
+        assert_eq!(removed.has_note("from remaining device"), NEITHER);
+    }
+
+    #[test]
+    fn a_removed_device_with_the_highest_version_does_not_block_the_others() {
+        let mut peers = loopback_peers(3).into_iter();
+        let phone = TestHome::founded(peers.next().unwrap());
+        let laptop = phone.invite(peers.next().unwrap(), HouseholdInvitationPurpose::OwnDevice);
+        let lost = phone.invite(peers.next().unwrap(), robin());
+        phone.sync.start_answering();
+        laptop.sync.start_answering();
+        phone.note_for_family("ready");
+        phone.sync_until(|| laptop.has_note("ready") == BOTH);
+        let lost_id = lost.session.read_locked_keyring().device_id;
+        FamilyKeyRotation::new(
+            phone.device.folder.path(),
+            phone.device.keystore.clone(),
+            phone.session.clone(),
+            phone.queue.clone(),
+        )
+        .run(lost_id, None)
+        .unwrap();
+
+        // The laptop was offline and still took this from the lost device.
+        let (mut area, _) = laptop.open_areas();
+        let update = FamilyKeyUpdate {
+            author: lost_id,
+            version: u32::MAX,
+            devices: Vec::new(),
+            recovery: None,
+        };
+        area.document = HouseholdDocumentMapper::write_family_key_update(area.document, &update);
+        laptop.changes().commit(area).unwrap();
+
+        laptop.note_for_family("from the laptop");
+        let family_key = |home: &TestHome| home.session.read_locked_keyring().family_key;
+        phone.sync_until(|| {
+            let (one, two) = (family_key(&phone), family_key(&laptop));
+            phone.has_note("from the laptop") == BOTH
+                && one.version == 2
+                && two.version == 2
+                && one.secret.expose() == two.secret.expose()
+        });
+    }
+
+    #[test]
+    fn a_device_that_joins_after_a_removal_agrees_on_the_family_key() {
+        let mut peers = loopback_peers(3).into_iter();
+        let phone = TestHome::founded(peers.next().unwrap());
+        let removed = phone.invite(peers.next().unwrap(), robin());
+        let rotation = FamilyKeyRotation::new(
+            phone.device.folder.path(),
+            phone.device.keystore.clone(),
+            phone.session.clone(),
+            phone.queue.clone(),
+        );
+        let removed_id = removed.session.read_locked_keyring().device_id;
+        rotation.run(removed_id, None).unwrap();
+
+        let laptop = phone.invite(peers.next().unwrap(), HouseholdInvitationPurpose::OwnDevice);
+        phone.sync.start_answering();
+        laptop.sync.start_answering();
+        phone.note_for_family("from the phone");
+        laptop.note_for_family("from the laptop");
+        let family_key = |home: &TestHome| home.session.read_locked_keyring().family_key;
+        phone.sync_until(|| {
+            let (one, two) = (family_key(&phone), family_key(&laptop));
+            laptop.has_note("from the phone") == BOTH
+                && phone.has_note("from the laptop") == BOTH
+                && one.version == two.version
+                && one.secret.expose() == two.secret.expose()
+        });
+        let settled = family_key(&phone).version;
+        phone.note_for_family("later");
+        phone.sync_until(|| laptop.has_note("later") == BOTH);
+        assert_eq!(family_key(&phone).version, settled, "no endless rotation");
+        assert_eq!(family_key(&laptop).version, settled, "no endless rotation");
+    }
+
+    #[test]
+    fn concurrent_removals_converge_without_either_removed_recipient() {
+        use crate::key_rotation_rules::KeyRotationRules;
+
+        let mut peers = loopback_peers(4).into_iter();
+        let phone = TestHome::founded(peers.next().unwrap());
+        let laptop = phone.invite(peers.next().unwrap(), HouseholdInvitationPurpose::OwnDevice);
+        let first = phone.invite(peers.next().unwrap(), robin());
+        let second = phone.invite(peers.next().unwrap(), robin());
+        phone.sync.start_answering();
+        laptop.sync.start_answering();
+        phone.note_for_family("ready");
+        phone.sync_until(|| laptop.has_note("ready") == BOTH);
+
+        let new_rotation = |home: &TestHome| {
+            FamilyKeyRotation::new(
+                home.device.folder.path(),
+                home.device.keystore.clone(),
+                home.session.clone(),
+                home.queue.clone(),
+            )
+        };
+        let first_id = first.session.read_locked_keyring().device_id;
+        let second_id = second.session.read_locked_keyring().device_id;
+        new_rotation(&phone).run(first_id, None).unwrap();
+        new_rotation(&laptop).run(second_id, None).unwrap();
+        phone.sync_until(|| {
+            let one = phone.session.read_locked_keyring().family_key;
+            let two = laptop.session.read_locked_keyring().family_key;
+            one.version > 2
+                && one.version == two.version
+                && one.secret.expose() == two.secret.expose()
+        });
+        let area = phone.session.read_open_household().into_family_area();
+        let updates = HouseholdDocumentMapper::read_family_key_updates(&area.document);
+        let household =
+            HouseholdDocumentMapper::read_household(std::slice::from_ref(&area.document));
+        let update = KeyRotationRules::select(&updates, &household).unwrap();
+        assert_eq!(update.version, area.key.version);
+        assert_eq!(update.devices.len(), 2);
+        assert!(
+            update
+                .devices
+                .iter()
+                .all(|(id, _)| *id != first_id && *id != second_id)
+        );
     }
 
     #[test]

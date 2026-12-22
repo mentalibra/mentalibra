@@ -172,6 +172,15 @@ export const messages = {
       "Your other device gets your private area too. Your app PIN opens it.",
     letIn: "Let in",
     turnAway: "Turn away",
+    removeDevice: "Remove device",
+    confirmDeviceRemoval: "Remove this device from the household?",
+    cancelDeviceRemoval: "Cancel",
+    upgradeRecoverySheet:
+      "Enter the five lines from your existing recovery sheet once so it still works after removing this device.",
+    recoveryCodeLine: "Line",
+    wrongRecoveryCode: "The code does not match your current recovery sheet.",
+    deviceRemoved: "Device removed.",
+    deviceRemovalFailed: "The device removal could not be saved.",
     deviceAdded: "The device now belongs to your household.",
     deviceTurnedAway:
       "The device was turned away. Its invitation is no longer valid.",
@@ -388,6 +397,17 @@ export const messages = {
       "Dein weiteres Gerät bekommt auch deinen privaten Bereich. Deine App-PIN öffnet ihn.",
     letIn: "Aufnehmen",
     turnAway: "Ablehnen",
+    removeDevice: "Gerät entfernen",
+    confirmDeviceRemoval: "Dieses Gerät aus dem Haushalt entfernen?",
+    cancelDeviceRemoval: "Abbrechen",
+    upgradeRecoverySheet:
+      "Gib einmal die fünf Zeilen deines vorhandenen Notfallblatts ein. So bleibt das Blatt nach dem Entfernen dieses Geräts gültig.",
+    recoveryCodeLine: "Zeile",
+    wrongRecoveryCode:
+      "Der Code stimmt nicht mit deinem aktuellen Notfallblatt überein.",
+    deviceRemoved: "Gerät entfernt.",
+    deviceRemovalFailed:
+      "Das Entfernen des Geräts konnte nicht gespeichert werden.",
     deviceAdded: "Das Gerät gehört jetzt zu deinem Haushalt.",
     deviceTurnedAway:
       "Das Gerät wurde abgelehnt. Seine Einladung gilt nicht mehr.",

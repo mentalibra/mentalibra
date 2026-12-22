@@ -16,6 +16,7 @@ use mentalibra_household::{
     sync_interactors::SyncInteractors,
     sync_queue::{SyncPauses, SyncQueue, SyncRequests, SyncTrigger},
 };
+use mentalibra_store::keystore_provider::KeystoreProvider;
 use mentalibra_sync::sync_peer_provider::SyncPeerProvider;
 use tauri::{AppHandle, Emitter};
 
@@ -36,15 +37,16 @@ pub struct SyncedHousehold {
 
 impl SyncedHousehold {
     /// The one household of this process, kept in `folder`.
-    pub fn shared(folder: &Path) -> &'static Self {
-        HOUSEHOLD.get_or_init(|| Self::new(folder))
+    pub fn shared(folder: &Path, keystore: KeystoreProvider) -> &'static Self {
+        HOUSEHOLD.get_or_init(|| Self::new(folder, keystore))
     }
 
-    fn new(folder: &Path) -> Self {
+    fn new(folder: &Path, keystore: KeystoreProvider) -> Self {
         let session = Session::default();
         let (sync_queue, requests) = SyncQueue::new(SyncPauses::default());
         let sync = Arc::new(SyncInteractors::new(
             folder,
+            keystore,
             session.clone(),
             SyncPeerProvider::new(),
             sync_queue.clone(),

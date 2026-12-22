@@ -6,7 +6,9 @@ use std::sync::Arc;
 
 use mentalibra_household::{
     dialog::{DeviceSummary, ShareableHouseholdInvitation},
-    pairing_interactors::{ConfirmOutcome, FinishOutcome, JoinOutcome, PairingListeners},
+    pairing_interactors::{
+        ConfirmOutcome, FinishOutcome, JoinOutcome, PairingListeners, RemoveOutcome,
+    },
 };
 use mentalibra_store::save_error::SaveError;
 use tauri::{AppHandle, Emitter, State};
@@ -34,6 +36,22 @@ pub fn show_devices(
     interactors: State<'_, SharedInteractors>,
 ) -> Vec<DeviceSummary> {
     interactors.run(&app, |interactors| interactors.pairing.show_devices())
+}
+
+#[tauri::command(async)]
+pub fn remove_device(
+    app: AppHandle,
+    interactors: State<'_, SharedInteractors>,
+    device_id: String,
+    recovery_lines: Option<Vec<String>>,
+) -> Result<RemoveOutcome, String> {
+    interactors
+        .run(&app, |interactors| {
+            interactors
+                .pairing
+                .remove_device(&device_id, recovery_lines)
+        })
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command(async)]
