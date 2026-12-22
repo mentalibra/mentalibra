@@ -80,6 +80,6 @@ pub enum RecurrenceProblem {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TimeZoneProblem {
     UnknownTimeZone,
-    /// The point in time is outside the calendar.
+    /// Points in time end at 9999-12-30 22:00 UTC, before the calendar does.
     OutOfRange,
 }

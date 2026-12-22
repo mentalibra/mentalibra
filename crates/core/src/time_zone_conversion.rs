@@ -43,7 +43,10 @@ impl TimeZoneConversion {
 fn find_time_zone(name: &str) -> Result<TimeZone, TimeZoneProblem> {
     TimeZoneDatabase::bundled()
         .get(name)
-        .map_err(|_| TimeZoneProblem::UnknownTimeZone)
+        .ok()
+        // The library accepts the placeholder "Etc/Unknown" and treats it like UTC.
+        .filter(|time_zone| !time_zone.is_unknown())
+        .ok_or(TimeZoneProblem::UnknownTimeZone)
 }
 
 #[cfg(test)]
@@ -74,7 +77,7 @@ mod tests {
     #[test]
     fn an_unknown_time_zone_is_a_problem() {
         let unknown = TimeZoneProblem::UnknownTimeZone;
-        for name in ["", "Europe/Entenhausen", "CEST-1"] {
+        for name in ["", "Europe/Entenhausen", "CEST-1", "Etc/Unknown"] {
             assert_eq!(
                 TimeZoneConversion::to_timestamp(date(2026, 12, 22), &at(time(9, 0, 0, 0), name)),
                 Err(unknown)
@@ -96,6 +99,26 @@ mod tests {
         }
         assert_eq!(
             TimeZoneConversion::to_timestamp(Date::MAX, &at(Time::MAX, "America/Los_Angeles")),
+            Err(TimeZoneProblem::OutOfRange)
+        );
+    }
+
+    #[test]
+    fn the_last_hours_of_the_calendar_have_no_point_in_time() {
+        // The day exists, but points in time end a little earlier.
+        let late = at(time(23, 59, 0, 0), "UTC");
+        assert_eq!(
+            TimeZoneConversion::to_timestamp(Date::MAX, &late),
+            Err(TimeZoneProblem::OutOfRange)
+        );
+        // The last whole second, and the one after it.
+        let last_day = date(9999, 12, 30);
+        assert_eq!(
+            TimeZoneConversion::to_timestamp(last_day, &at(time(22, 0, 0, 0), "UTC")),
+            Ok(utc("9999-12-30T22:00Z"))
+        );
+        assert_eq!(
+            TimeZoneConversion::to_timestamp(last_day, &at(time(22, 0, 1, 0), "UTC")),
             Err(TimeZoneProblem::OutOfRange)
         );
     }
