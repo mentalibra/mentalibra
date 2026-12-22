@@ -91,9 +91,7 @@ mod tests {
         household_factory::HouseholdFactory,
     };
     use mentalibra_store::{
-        key_wrapper::KeyWrapper,
-        keys::{PinKey, Secret},
-        secret_provider::SecretProvider,
+        key_wrapper::KeyWrapper, pin_key_deriver::PinKeyDeriver, secret_provider::SecretProvider,
     };
 
     #[test]
@@ -188,9 +186,10 @@ mod tests {
     }
 
     fn keyring(version: u32, key_author: Option<u8>) -> Keyring {
+        let parameters = SecretProvider::draw_pin_parameters();
         let mut ring = KeyWrapper::assemble_keyring(
-            &PinKey(Secret::new([1; 32])),
-            SecretProvider::draw_pin_parameters(),
+            &PinKeyDeriver::derive("1234", &parameters),
+            parameters,
             &SecretProvider::draw_new_household_keys().device_keys(),
         );
         ring.family_key.version = version;

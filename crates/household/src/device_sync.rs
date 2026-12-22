@@ -69,7 +69,7 @@ impl DeviceSync {
     }
 
     fn save(&self, partner: &SyncPartner, changed: Vec<KeyedArea>) {
-        if changed.is_empty() || self.read_authorized_household(partner).is_none() {
+        if self.read_authorized_household(partner).is_none() {
             return;
         }
         for area in changed {

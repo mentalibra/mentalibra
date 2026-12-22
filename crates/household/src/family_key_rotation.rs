@@ -223,6 +223,22 @@ mod tests {
     };
 
     #[test]
+    fn every_problem_says_what_went_wrong() {
+        let messages: Vec<String> = [
+            RotationProblem::Unavailable,
+            RotationProblem::RecoveryCodeRequired,
+            RotationProblem::WrongRecoveryCode,
+            RotationProblem::InvalidUpdate,
+        ]
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+        assert!(messages.iter().all(|message| !message.is_empty()));
+        assert!(messages[0].contains("cannot be removed"), "{messages:?}");
+        assert!(messages[2].contains("does not match"), "{messages:?}");
+    }
+
+    #[test]
     fn restart_can_read_the_family_file_before_and_after_replacing_it() {
         let device = TestDevice::new();
         let original = Session::default();

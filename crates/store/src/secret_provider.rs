@@ -133,6 +133,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_rotated_key_keeps_its_area_and_version_but_not_its_secret() {
+        let area_id = AreaId::from_bytes([7; 16]);
+        let one = SecretProvider::draw_rotated_key(area_id, 5);
+        let two = SecretProvider::draw_rotated_key(area_id, 5);
+        assert_eq!((one.area_id, one.version), (area_id, 5));
+        assert_ne!(one.secret.expose(), two.secret.expose());
+    }
+
+    #[test]
     fn each_digit_has_the_same_number_of_bytes() {
         for digit in 0..10 {
             let bytes = (0..=u8::MAX).filter(|&byte| fair_digit(byte) == Some(digit));
