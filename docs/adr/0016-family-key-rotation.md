@@ -1,6 +1,6 @@
 # 0016 – Family key rotation and recovery sheets
 
-- Status: accepted
+- Status: proposed
 - Date: 2026-12-20
 
 ## Context
