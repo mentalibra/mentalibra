@@ -18,6 +18,7 @@ pub struct RecurrenceSchedule;
 impl RecurrenceSchedule {
     /// The first date of the rhythm, on or after its start.
     pub fn find_first(recurrence: &Recurrence) -> Result<Date, RecurrenceProblem> {
+        check_weekdays(&recurrence.rhythm)?;
         find_date_from(recurrence, recurrence.start)
     }
 
@@ -28,8 +29,17 @@ impl RecurrenceSchedule {
         due_date: Date,
         completed_on: Date,
     ) -> Result<Date, RecurrenceProblem> {
+        check_weekdays(&recurrence.rhythm)?;
         let earliest = choose_earliest_date(recurrence, due_date, completed_on)?;
         find_date_from(recurrence, earliest)
+    }
+}
+
+/// Checked first, so that the same mistake is always reported the same way.
+fn check_weekdays(rhythm: &Rhythm) -> Result<(), RecurrenceProblem> {
+    match rhythm {
+        Rhythm::Weeks { weekdays } if weekdays.is_empty() => Err(RecurrenceProblem::NoWeekday),
+        _ => Ok(()),
     }
 }
 
@@ -51,9 +61,6 @@ fn find_date_from(recurrence: &Recurrence, earliest: Date) -> Result<Date, Recur
     let every = i64::from(recurrence.every.get());
     let date = match &recurrence.rhythm {
         Rhythm::Days => find_day(start, every, earliest),
-        Rhythm::Weeks { weekdays } if weekdays.is_empty() => {
-            return Err(RecurrenceProblem::NoWeekday);
-        }
         Rhythm::Weeks { weekdays } => find_weekday(start, every, weekdays, earliest),
         Rhythm::Months => find_month(start, every, earliest),
         Rhythm::Years => find_month(start, every * MONTHS_PER_YEAR, earliest),
@@ -146,10 +153,11 @@ mod tests {
     /// The first dates, each one done on time.
     fn dates<const N: usize>(recurrence: &Recurrence) -> [Date; N] {
         let mut next = RecurrenceSchedule::find_first(recurrence).unwrap();
-        std::array::from_fn(|_| {
-            let date = next;
-            next = after(recurrence, date);
-            date
+        std::array::from_fn(|index| {
+            if index > 0 {
+                next = after(recurrence, next);
+            }
+            next
         })
     }
 
@@ -162,6 +170,9 @@ mod tests {
         assert_eq!(RecurrenceSchedule::find_first(&none), problem);
         let day = date(2026, 12, 22);
         assert_eq!(RecurrenceSchedule::find_next(&none, day, day), problem);
+        // Even where the calendar ends as well.
+        let last = Date::MAX;
+        assert_eq!(RecurrenceSchedule::find_next(&none, last, last), problem);
     }
 
     #[test]
