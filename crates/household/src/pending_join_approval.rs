@@ -90,14 +90,15 @@ impl PendingJoinApproval {
         *self.state() = State::default();
     }
 
-    /// Forgets the attempt that asked with these keys, but nothing newer.
-    /// Whether it was still the current one.
+    /// Forgets the attempt that asked with these keys, but nothing newer and
+    /// nothing already approved. Whether it was forgotten.
     pub fn discard_for(&self, asked_as: &DevicePublicKeys) -> bool {
         let mut state = self.state();
-        let is_current = state
-            .device
-            .as_ref()
-            .is_some_and(|device| device.request.public_keys == *asked_as);
+        let is_current = state.approval.is_none()
+            && state
+                .device
+                .as_ref()
+                .is_some_and(|device| device.request.public_keys == *asked_as);
         if is_current {
             *state = State::default();
         }
@@ -181,5 +182,15 @@ mod tests {
         assert!(pending.read_joining_device().is_some());
         assert!(pending.discard_for(&second.request.public_keys));
         assert!(pending.read_joining_device().is_none());
+    }
+
+    #[test]
+    fn an_approved_attempt_is_not_discarded_by_giving_up() {
+        let pending = PendingJoinApproval::default();
+        let joining = device();
+        pending.hold_recovering_device(joining.clone(), code());
+        assert!(pending.hold_approval_for(&joining.request.public_keys, approval(&joining)));
+        assert!(!pending.discard_for(&joining.request.public_keys));
+        assert!(pending.read_approval().is_some());
     }
 }

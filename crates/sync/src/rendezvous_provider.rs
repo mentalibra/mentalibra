@@ -6,7 +6,11 @@
 //! the same connection until a person decides.
 
 use std::{
-    sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     time::Duration,
 };
 
@@ -328,6 +332,7 @@ impl RendezvousProvider {
             let deadline = Instant::now() + network.wait_at_most(RECOVERY_WAIT);
             let is_current = || *lock(&current) == number;
             let mut accepted = false;
+            let kept = AtomicBool::new(false);
             while !accepted && is_current() {
                 let next = timeout(PAUSE_BETWEEN_TRIES, endpoint.accept());
                 let Ok(incoming) = timeout_at(deadline, next).await else {
@@ -338,7 +343,7 @@ impl RendezvousProvider {
                 };
                 let limit = deadline.min(Instant::now() + network.wait_at_most(ANSWER_TIME));
                 let on_approval = on_approval.clone();
-                let (request, signing) = (&mut request, &signing);
+                let (request, signing, kept) = (&mut request, &signing, &kept);
                 let call = async move {
                     let connection = incoming.await.ok()?;
                     if !is_current() {
@@ -364,6 +369,10 @@ impl RendezvousProvider {
                     } else {
                         Verdict::Foreign
                     };
+                    // Kept is kept: the receipt below can no longer undo it.
+                    if verdict == Verdict::Accepted {
+                        kept.store(true, Ordering::SeqCst);
+                    }
                     // Only an answer that was read and kept counts as delivered.
                     if let Ok(mut confirmation) = connection.open_uni().await {
                         let kept = u8::from(verdict == Verdict::Accepted);
@@ -376,7 +385,8 @@ impl RendezvousProvider {
                     connection.close(0u32.into(), b"answer read");
                     Some(verdict)
                 };
-                accepted = until_stale(call, limit, &is_current).await == Some(Verdict::Accepted);
+                accepted = until_stale(call, limit, &is_current).await == Some(Verdict::Accepted)
+                    || kept.load(Ordering::SeqCst);
             }
             let gave_up = !accepted && is_current();
             endpoint.close().await;
