@@ -32,6 +32,7 @@ pub mod qr_code;
 pub mod recovery_code_factory;
 pub mod recovery_code_rules;
 pub mod recovery_interactors;
+pub mod recovery_sheet_rules;
 pub mod session;
 pub mod setup_interactors;
 pub mod setup_rules;
