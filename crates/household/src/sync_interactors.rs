@@ -728,7 +728,9 @@ mod tests {
         laptop.sync.start_answering();
         phone.note_for_family("milk");
         phone.sync_until(|| laptop.has_note("milk") == BOTH);
-        while laptop.synced.try_recv().is_ok() {}
+        // The last summary may come a moment after the note.
+        let moment = Duration::from_millis(300);
+        while laptop.synced.recv_timeout(moment).is_ok() {}
 
         // The laptop no longer knows the phone.
         let stranger = TestHome::founded(loopback_peers(1).remove(0));
