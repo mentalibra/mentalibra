@@ -156,6 +156,10 @@ pub struct KeyedArea {
 #[derive(Debug, Clone)]
 pub struct PinKey(pub Secret);
 
+/// The secret behind the `proof_public_key` of a recovery sheet. Only a device
+/// that knows the code can derive it; it is never stored.
+pub struct ProofKey(pub Secret);
+
 /// How the key is derived from the PIN (Argon2id).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PinParameters {

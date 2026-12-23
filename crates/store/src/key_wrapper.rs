@@ -11,7 +11,7 @@ use crate::{
     aead::{self, NONCE_LENGTH},
     keys::{
         AreaKey, DeviceKeys, Keyring, PinAttemptRecord, PinKey, PinParameters, PinWrappedKey,
-        Secret, WrappedKey,
+        ProofKey, Secret, WrappedKey,
     },
     secret_provider::draw_bytes,
 };
@@ -185,6 +185,11 @@ impl KeyWrapper {
         Self::wrap_rotated_key(key, sheet.sealing_public_key.as_ref()?)
     }
 
+    /// The secret a new device needs to answer at the address of the sheet.
+    pub fn derive_proof_key(code: &RecoveryCode) -> ProofKey {
+        ProofKey(derive_from_code(code, None, PROOF_CONTEXT))
+    }
+
     /// Opens the most recent wrapping for this sheet.
     pub fn unwrap_with_recovery_code(
         code: &RecoveryCode,
@@ -246,7 +251,7 @@ fn recovery_public_key(code: &RecoveryCode, sheet_id: SheetId) -> [u8; 32] {
 /// Lets a new device prove that it knows the code without sending it. Without
 /// a salt, because that device has nothing but the code.
 fn derive_proof_public_key(code: &RecoveryCode) -> [u8; 32] {
-    let seed = derive_from_code(code, None, PROOF_CONTEXT);
+    let ProofKey(seed) = KeyWrapper::derive_proof_key(code);
     SigningKey::from_bytes(seed.expose())
         .verifying_key()
         .to_bytes()
@@ -305,6 +310,25 @@ mod tests {
     fn assert_same_key(a: &AreaKey, b: &AreaKey) {
         assert_eq!((a.area_id, a.version), (b.area_id, b.version));
         assert_eq!(a.secret.expose(), b.secret.expose());
+    }
+
+    #[test]
+    fn only_the_code_of_the_sheet_derives_its_proof_key() {
+        let code = recovery_code();
+        let wrap = KeyWrapper::wrap_with_recovery_code(
+            &code,
+            &SecretProvider::draw_new_household_keys().family_key,
+            NOW,
+        );
+        let public = |code: &RecoveryCode| {
+            let ProofKey(secret) = KeyWrapper::derive_proof_key(code);
+            SigningKey::from_bytes(secret.expose())
+                .verifying_key()
+                .to_bytes()
+        };
+        assert_eq!(public(&code), wrap.proof_public_key);
+        let other = recovery_code();
+        assert_ne!(public(&other), wrap.proof_public_key);
     }
 
     #[test]
