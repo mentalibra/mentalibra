@@ -15,11 +15,20 @@ use iroh::{
     Endpoint, RelayMode, SecretKey,
     endpoint::{Connection, Incoming, RecvStream, SendStream},
 };
-use mentalibra_core::household::{DevicePublicKeys, JoinRequest};
-use mentalibra_store::keys::{HouseholdInvitationSecret, JoinApproval, JoiningDevice};
+use mentalibra_core::{
+    household::{DevicePublicKeys, JoinRequest, RecoveryRequest, Timestamp},
+    recovery_request_codec::RecoveryRequestCodec,
+};
+use mentalibra_store::{
+    keys::{HouseholdInvitationSecret, JoinApproval, JoiningDevice, ProofKey},
+    secret_provider::SecretProvider,
+};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::Sha256;
-use tokio::time::{Instant, sleep, timeout, timeout_at};
+use tokio::{
+    sync::oneshot,
+    time::{Instant, sleep, timeout, timeout_at},
+};
 use tracing::warn;
 
 use crate::network::{Background, Network, relay_mode, secret_key};
@@ -44,6 +53,22 @@ const PAUSE_BETWEEN_TRIES: Duration = Duration::from_millis(500);
 const REQUEST_TIME: Duration = Duration::from_secs(10);
 const DELIVERY_TIME: Duration = Duration::from_secs(60);
 
+/// Raise the number whenever the recovery messages change.
+const RECOVERY_ALPN: &[u8] = b"mentalibra/recovery/1";
+
+/// A device of the household calls after every sync; nearly always nobody
+/// answers, so the call must not hold up anything.
+const CALL_FOR: Duration = Duration::from_secs(5);
+
+/// How long the device that holds the sheet waits for a call.
+const RECOVERY_WAIT: Duration = Duration::from_secs(20 * 60);
+
+/// How long a caller may take until its answer arrived.
+const ANSWER_TIME: Duration = Duration::from_secs(30);
+
+/// How long the caller waits until the recovered device confirms the answer.
+const RECOVERY_DELIVERY: Duration = Duration::from_secs(10);
+
 /// The inviting device was not found, or the code is not valid any more.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NotReachable;
@@ -59,6 +84,51 @@ pub enum Reception {
 
 /// Called with every request that arrives while none is waiting.
 pub type RequestListener = Arc<dyn Fn(JoinRequest) -> Reception + Send + Sync>;
+
+/// What a recovering device makes of an approval.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    /// It joins and waits for no other caller.
+    Accepted,
+    /// It waits for the next caller.
+    Foreign,
+}
+
+/// Called with every answer of a caller while the recovering device waits.
+pub type ApprovalListener = Arc<dyn Fn(JoinApproval) -> Verdict + Send + Sync>;
+
+/// A recovery request on the wire. The connection proves the sheet, not the
+/// device: its endpoint key comes with the request and signs it.
+#[derive(Serialize, Deserialize)]
+struct RecoveryMessage {
+    person_name: String,
+    device_name: String,
+    endpoint_key: [u8; 32],
+    sealing_key: [u8; 32],
+    requested_at: i64,
+    signature: Vec<u8>,
+}
+
+/// A device that holds the sheet answered the call and waits for a
+/// decision. Dropping it turns the device away.
+#[derive(Debug)]
+pub struct RecoveryCall {
+    pub request: RecoveryRequest,
+    /// The key this call came from, which the request has to name.
+    pub caller_endpoint: [u8; 32],
+    answer: oneshot::Sender<Vec<u8>>,
+    delivered: mpsc::Receiver<bool>,
+}
+
+impl RecoveryCall {
+    /// Sends the answer. Returns whether it arrived, within 10 seconds.
+    pub fn answer(self, approval: &JoinApproval) -> bool {
+        if self.answer.send(encode(approval)).is_err() {
+            return false;
+        }
+        self.delivered.recv().unwrap_or(false)
+    }
+}
 
 /// A join request on the wire. The endpoint key is missing on purpose: the
 /// connection proves it.
@@ -90,6 +160,8 @@ pub struct RendezvousProvider {
     background: Background,
     network: Network,
     meeting: Arc<Mutex<Meeting>>,
+    /// Counts the waits for a household, to end an old one.
+    recovery: Arc<Mutex<u64>>,
 }
 
 impl RendezvousProvider {
@@ -103,6 +175,7 @@ impl RendezvousProvider {
             background: Background::new("rendezvous"),
             network,
             meeting: Arc::default(),
+            recovery: Arc::default(),
         }
     }
 
@@ -208,6 +281,189 @@ impl RendezvousProvider {
     pub fn send_rejection(&self) {
         self.send_join_approval(&JoinApproval::Rejected);
     }
+
+    /// Waits under the address of the sheet until a device of the household
+    /// calls, for up to 20 minutes. Talks to one caller after the other and
+    /// signs the request anew for each, until `on_approval` accepts one.
+    /// After that time, `on_give_up` is called. A newer wait ends this one
+    /// without a call.
+    pub fn wait_for_household(
+        &self,
+        proof_key: &ProofKey,
+        device: &JoiningDevice,
+        person_name: &str,
+        requested_at: Timestamp,
+        on_approval: ApprovalListener,
+        on_give_up: impl FnOnce() + Send + 'static,
+    ) -> Result<(), NotReachable> {
+        let number = {
+            let mut current = lock(&self.recovery);
+            *current += 1;
+            *current
+        };
+        let (current, network) = (self.recovery.clone(), self.network.clone());
+        let key = secret_key(&proof_key.0);
+        let signing = secret_key(&device.device_secrets.endpoint);
+        let mut request = RecoveryRequest {
+            person_name: person_name.to_owned(),
+            device_name: device.request.device_name.clone(),
+            public_keys: device.request.public_keys,
+            requested_at,
+            signature: [0; 64],
+        };
+        let (bound, result) = mpsc::channel();
+        self.background.spawn(async move {
+            let Some(endpoint) = network
+                .bind(key, RelayMode::Default, RECOVERY_ALPN, true)
+                .await
+            else {
+                return;
+            };
+            let _ = bound.send(());
+            let proof_public_key = *endpoint.id().as_bytes();
+            let deadline = Instant::now() + network.wait_at_most(RECOVERY_WAIT);
+            let is_current = || *lock(&current) == number;
+            let mut accepted = false;
+            while !accepted && is_current() {
+                let next = timeout(PAUSE_BETWEEN_TRIES, endpoint.accept());
+                let Ok(incoming) = timeout_at(deadline, next).await else {
+                    break;
+                };
+                let Ok(Some(incoming)) = incoming else {
+                    continue;
+                };
+                let call = async {
+                    let connection = incoming.await.ok()?;
+                    let caller = *connection.remote_id().as_bytes();
+                    let signed = RecoveryRequestCodec::encode_signed_part(
+                        &request,
+                        &caller,
+                        &proof_public_key,
+                    );
+                    request.signature = signing.sign(&signed).to_bytes();
+                    let (mut send, answer) = connection.open_bi().await.ok()?;
+                    send.write_all(&encode(&RecoveryMessage::from(&request)))
+                        .await
+                        .ok()?;
+                    send.finish().ok()?;
+                    let approval = read_answer(answer).await;
+                    connection.close(0u32.into(), b"answer read");
+                    Some(approval)
+                };
+                if let Ok(Some(approval)) = timeout(ANSWER_TIME, call).await {
+                    accepted = is_current() && on_approval(approval) == Verdict::Accepted;
+                }
+            }
+            let gave_up = !accepted && is_current();
+            endpoint.close().await;
+            if gave_up {
+                on_give_up();
+            }
+        });
+        result.recv().map_err(|_| NotReachable)
+    }
+
+    /// Ends waiting for a household without calling anybody back.
+    pub fn stop_waiting(&self) {
+        *lock(&self.recovery) += 1;
+    }
+
+    /// Calls the device that may wait under the address of a sheet, for up
+    /// to 5 seconds. `None` if nobody answers with a request.
+    pub fn call_recovering_device(
+        &self,
+        proof_public_key: &[u8; 32],
+        relay_urls: &[String],
+    ) -> Option<RecoveryCall> {
+        let network = self.network.clone();
+        let host = iroh::PublicKey::from_bytes(proof_public_key).ok()?;
+        let relays = relay_mode(relay_urls);
+        let (got, call) = mpsc::channel();
+        self.background.spawn(async move {
+            // A key of its own for every call, so that the call does not
+            // disturb the endpoint this device syncs with.
+            let own_key = secret_key(&SecretProvider::draw_device_secrets().endpoint);
+            let Some(endpoint) = network.bind(own_key, relays, RECOVERY_ALPN, false).await else {
+                return;
+            };
+            let deadline = Instant::now() + network.wait_at_most(CALL_FOR);
+            let reached = async {
+                let connection = timeout_at(deadline, connect(&endpoint, host)).await.ok()?;
+                let (answer, mut request) = timeout(REQUEST_TIME, connection.accept_bi())
+                    .await
+                    .ok()?
+                    .ok()?;
+                let bytes = timeout(REQUEST_TIME, request.read_to_end(REQUEST_LIMIT))
+                    .await
+                    .ok()?
+                    .ok()?;
+                let message: RecoveryMessage = decode(&bytes)?;
+                Some((connection, answer, RecoveryRequest::try_from(message).ok()?))
+            };
+            if let Some((connection, mut answer, request)) = reached.await {
+                let (answer_sender, answer_bytes) = oneshot::channel();
+                let (delivered_sender, delivered) = mpsc::channel();
+                let caller_endpoint = *endpoint.id().as_bytes();
+                let _ = got.send(RecoveryCall {
+                    request,
+                    caller_endpoint,
+                    answer: answer_sender,
+                    delivered,
+                });
+                let arrived = match timeout(ANSWER_TIME, answer_bytes).await {
+                    Ok(Ok(bytes)) => {
+                        let delivery = async {
+                            answer.write_all(&bytes).await.ok()?;
+                            answer.finish().ok()?;
+                            connection.closed().await;
+                            Some(())
+                        };
+                        timeout(network.wait_at_most(RECOVERY_DELIVERY), delivery)
+                            .await
+                            .ok()
+                            .flatten()
+                            .is_some()
+                    }
+                    _ => false,
+                };
+                let _ = delivered_sender.send(arrived);
+            }
+            endpoint.close().await;
+        });
+        call.recv().ok()
+    }
+}
+
+impl From<&RecoveryRequest> for RecoveryMessage {
+    fn from(request: &RecoveryRequest) -> Self {
+        Self {
+            person_name: request.person_name.clone(),
+            device_name: request.device_name.clone(),
+            endpoint_key: request.public_keys.endpoint,
+            sealing_key: request.public_keys.sealing,
+            requested_at: request.requested_at.unix_millis,
+            signature: request.signature.to_vec(),
+        }
+    }
+}
+
+impl TryFrom<RecoveryMessage> for RecoveryRequest {
+    type Error = ();
+
+    fn try_from(message: RecoveryMessage) -> Result<Self, ()> {
+        Ok(Self {
+            person_name: message.person_name,
+            device_name: message.device_name,
+            public_keys: DevicePublicKeys {
+                endpoint: message.endpoint_key,
+                sealing: message.sealing_key,
+            },
+            requested_at: Timestamp {
+                unix_millis: message.requested_at,
+            },
+            signature: message.signature.try_into().map_err(|_| ())?,
+        })
+    }
 }
 
 impl Default for RendezvousProvider {
@@ -294,6 +550,16 @@ async fn read_request(incoming: Incoming) -> Option<(JoinRequest, WaitingPeer)> 
     Some((request, WaitingPeer { connection, answer }))
 }
 
+/// Tries to connect again and again; the caller sets the deadline.
+async fn connect(endpoint: &Endpoint, host: iroh::EndpointId) -> Connection {
+    loop {
+        match endpoint.connect(host, RECOVERY_ALPN).await {
+            Ok(connection) => return connection,
+            Err(_) => sleep(PAUSE_BETWEEN_TRIES).await,
+        }
+    }
+}
+
 /// Tries to connect until the deadline, then sends the request.
 async fn reach(
     endpoint: &Endpoint,
@@ -342,7 +608,7 @@ fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Option<T> {
     postcard::from_bytes(bytes).ok()
 }
 
-fn lock(meeting: &Mutex<Meeting>) -> MutexGuard<'_, Meeting> {
+fn lock<T>(meeting: &Mutex<T>) -> MutexGuard<'_, T> {
     meeting.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -549,6 +815,210 @@ mod tests {
         for name in ["Laptop", "Tablet"] {
             assert_rejected(&join(&guest, &secret, &joining_device(name)).unwrap());
             assert_eq!(next(&requests).device_name, name);
+        }
+    }
+
+    mod recovery {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use mentalibra_core::household::Timestamp;
+        use mentalibra_store::keys::{ProofKey, Secret};
+
+        use super::*;
+
+        struct Waiting {
+            proof_public_key: [u8; 32],
+            device: JoiningDevice,
+            approvals: mpsc::Receiver<JoinApproval>,
+            gave_up: mpsc::Receiver<()>,
+        }
+
+        fn proof_key() -> ProofKey {
+            ProofKey(Secret::new(
+                *SecretProvider::draw_device_secrets().endpoint.expose(),
+            ))
+        }
+
+        /// Waits for the household and returns what arrives.
+        fn wait(device: &RendezvousProvider, verdicts: &[Verdict]) -> Waiting {
+            let proof = proof_key();
+            let proof_public_key = *secret_key(&proof.0).public().as_bytes();
+            let joining = joining_device("Old phone");
+            let (sender, approvals) = mpsc::channel();
+            let (give_up, gave_up) = mpsc::channel();
+            let verdicts = verdicts.to_vec();
+            let count = AtomicUsize::new(0);
+            device
+                .wait_for_household(
+                    &proof,
+                    &joining,
+                    "Alex",
+                    Timestamp { unix_millis: 9 },
+                    Arc::new(move |approval| {
+                        let _ = sender.send(approval);
+                        let number = count.fetch_add(1, Ordering::SeqCst);
+                        verdicts.get(number).copied().unwrap_or(Verdict::Foreign)
+                    }),
+                    move || {
+                        let _ = give_up.send(());
+                    },
+                )
+                .unwrap();
+            Waiting {
+                proof_public_key,
+                device: joining,
+                approvals,
+                gave_up,
+            }
+        }
+
+        fn approval(number: u8) -> JoinApproval {
+            JoinApproval::Approved(SealedJoinApproval {
+                member_id: MemberId::from_bytes([number; 16]),
+                device_id: DeviceId::from_bytes([number; 16]),
+                keys: Vec::new(),
+                areas: Vec::new(),
+            })
+        }
+
+        fn device_of(approval: JoinApproval) -> DeviceId {
+            let JoinApproval::Approved(sealed) = approval else {
+                panic!("rejected");
+            };
+            sealed.device_id
+        }
+
+        #[test]
+        fn the_call_brings_a_signed_request_and_takes_the_answer_back() {
+            let (household, recovering) = loopback_devices();
+            let waiting = wait(&recovering, &[Verdict::Accepted]);
+            let call = household
+                .call_recovering_device(&waiting.proof_public_key, &[])
+                .expect("answered");
+            let request = &call.request;
+            assert_eq!(request.person_name, "Alex");
+            assert_eq!(request.device_name, "Old phone");
+            assert_eq!(request.public_keys, waiting.device.request.public_keys);
+            assert_eq!(request.requested_at, Timestamp { unix_millis: 9 });
+            let signed = RecoveryRequestCodec::encode_signed_part(
+                request,
+                &call.caller_endpoint,
+                &waiting.proof_public_key,
+            );
+            let signer = iroh::PublicKey::from_bytes(&request.public_keys.endpoint).unwrap();
+            let signature = iroh::Signature::from_bytes(&request.signature);
+            assert!(signer.verify(&signed, &signature).is_ok());
+
+            assert!(call.answer(&approval(3)));
+            assert_eq!(
+                device_of(next(&waiting.approvals)),
+                DeviceId::from_bytes([3; 16])
+            );
+            assert!(
+                household
+                    .call_recovering_device(&waiting.proof_public_key, &[])
+                    .is_none(),
+                "accepted: nobody waits any more"
+            );
+            assert!(waiting.gave_up.try_recv().is_err());
+        }
+
+        #[test]
+        fn a_foreign_answer_keeps_the_device_waiting_for_the_next_caller() {
+            let (household, recovering) = loopback_devices();
+            let waiting = wait(&recovering, &[Verdict::Foreign, Verdict::Accepted]);
+            let first = household
+                .call_recovering_device(&waiting.proof_public_key, &[])
+                .unwrap();
+            let first_signature = first.request.signature;
+            assert!(first.answer(&approval(1)));
+            next(&waiting.approvals);
+            let second = household
+                .call_recovering_device(&waiting.proof_public_key, &[])
+                .unwrap();
+            assert_ne!(second.request.signature, first_signature);
+            assert!(second.answer(&approval(2)));
+            assert_eq!(
+                device_of(next(&waiting.approvals)),
+                DeviceId::from_bytes([2; 16])
+            );
+        }
+
+        #[test]
+        fn a_dropped_call_counts_as_a_rejection() {
+            let (household, recovering) = loopback_devices();
+            let waiting = wait(&recovering, &[]);
+            drop(
+                household
+                    .call_recovering_device(&waiting.proof_public_key, &[])
+                    .unwrap(),
+            );
+            assert!(matches!(next(&waiting.approvals), JoinApproval::Rejected));
+            assert!(
+                household
+                    .call_recovering_device(&waiting.proof_public_key, &[])
+                    .is_some(),
+                "still waiting"
+            );
+        }
+
+        #[test]
+        fn nobody_answers_where_nobody_waits() {
+            let (household, _) = loopback_devices();
+            let unused = *secret_key(&proof_key().0).public().as_bytes();
+            assert!(household.call_recovering_device(&unused, &[]).is_none());
+        }
+
+        #[test]
+        fn a_stopped_wait_answers_nobody_and_does_not_give_up() {
+            let (household, recovering) = loopback_devices();
+            let waiting = wait(&recovering, &[]);
+            recovering.stop_waiting();
+            std::thread::sleep(Duration::from_millis(1_200));
+            assert!(
+                household
+                    .call_recovering_device(&waiting.proof_public_key, &[])
+                    .is_none()
+            );
+            assert!(waiting.gave_up.try_recv().is_err());
+        }
+
+        #[test]
+        fn the_device_gives_up_after_its_time() {
+            let (_, recovering) = loopback_devices();
+            let waiting = wait(&recovering, &[]);
+            next(&waiting.gave_up);
+        }
+
+        #[test]
+        fn requests_survive_the_wire() {
+            let request = RecoveryRequest {
+                person_name: "Alex".into(),
+                device_name: "Phone".into(),
+                public_keys: DevicePublicKeys {
+                    endpoint: [1; 32],
+                    sealing: [2; 32],
+                },
+                requested_at: Timestamp { unix_millis: -3 },
+                signature: [4; 64],
+            };
+            let message: RecoveryMessage =
+                decode(&encode(&RecoveryMessage::from(&request))).unwrap();
+            assert_eq!(RecoveryRequest::try_from(message), Ok(request));
+            let short = RecoveryMessage {
+                signature: vec![4; 63],
+                ..RecoveryMessage::from(&RecoveryRequest {
+                    person_name: String::new(),
+                    device_name: String::new(),
+                    public_keys: DevicePublicKeys {
+                        endpoint: [0; 32],
+                        sealing: [0; 32],
+                    },
+                    requested_at: Timestamp { unix_millis: 0 },
+                    signature: [0; 64],
+                })
+            };
+            assert!(RecoveryRequest::try_from(short).is_err());
         }
     }
 
