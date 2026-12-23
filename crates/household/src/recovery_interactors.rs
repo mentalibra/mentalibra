@@ -536,6 +536,10 @@ mod tests {
                 stranger,
             };
 
+            (household, new_device(new_network))
+        }
+
+        fn new_device(network: RendezvousProvider) -> NewDevice {
             let device = TestDevice::new();
             let session = Session::default();
             let (sender, answers) = mpsc::channel();
@@ -551,18 +555,17 @@ mod tests {
                 device.folder.path(),
                 session.clone(),
                 unheard_queue(),
-                new_network,
+                network,
                 pairing.pending_join_approval(),
                 on_join_answer,
             );
-            let new = NewDevice {
+            NewDevice {
                 device,
                 page,
                 pairing,
                 session,
                 answers,
-            };
-            (household, new)
+            }
         }
 
         fn next<T>(receiver: &Receiver<T>) -> T {
@@ -646,6 +649,41 @@ mod tests {
                 Ok(JoinAnswer::Approved(_))
             ));
             assert_eq!(household_of(&household.session).devices.len(), 1);
+        }
+
+        #[test]
+        fn the_same_sheet_still_works_after_the_key_was_rotated() {
+            let (household, first) = devices_with(false);
+            first
+                .page
+                .restore_family_area(&household.lines, "Robin", "Tablet");
+            let joined = household.page.approve_by_recovery_sheet().unwrap();
+            assert!(matches!(next(&first.answers), JoinAnswer::Approved(_)));
+            let pairing = household._device.pairing_interactors(
+                &household.session,
+                RendezvousProvider::new(),
+                PairingListeners {
+                    on_join_request: Arc::new(|_| {}),
+                    on_join_answer: Arc::new(|_| {}),
+                },
+            );
+            let before = household.session.read_open_household().keyring.family_key;
+            pairing.remove_device(&joined.device_id, None).unwrap();
+            let after = household.session.read_open_household().keyring.family_key;
+            assert_ne!(before.version, after.version, "rotated");
+
+            let second = new_device(household.stranger);
+            second
+                .page
+                .restore_family_area(&household.lines, "Sam", "Laptop");
+            assert!(household.page.approve_by_recovery_sheet().is_some());
+            assert!(matches!(next(&second.answers), JoinAnswer::Approved(_)));
+            let approved = second
+                .pairing
+                .pending_join_approval()
+                .read_approval()
+                .unwrap();
+            assert_eq!(approved.family_key.version, after.version);
         }
 
         #[test]
