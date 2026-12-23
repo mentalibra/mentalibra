@@ -112,12 +112,10 @@ impl RecoveredDevice {
     }
 }
 
+/// A household for tests of recovering devices.
 #[cfg(test)]
-mod tests {
-    use std::fs;
-
-    use mentalibra_core::household::{RecoveryWrap, TestLine, Timestamp};
-    use mentalibra_store::secret_provider::SecretProvider;
+pub(crate) mod test_data {
+    use mentalibra_core::household::{RecoveryCode, RecoveryWrap, TestLine};
 
     use super::*;
     use crate::{
@@ -125,8 +123,9 @@ mod tests {
         setup_interactors::{StartOutcome, test_data::*},
     };
 
-    /// A household with a confirmed sheet, locked after a restart.
-    fn locked_household() -> (TestDevice, Session, RecoveryWrap) {
+    /// A household with a confirmed sheet and its code, locked after a
+    /// restart.
+    pub fn locked_household_with_code() -> (TestDevice, Session, RecoveryWrap, RecoveryCode) {
         let device = TestDevice::new();
         let session = Session::default();
         device
@@ -134,7 +133,8 @@ mod tests {
             .create_household(&draft(), PIN)
             .unwrap();
         let mut sheets = RecoveryInteractors::new(device.folder.path(), session, unheard_queue());
-        let line = sheets.create_recovery_sheet().lines.remove(0);
+        let printed = sheets.create_recovery_sheet();
+        let line = printed.lines[0].clone();
         sheets
             .verify_test_line(&TestLine {
                 line_number: line.line_number,
@@ -143,7 +143,29 @@ mod tests {
             .unwrap();
         let session = Session::default();
         assert_eq!(device.launch_app(&session).start(), StartOutcome::Locked);
-        let sheet = read(&session).recovery.unwrap();
+        let household = session.read_syncable_household().unwrap();
+        let sheet = HouseholdDocumentMapper::read_household(&household.documents)
+            .recovery
+            .unwrap();
+        let code = RecoveryCode {
+            lines: printed.lines,
+        };
+        (device, session, sheet, code)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use mentalibra_core::household::{RecoveryWrap, Timestamp};
+    use mentalibra_store::secret_provider::SecretProvider;
+
+    use super::{test_data::*, *};
+    use crate::setup_interactors::test_data::*;
+
+    fn locked_household() -> (TestDevice, Session, RecoveryWrap) {
+        let (device, session, sheet, _) = locked_household_with_code();
         (device, session, sheet)
     }
 
