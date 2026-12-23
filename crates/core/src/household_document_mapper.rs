@@ -8,8 +8,8 @@ use crate::{
     area_schema as schema,
     household::{
         Area, AreaDocument, AreaId, Device, DeviceId, DevicePublicKeys, DeviceRemoval,
-        FamilyKeyUpdate, Household, HouseholdId, Member, MemberId, RecoveryWrap, SheetId,
-        SheetJoin, Timestamp, WrappedKey,
+        FamilyKeyUpdate, Household, HouseholdId, Member, MemberId, RESTORED_DEVICE_NAME,
+        RESTORED_PERSON_NAME, RecoveryWrap, SheetId, SheetJoin, Timestamp, WrappedKey,
     },
 };
 
@@ -185,7 +185,7 @@ fn household_in(document: &AutoCommit) -> Option<Household> {
         founded_at: Timestamp {
             unix_millis: number(document, &household, schema::FOUNDED_AT)?,
         },
-        members: entries(document, schema::MEMBERS, member_in),
+        members: members_in(document),
         devices: devices_in(document),
         areas: entries(document, schema::AREAS, area_in),
         relay_urls: relays_in(document),
@@ -226,14 +226,58 @@ fn devices_in(document: &AutoCommit) -> Vec<Device> {
         .keys(&collection)
         .filter_map(|id| {
             let mut device = device_in(document, &id, &child(document, &collection, &id)?)?;
-            let versions = document.get_all(&collection, id.as_str()).ok()?;
+            let versions = versions_of(document, &collection, &id);
             device.removal = versions
-                .into_iter()
-                .filter(|(value, _)| value.to_objtype() == Some(ObjType::Map))
-                .find_map(|(_, entry)| device_removal_in(document, &entry));
+                .iter()
+                .find_map(|entry| device_removal_in(document, entry));
+            device.name = chosen_name(document, &versions, device.name, RESTORED_DEVICE_NAME);
             Some(device)
         })
         .collect()
+}
+
+/// Members may have concurrent versions for the same reason as devices.
+fn members_in(document: &AutoCommit) -> Vec<Member> {
+    let Some(collection) = child(document, &ROOT, schema::MEMBERS) else {
+        return Vec::new();
+    };
+    document
+        .keys(&collection)
+        .filter_map(|id| {
+            let mut member = member_in(document, &id, &child(document, &collection, &id)?)?;
+            let versions = versions_of(document, &collection, &id);
+            member.name = chosen_name(document, &versions, member.name, RESTORED_PERSON_NAME);
+            Some(member)
+        })
+        .collect()
+}
+
+fn versions_of(document: &AutoCommit, collection: &ObjId, id: &str) -> Vec<ObjId> {
+    document
+        .get_all(collection, id)
+        .map(|versions| {
+            versions
+                .into_iter()
+                .filter(|(value, _)| value.to_objtype() == Some(ObjType::Map))
+                .map(|(_, entry)| entry)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// A restored device asks under a neutral name and sets its own once it
+/// joined, on the version it was sent. If another caller wrote a version of
+/// its own, the chosen name still counts, whichever version Automerge shows.
+fn chosen_name(document: &AutoCommit, versions: &[ObjId], shown: String, neutral: &str) -> String {
+    if shown != neutral {
+        return shown;
+    }
+    versions
+        .iter()
+        .filter_map(|entry| text(document, entry, schema::NAME))
+        .filter(|name| name != neutral)
+        .max()
+        .unwrap_or(shown)
 }
 
 fn sheet_join_in(document: &AutoCommit, entry: &ObjId) -> Option<SheetJoin> {
@@ -660,6 +704,77 @@ mod tests {
             let devices = devices_of(merged);
             let found = devices.iter().find(|d| d.device_id == added.device_id);
             assert_eq!(found.and_then(|d| d.removal), removed.removal);
+        }
+    }
+
+    #[test]
+    fn a_chosen_name_wins_over_the_neutral_one_of_a_concurrent_version() {
+        let mut base = family();
+        let neutral_member = Member {
+            member_id: MemberId::from_bytes([8; 16]),
+            name: RESTORED_PERSON_NAME.into(),
+        };
+        let neutral_device = Device {
+            member_id: neutral_member.member_id,
+            name: RESTORED_DEVICE_NAME.into(),
+            ..device(7)
+        };
+        let write_neutral = |area| {
+            Mapper::write_device(Mapper::write_member(area, &neutral_member), &neutral_device)
+        };
+        // Two callers write the same restored device independently. Which
+        // version Automerge shows depends on the actors: try both ways.
+        for actor in [[0_u8; 16], [0xff; 16]] {
+            let mut document = base.document.fork();
+            document.set_actor(automerge::ActorId::from(actor));
+            let fork = write_neutral(AreaDocument {
+                area_id: base.area_id,
+                document,
+            });
+            let one = write_neutral(AreaDocument {
+                area_id: base.area_id,
+                document: base.document.fork(),
+            });
+            assert_chosen_names_win(one, fork, &neutral_member, &neutral_device);
+        }
+    }
+
+    fn assert_chosen_names_win(
+        mut one: AreaDocument,
+        fork: AreaDocument,
+        neutral_member: &Member,
+        neutral_device: &Device,
+    ) {
+        // The restored device got one of them and names itself.
+        one = Mapper::write_member(
+            one,
+            &Member {
+                name: "Robin".into(),
+                ..neutral_member.clone()
+            },
+        );
+        one = Mapper::write_device(
+            one,
+            &Device {
+                name: "Tablet".into(),
+                ..neutral_device.clone()
+            },
+        );
+        for merged in [
+            merge(one.clone(), fork.clone()),
+            merge(fork.clone(), one.clone()),
+        ] {
+            let household = Mapper::read_household(&[merged]);
+            let member = household
+                .members
+                .iter()
+                .find(|m| m.member_id == neutral_member.member_id);
+            assert_eq!(member.map(|m| m.name.as_str()), Some("Robin"));
+            let device = household
+                .devices
+                .iter()
+                .find(|d| d.device_id == neutral_device.device_id);
+            assert_eq!(device.map(|d| d.name.as_str()), Some("Tablet"));
         }
     }
 

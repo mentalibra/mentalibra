@@ -221,6 +221,12 @@ pub struct Member {
     pub name: String,
 }
 
+/// The name a restoring device asks under, instead of the person's own:
+/// whoever knows the address of the sheet hears the request.
+pub const RESTORED_PERSON_NAME: &str = "New person";
+/// The name a restoring device asks under, instead of its own.
+pub const RESTORED_DEVICE_NAME: &str = "New device";
+
 /// A device and the person it belongs to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Device {
