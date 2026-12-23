@@ -113,6 +113,19 @@ pub struct JoinRequest {
     pub public_keys: DevicePublicKeys,
 }
 
+/// What a device that holds the recovery sheet sends to a device of the
+/// household that called it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecoveryRequest {
+    pub person_name: String,
+    pub device_name: String,
+    pub public_keys: DevicePublicKeys,
+    pub requested_at: Timestamp,
+    /// Ed25519 with the future endpoint key, over the caller and the sheet
+    /// (see `RecoveryRequestCodec`).
+    pub signature: [u8; 64],
+}
+
 /// The readable state of a household, taken from its family document.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Household {
