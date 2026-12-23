@@ -590,6 +590,45 @@ mod tests {
         }
 
         #[test]
+        fn today_tells_once_that_a_device_joined_with_the_sheet() {
+            use crate::{
+                dialog::RecoveryNotices, recovery_notice_interactors::RecoveryNoticeInteractors,
+            };
+
+            let (household, new) = devices_with(false);
+            let notices = || {
+                RecoveryNoticeInteractors::new(
+                    household._device.folder.path(),
+                    household._device.keystore.clone(),
+                    household.session.clone(),
+                )
+            };
+            assert_eq!(
+                notices().show_recovery_notices().unwrap(),
+                RecoveryNotices::default(),
+                "the first look only takes note"
+            );
+            new.page
+                .restore_family_area(&household.lines, "Robin", "Tablet");
+            assert!(household.page.approve_by_recovery_sheet().is_some());
+
+            let shown = notices().show_recovery_notices().unwrap();
+            assert_eq!(shown.sheet_joins.len(), 1);
+            assert_eq!(notices().show_recovery_notices().unwrap(), shown);
+            notices().dismiss_recovery_notices().unwrap();
+            assert_eq!(
+                notices().show_recovery_notices().unwrap(),
+                RecoveryNotices::default()
+            );
+            assert!(
+                !fs::read(household._device.folder.path().join("notices"))
+                    .unwrap()
+                    .windows(6)
+                    .any(|window| window == b"Tablet")
+            );
+        }
+
+        #[test]
         fn a_new_device_joins_a_locked_household_with_the_code_alone() {
             let (household, new) = devices();
             assert_eq!(

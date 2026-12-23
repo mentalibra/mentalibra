@@ -2,7 +2,7 @@
 
 use mentalibra_core::household::TestLine;
 use mentalibra_household::{
-    dialog::RecoverySheet,
+    dialog::{RecoveryNotices, RecoverySheet},
     recovery_interactors::{RestoreOutcome, VerifyOutcome},
 };
 use tauri::{AppHandle, State};
@@ -22,6 +22,30 @@ pub fn create_recovery_sheet(
 #[tauri::command(async)]
 pub fn advise_new_sheet(app: AppHandle, interactors: State<'_, SharedInteractors>) -> bool {
     interactors.run(&app, |interactors| interactors.recovery.advise_new_sheet())
+}
+
+#[tauri::command(async)]
+pub fn show_recovery_notices(
+    app: AppHandle,
+    interactors: State<'_, SharedInteractors>,
+) -> Result<RecoveryNotices, String> {
+    interactors
+        .run(&app, |interactors| {
+            interactors.recovery_notices.show_recovery_notices()
+        })
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(async)]
+pub fn dismiss_recovery_notices(
+    app: AppHandle,
+    interactors: State<'_, SharedInteractors>,
+) -> Result<(), String> {
+    interactors
+        .run(&app, |interactors| {
+            interactors.recovery_notices.dismiss_recovery_notices()
+        })
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command(async)]

@@ -19,6 +19,25 @@ export type VerifyOutcome =
 
 export const adviseNewSheet = () => invoke<boolean>("advise_new_sheet");
 
+type JoinedDevice = {
+  device_id: string;
+  device_name: string;
+  member_name: string;
+};
+
+/** What is new about the recovery sheet on this device. */
+export type RecoveryNotices = {
+  sheet_joins: JoinedDevice[];
+  sheet_replaced: boolean;
+};
+
+export const showRecoveryNotices = () =>
+  invoke<RecoveryNotices>("show_recovery_notices");
+
+/** The notices were read: they stay away until something new. */
+export const dismissRecoveryNotices = () =>
+  invoke<void>("dismiss_recovery_notices");
+
 export const createRecoverySheet = () =>
   invoke<RecoverySheet>("create_recovery_sheet");
 

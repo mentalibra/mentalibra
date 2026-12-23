@@ -232,6 +232,11 @@ export const messages = {
       "This approval belongs to an earlier attempt. Nothing was saved. Please go back and start again.",
     joinedWithSheet: "joined with the recovery sheet on",
     newSheet: "New recovery sheet",
+    sheetJoinNotice:
+      "Joined with the recovery sheet, without anybody confirming:",
+    sheetReplaced:
+      "Another device confirmed a new recovery sheet. The old one no longer works.",
+    noticesRead: "Got it",
     newSheetAdvised:
       "Please make a new recovery sheet. A device was removed since the last one, and its person may still have a copy.",
     restoreTitle: "Restore with the recovery sheet",
@@ -484,6 +489,11 @@ export const messages = {
       "Diese Aufnahme gehört zu einem früheren Versuch. Es wurde nichts gespeichert. Bitte geh zurück und fang neu an.",
     joinedWithSheet: "mit dem Notfallblatt beigetreten am",
     newSheet: "Neues Notfallblatt",
+    sheetJoinNotice:
+      "Mit dem Notfallblatt beigetreten, ohne dass jemand bestätigt hat:",
+    sheetReplaced:
+      "Ein anderes Gerät hat ein neues Notfallblatt bestätigt. Das alte gilt nicht mehr.",
+    noticesRead: "Gelesen",
     newSheetAdvised:
       "Bitte lege ein neues Notfallblatt an. Seit dem letzten wurde ein Gerät entfernt, und dessen Person hat vielleicht noch eine Kopie.",
     restoreTitle: "Mit dem Notfallblatt wiederherstellen",

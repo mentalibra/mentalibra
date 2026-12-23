@@ -20,3 +20,4 @@ pub mod keystore_provider;
 pub mod pin_key_deriver;
 pub mod save_error;
 pub mod secret_provider;
+pub mod shown_notice_store;

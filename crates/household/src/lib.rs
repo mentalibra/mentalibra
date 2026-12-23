@@ -34,6 +34,8 @@ pub mod recovery_approval_rules;
 pub mod recovery_code_factory;
 pub mod recovery_code_rules;
 pub mod recovery_interactors;
+pub mod recovery_notice_interactors;
+pub mod recovery_notice_rules;
 pub mod recovery_sheet_rules;
 pub mod session;
 pub mod setup_interactors;

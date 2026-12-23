@@ -23,6 +23,15 @@ pub struct DeviceSummary {
     pub joined_with_sheet_at: Option<Timestamp>,
 }
 
+/// What "Today" tells about the recovery sheet until it was read.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct RecoveryNotices {
+    /// Devices that joined with the sheet since the last read.
+    pub sheet_joins: Vec<DeviceSummary>,
+    /// Another device confirmed a new sheet since the last read.
+    pub sheet_replaced: bool,
+}
+
 /// A recovery sheet to print or copy by hand.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RecoverySheet {

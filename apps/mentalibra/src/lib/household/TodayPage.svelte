@@ -3,7 +3,12 @@
   import { greetingKey, pickLocale, t } from "#lib/i18n.ts";
   import { current } from "./current-page.svelte.ts";
   import PageFrame from "./PageFrame.svelte";
-  import { adviseNewSheet } from "./recovery.ts";
+  import {
+    adviseNewSheet,
+    dismissRecoveryNotices,
+    showRecoveryNotices,
+    type RecoveryNotices,
+  } from "./recovery.ts";
   import SpikeLinks from "./SpikeLinks.svelte";
   import type { HouseholdSummary } from "./setup.ts";
 
@@ -14,6 +19,11 @@
   const locale = pickLocale(navigator.language);
   let info = $state<AppInfo | null>(null);
   let sheetAdvised = $state(false);
+  let notices = $state<RecoveryNotices | null>(null);
+  const hasNotices = $derived(
+    notices !== null &&
+      (notices.sheet_joins.length > 0 || notices.sheet_replaced),
+  );
 
   $effect(() => {
     invoke<AppInfo>("app_info")
@@ -27,14 +37,38 @@
     adviseNewSheet()
       .then((advised) => (sheetAdvised = advised))
       .catch(() => (sheetAdvised = false));
+    showRecoveryNotices()
+      .then((news) => (notices = news))
+      .catch(() => (notices = null));
   });
+
+  const dismiss = () =>
+    dismissRecoveryNotices()
+      .then(() => (notices = null))
+      .catch(() => {});
 </script>
 
 <PageFrame title={t(locale, greetingKey(new Date()))}>
   <p>{household.household_name}: {household.member_names.join(", ")}</p>
+  {#if hasNotices && notices}
+    <section role="status">
+      {#each notices.sheet_joins as joined (joined.device_id)}
+        <p>
+          {t(locale, "sheetJoinNotice")}
+          {joined.device_name} ({joined.member_name})
+        </p>
+      {/each}
+      {#if notices.sheet_replaced}
+        <p>{t(locale, "sheetReplaced")}</p>
+      {/if}
+      <button class="quiet" onclick={dismiss}>
+        {t(locale, "noticesRead")}
+      </button>
+    </section>
+  {/if}
   {#if sheetAdvised}
     <p role="status">{t(locale, "newSheetAdvised")}</p>
-  {:else}
+  {:else if !hasNotices}
     <p>{t(locale, "nothingToday")}</p>
   {/if}
   <button
