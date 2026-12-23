@@ -126,7 +126,7 @@ impl VaultInteractors {
         if self.entry.record(wrap).is_err() {
             return SetUpVaultOutcome::SaveFailed;
         }
-        if self.session.open_vault_in_session(area, generation) {
+        if self.session.open_vault(area, generation) {
             SetUpVaultOutcome::Created
         } else {
             SetUpVaultOutcome::Locked
@@ -164,7 +164,7 @@ impl VaultInteractors {
         };
         if self
             .session
-            .open_vault_in_session(KeyedArea { document, key }, generation)
+            .open_vault(KeyedArea { document, key }, generation)
         {
             OpenVaultOutcome::Opened
         } else {

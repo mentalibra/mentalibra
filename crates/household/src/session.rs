@@ -229,7 +229,7 @@ impl Session {
 
     /// Installs the vault only while the private area stays open and no
     /// lock has intervened since this interaction started.
-    pub fn open_vault_in_session(&self, area: KeyedArea, generation: u64) -> bool {
+    pub fn open_vault(&self, area: KeyedArea, generation: u64) -> bool {
         let mut state = self.state();
         if state.lock_generation != generation || !state.is_private_area_open() {
             return false;
