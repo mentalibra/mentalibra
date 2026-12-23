@@ -85,8 +85,13 @@ impl VaultInteractors {
         }
     }
 
-    pub fn set_up_vault(&self, password: &str, loss_confirmed: bool) -> SetUpVaultOutcome {
-        let generation = self.session.lock_generation();
+    /// The generation is captured before waiting for other app interactions.
+    pub fn set_up_vault(
+        &self,
+        password: &str,
+        loss_confirmed: bool,
+        generation: u64,
+    ) -> SetUpVaultOutcome {
         self.set_up_with(password, loss_confirmed, generation, PinKeyDeriver::derive)
     }
 
@@ -133,8 +138,8 @@ impl VaultInteractors {
         }
     }
 
-    pub fn open_vault(&self, password: &str) -> OpenVaultOutcome {
-        let generation = self.session.lock_generation();
+    /// The generation is captured before waiting for other app interactions.
+    pub fn open_vault(&self, password: &str, generation: u64) -> OpenVaultOutcome {
         self.open_with(password, generation, PinKeyDeriver::derive)
     }
 

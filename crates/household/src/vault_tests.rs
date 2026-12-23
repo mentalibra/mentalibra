@@ -132,18 +132,24 @@ fn setup_requires_an_open_private_area_and_valid_input_from_the_page() {
     let (device, session) = founded();
     let vault = vault(&device, &session);
     assert_eq!(vault.status(), VaultStatus::NotSetUp);
-    assert_eq!(vault.open_vault(PASSWORD), OpenVaultOutcome::Locked);
+    assert_eq!(
+        vault.open_vault(PASSWORD, session.lock_generation()),
+        OpenVaultOutcome::Locked
+    );
     session.forget_private_area();
     assert_eq!(vault.status(), VaultStatus::PrivateLocked);
     assert_eq!(
-        vault.set_up_vault("abcdefghijk", false),
+        vault.set_up_vault("abcdefghijk", false, session.lock_generation()),
         SetUpVaultOutcome::Invalid(vec![
             InputProblem::PasswordTooShort,
             InputProblem::VaultLossNotConfirmed,
             InputProblem::PrivateAreaLocked,
         ])
     );
-    assert_eq!(vault.open_vault(PASSWORD), OpenVaultOutcome::Locked);
+    assert_eq!(
+        vault.open_vault(PASSWORD, session.lock_generation()),
+        OpenVaultOutcome::Locked
+    );
     assert_eq!(area_count(&device), 2);
 }
 
@@ -165,7 +171,7 @@ fn the_vault_stays_out_of_the_household_and_out_of_another_devices_sync() {
         })
         .collect();
     assert_eq!(
-        vault.set_up_vault(PASSWORD, true),
+        vault.set_up_vault(PASSWORD, true, session.lock_generation()),
         SetUpVaultOutcome::Created
     );
     assert_eq!(vault.status(), VaultStatus::Open);
@@ -225,7 +231,10 @@ fn the_vault_stays_out_of_the_household_and_out_of_another_devices_sync() {
     let session = restart(&device);
     let restarted = self::vault(&device, &session);
     assert_eq!(restarted.status(), VaultStatus::Locked);
-    assert_eq!(restarted.open_vault(PASSWORD), OpenVaultOutcome::Opened);
+    assert_eq!(
+        restarted.open_vault(PASSWORD, session.lock_generation()),
+        OpenVaultOutcome::Opened
+    );
     session.forget_private_area();
     assert_eq!(restarted.status(), VaultStatus::PrivateLocked);
     assert!(!session.is_vault_open());
@@ -239,7 +248,7 @@ fn two_concurrent_setups_create_only_one_vault() {
     let outcomes = thread::scope(|scope| {
         let set_up = || {
             start.wait();
-            vault.set_up_vault(PASSWORD, true)
+            vault.set_up_vault(PASSWORD, true, session.lock_generation())
         };
         let first = scope.spawn(set_up);
         [set_up(), first.join().unwrap()]
@@ -259,7 +268,7 @@ fn failure_saving_the_area_leaves_the_keyring_untouched() {
     fs::rename(folder.join("areas"), folder.join("held-areas")).unwrap();
     fs::write(folder.join("areas"), b"file in place of folder").unwrap();
     assert_eq!(
-        vault.set_up_vault(PASSWORD, true),
+        vault.set_up_vault(PASSWORD, true, session.lock_generation()),
         SetUpVaultOutcome::SaveFailed
     );
     assert!(saved(&device).vault.is_none());
@@ -267,7 +276,7 @@ fn failure_saving_the_area_leaves_the_keyring_untouched() {
     fs::remove_file(folder.join("areas")).unwrap();
     fs::rename(folder.join("held-areas"), folder.join("areas")).unwrap();
     assert_eq!(
-        vault.set_up_vault(PASSWORD, true),
+        vault.set_up_vault(PASSWORD, true, session.lock_generation()),
         SetUpVaultOutcome::Created
     );
 }
@@ -279,7 +288,7 @@ fn failure_recording_the_vault_leaves_only_the_orphan_and_can_be_retried() {
     let blocked = device.folder.path().join("keyring.new");
     fs::create_dir(&blocked).unwrap();
     assert_eq!(
-        vault.set_up_vault(PASSWORD, true),
+        vault.set_up_vault(PASSWORD, true, session.lock_generation()),
         SetUpVaultOutcome::SaveFailed
     );
     assert_eq!(area_count(&device), 3);
@@ -287,7 +296,7 @@ fn failure_recording_the_vault_leaves_only_the_orphan_and_can_be_retried() {
     assert_eq!(vault.status(), VaultStatus::NotSetUp);
     fs::remove_dir(blocked).unwrap();
     assert_eq!(
-        vault.set_up_vault(PASSWORD, true),
+        vault.set_up_vault(PASSWORD, true, session.lock_generation()),
         SetUpVaultOutcome::Created
     );
     assert_eq!(area_count(&device), 4);
@@ -298,7 +307,7 @@ fn vault_attempts_survive_restart_without_affecting_the_app_pin() {
     let (device, session) = founded();
     let vault = vault(&device, &session);
     assert_eq!(
-        vault.set_up_vault(PASSWORD, true),
+        vault.set_up_vault(PASSWORD, true, session.lock_generation()),
         SetUpVaultOutcome::Created
     );
     vault.lock_vault();
@@ -312,7 +321,7 @@ fn vault_attempts_survive_restart_without_affecting_the_app_pin() {
     assert_eq!(app_attempts.failed, 1);
     for count in 1..=FREE_ATTEMPTS + 1 {
         assert_eq!(
-            vault.open_vault(WRONG_PASSWORD),
+            vault.open_vault(WRONG_PASSWORD, session.lock_generation()),
             OpenVaultOutcome::WrongPassword
         );
         assert_eq!(session.read_locked_keyring().vault_attempts.failed, count);
@@ -323,14 +332,17 @@ fn vault_attempts_survive_restart_without_affecting_the_app_pin() {
     let session = restart(&device);
     let vault = self::vault(&device, &session);
     assert!(matches!(
-        vault.open_vault(PASSWORD),
+        vault.open_vault(PASSWORD, session.lock_generation()),
         OpenVaultOutcome::Wait(1..=30)
     ));
     let mut keyring = saved(&device);
     keyring.vault_attempts.wait_until = Some(Timestamp { unix_millis: 0 });
     keyrings(&device).rewrite_keyring(&keyring).unwrap();
     session.replace_keyring(keyring);
-    assert_eq!(vault.open_vault(PASSWORD), OpenVaultOutcome::Opened);
+    assert_eq!(
+        vault.open_vault(PASSWORD, session.lock_generation()),
+        OpenVaultOutcome::Opened
+    );
     assert_eq!(saved(&device).vault_attempts, PinAttemptRecord::default());
 }
 
@@ -339,7 +351,7 @@ fn missing_and_corrupt_vault_files_are_reported() {
     let (device, session) = founded();
     let vault = vault(&device, &session);
     assert_eq!(
-        vault.set_up_vault(PASSWORD, true),
+        vault.set_up_vault(PASSWORD, true, session.lock_generation()),
         SetUpVaultOutcome::Created
     );
     vault.lock_vault();
@@ -351,12 +363,12 @@ fn missing_and_corrupt_vault_files_are_reported() {
         .join(format!("{id}.area"));
     fs::write(&path, b"damaged").unwrap();
     assert_eq!(
-        vault.open_vault(PASSWORD),
+        vault.open_vault(PASSWORD, session.lock_generation()),
         OpenVaultOutcome::Problem(StoreProblem::AreaDamaged(id))
     );
     fs::remove_file(path).unwrap();
     assert_eq!(
-        vault.open_vault(PASSWORD),
+        vault.open_vault(PASSWORD, session.lock_generation()),
         OpenVaultOutcome::Problem(StoreProblem::AreaMissing(id))
     );
     assert_eq!(vault.status(), VaultStatus::Locked);
@@ -366,7 +378,7 @@ fn missing_and_corrupt_vault_files_are_reported() {
 fn damaged_vault_parameters_leave_the_app_working_after_restart() {
     let (device, session) = founded();
     assert_eq!(
-        vault(&device, &session).set_up_vault(PASSWORD, true),
+        vault(&device, &session).set_up_vault(PASSWORD, true, session.lock_generation()),
         SetUpVaultOutcome::Created
     );
     let mut keyring = saved(&device);
@@ -389,27 +401,33 @@ fn losing_the_attempt_write_blocks_opening_until_restart() {
     let (device, session) = founded();
     let vault = vault(&device, &session);
     assert_eq!(
-        vault.set_up_vault(PASSWORD, true),
+        vault.set_up_vault(PASSWORD, true, session.lock_generation()),
         SetUpVaultOutcome::Created
     );
     vault.lock_vault();
     let blocked = device.folder.path().join("keyring.new");
     fs::create_dir(&blocked).unwrap();
     let problem = OpenVaultOutcome::Problem(StoreProblem::KeyringDamaged);
-    assert_eq!(vault.open_vault(WRONG_PASSWORD), problem);
+    assert_eq!(
+        vault.open_vault(WRONG_PASSWORD, session.lock_generation()),
+        problem
+    );
     assert_eq!(
         session.read_locked_keyring().vault_attempts,
         saved(&device).vault_attempts
     );
     fs::remove_dir(blocked).unwrap();
-    assert_eq!(vault.open_vault(PASSWORD), problem);
     assert_eq!(
-        vault.set_up_vault(PASSWORD, true),
+        vault.open_vault(PASSWORD, session.lock_generation()),
+        problem
+    );
+    assert_eq!(
+        vault.set_up_vault(PASSWORD, true, session.lock_generation()),
         SetUpVaultOutcome::SaveFailed
     );
     let session = restart(&device);
     assert_eq!(
-        self::vault(&device, &session).open_vault(PASSWORD),
+        self::vault(&device, &session).open_vault(PASSWORD, session.lock_generation()),
         OpenVaultOutcome::Opened
     );
 }
@@ -464,7 +482,7 @@ fn a_lock_while_waiting_to_begin_invalidates_both_requests() {
     );
     assert_eq!(area_count(&device), 2);
     assert_eq!(
-        vault.set_up_vault(PASSWORD, true),
+        vault.set_up_vault(PASSWORD, true, session.lock_generation()),
         SetUpVaultOutcome::Created
     );
     vault.lock_vault();
@@ -480,24 +498,27 @@ fn failure_to_reset_attempts_keeps_the_saved_count_without_blocking_a_retry() {
     let (device, session) = founded();
     let vault = vault(&device, &session);
     assert_eq!(
-        vault.set_up_vault(PASSWORD, true),
+        vault.set_up_vault(PASSWORD, true, session.lock_generation()),
         SetUpVaultOutcome::Created
     );
     vault.lock_vault();
     assert_eq!(
-        vault.open_vault(WRONG_PASSWORD),
+        vault.open_vault(WRONG_PASSWORD, session.lock_generation()),
         OpenVaultOutcome::WrongPassword
     );
     let blocked = device.folder.path().join("keyring.new");
     fs::create_dir(&blocked).unwrap();
     assert_eq!(
-        vault.open_vault(PASSWORD),
+        vault.open_vault(PASSWORD, session.lock_generation()),
         OpenVaultOutcome::Problem(StoreProblem::KeyringDamaged)
     );
     assert_eq!(saved(&device).vault_attempts.failed, 1);
     assert_eq!(session.read_locked_keyring().vault_attempts.failed, 1);
     fs::remove_dir(blocked).unwrap();
-    assert_eq!(vault.open_vault(PASSWORD), OpenVaultOutcome::Opened);
+    assert_eq!(
+        vault.open_vault(PASSWORD, session.lock_generation()),
+        OpenVaultOutcome::Opened
+    );
     assert_eq!(saved(&device).vault_attempts, PinAttemptRecord::default());
 }
 
@@ -526,7 +547,7 @@ fn recording_error_after_replacement_reloads_the_saved_vault() {
         saved(&device).vault.unwrap().wrapped.area_id
     );
     assert_eq!(
-        vault.set_up_vault(PASSWORD, true),
+        vault.set_up_vault(PASSWORD, true, session.lock_generation()),
         SetUpVaultOutcome::Invalid(vec![InputProblem::VaultAlreadyExists])
     );
     assert_eq!(area_count(&device), 2);
@@ -538,7 +559,7 @@ fn attempt_error_after_replacement_keeps_the_count_and_allows_the_next_attempt()
     let (device, session) = founded();
     let vault = vault(&device, &session);
     assert_eq!(
-        vault.set_up_vault(PASSWORD, true),
+        vault.set_up_vault(PASSWORD, true, session.lock_generation()),
         SetUpVaultOutcome::Created
     );
     vault.lock_vault();
@@ -561,7 +582,7 @@ fn attempt_error_after_replacement_keeps_the_count_and_allows_the_next_attempt()
     assert_eq!(saved(&device).vault_attempts, record);
     assert_eq!(session.read_locked_keyring().vault_attempts, record);
     assert_eq!(
-        vault.open_vault(WRONG_PASSWORD),
+        vault.open_vault(WRONG_PASSWORD, session.lock_generation()),
         OpenVaultOutcome::WrongPassword
     );
     assert_eq!(saved(&device).vault_attempts.failed, 2);
@@ -594,16 +615,16 @@ fn unreadable_keyring_after_recording_error_blocks_access_for_this_session() {
     fs::write(path, previous).unwrap();
     let vault = vault(&device, &session);
     assert_eq!(
-        vault.set_up_vault(PASSWORD, true),
+        vault.set_up_vault(PASSWORD, true, session.lock_generation()),
         SetUpVaultOutcome::SaveFailed
     );
     assert_eq!(
-        vault.open_vault(PASSWORD),
+        vault.open_vault(PASSWORD, session.lock_generation()),
         OpenVaultOutcome::Problem(StoreProblem::KeyringDamaged)
     );
     let restarted = restart(&device);
     assert_eq!(
-        self::vault(&device, &restarted).set_up_vault(PASSWORD, true),
+        self::vault(&device, &restarted).set_up_vault(PASSWORD, true, restarted.lock_generation()),
         SetUpVaultOutcome::Created
     );
 }

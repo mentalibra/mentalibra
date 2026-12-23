@@ -17,8 +17,14 @@ pub fn set_up_vault(
     password: String,
     loss_confirmed: bool,
 ) -> SetUpVaultOutcome {
+    let Some(session) = interactors.session() else {
+        return SetUpVaultOutcome::Locked;
+    };
+    let generation = session.lock_generation();
     interactors.run(&app, |interactors| {
-        interactors.vault.set_up_vault(&password, loss_confirmed)
+        interactors
+            .vault
+            .set_up_vault(&password, loss_confirmed, generation)
     })
 }
 
@@ -28,7 +34,13 @@ pub fn open_vault(
     interactors: State<'_, SharedInteractors>,
     password: String,
 ) -> OpenVaultOutcome {
-    interactors.run(&app, |interactors| interactors.vault.open_vault(&password))
+    let Some(session) = interactors.session() else {
+        return OpenVaultOutcome::Locked;
+    };
+    let generation = session.lock_generation();
+    interactors.run(&app, |interactors| {
+        interactors.vault.open_vault(&password, generation)
+    })
 }
 
 #[tauri::command]
