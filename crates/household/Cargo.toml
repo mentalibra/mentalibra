@@ -10,6 +10,7 @@ authors.workspace = true
 publish = false
 
 [dependencies]
+ed25519-dalek.workspace = true
 mentalibra-core.workspace = true
 mentalibra-store.workspace = true
 mentalibra-sync.workspace = true
