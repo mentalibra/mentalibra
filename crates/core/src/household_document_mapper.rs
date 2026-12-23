@@ -186,7 +186,7 @@ fn household_in(document: &AutoCommit) -> Option<Household> {
             unix_millis: number(document, &household, schema::FOUNDED_AT)?,
         },
         members: entries(document, schema::MEMBERS, member_in),
-        devices: entries(document, schema::DEVICES, device_in),
+        devices: devices_in(document),
         areas: entries(document, schema::AREAS, area_in),
         relay_urls: relays_in(document),
         recovery: recovery_in(document),
@@ -212,6 +212,28 @@ fn device_in(document: &AutoCommit, id: &str, entry: &ObjId) -> Option<Device> {
         removal: device_removal_in(document, entry),
         joined_with_sheet: sheet_join_in(document, entry),
     })
+}
+
+/// Two devices may write the same device concurrently, for example when both
+/// let in the same recovered device. Automerge then keeps both versions and
+/// shows one of them. A removal in any version counts, so that a concurrent
+/// write cannot hide it.
+fn devices_in(document: &AutoCommit) -> Vec<Device> {
+    let Some(collection) = child(document, &ROOT, schema::DEVICES) else {
+        return Vec::new();
+    };
+    document
+        .keys(&collection)
+        .filter_map(|id| {
+            let mut device = device_in(document, &id, &child(document, &collection, &id)?)?;
+            let versions = document.get_all(&collection, id.as_str()).ok()?;
+            device.removal = versions
+                .into_iter()
+                .filter(|(value, _)| value.to_objtype() == Some(ObjType::Map))
+                .find_map(|(_, entry)| device_removal_in(document, &entry));
+            Some(device)
+        })
+        .collect()
 }
 
 fn sheet_join_in(document: &AutoCommit, entry: &ObjId) -> Option<SheetJoin> {
@@ -615,6 +637,30 @@ mod tests {
         });
         let area = Mapper::write_device(family(), &joined);
         assert!(devices_of(area).contains(&joined));
+    }
+
+    #[test]
+    fn a_removal_in_one_of_two_concurrent_versions_counts() {
+        let mut base = family();
+        let added = device(7);
+        let mut removed = added.clone();
+        removed.removal = Some(DeviceRemoval {
+            removed_at: Timestamp { unix_millis: 9 },
+            removed_by: ids().member_id,
+        });
+        // Both devices write the same new device independently, one removes it.
+        let mut fork = AreaDocument {
+            area_id: base.area_id,
+            document: base.document.fork(),
+        };
+        fork = Mapper::write_device(fork, &added);
+        let one = Mapper::write_device(Mapper::write_device(base, &added), &removed);
+        let other = fork;
+        for merged in [merge(one.clone(), other.clone()), merge(other, one)] {
+            let devices = devices_of(merged);
+            let found = devices.iter().find(|d| d.device_id == added.device_id);
+            assert_eq!(found.and_then(|d| d.removal), removed.removal);
+        }
     }
 
     #[test]
