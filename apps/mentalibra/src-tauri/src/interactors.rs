@@ -3,11 +3,11 @@
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use mentalibra_household::{
+    area_access_interactors::AreaAccessInteractors,
     pairing_interactors::PairingInteractors,
     private_interactors::PrivateInteractors,
     recovery_interactors::RecoveryInteractors,
     recovery_notice_interactors::RecoveryNoticeInteractors,
-    session::Session,
     setup_interactors::{SetupInteractors, StartOutcome},
     sync_queue::SyncTrigger,
     vault_interactors::VaultInteractors,
@@ -97,7 +97,7 @@ impl Interactors {
 #[derive(Debug, Default)]
 pub struct SharedInteractors {
     interactors: Mutex<Option<Interactors>>,
-    session: OnceLock<Session>,
+    area_access: OnceLock<AreaAccessInteractors>,
 }
 
 impl SharedInteractors {
@@ -107,33 +107,38 @@ impl SharedInteractors {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let interactors = interactors.get_or_insert_with(|| Interactors::new(app));
-        self.session
-            .get_or_init(|| interactors.household.session.clone());
+        self.area_access
+            .get_or_init(|| AreaAccessInteractors::new(interactors.household.session.clone()));
         interaction(interactors)
     }
 
     /// Locks must reach the session even while an interaction is running.
-    pub fn session(&self) -> Option<&Session> {
-        self.session.get()
+    pub fn area_access(&self) -> Option<&AreaAccessInteractors> {
+        self.area_access.get()
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use mentalibra_household::session::Session;
+
     use super::*;
 
     #[test]
-    fn lock_commands_reach_the_session_while_an_interaction_holds_the_mutex() {
+    fn area_access_is_available_while_an_interaction_holds_the_mutex() {
         let session = Session::default();
         let interactors = SharedInteractors::default();
-        interactors.session.set(session.clone()).unwrap();
+        interactors
+            .area_access
+            .set(AreaAccessInteractors::new(session.clone()))
+            .unwrap();
         let _interaction = interactors.interactors.lock().unwrap();
 
-        let before = session.lock_generation();
-        crate::vault::lock_vault_now(&interactors);
-        assert_ne!(session.lock_generation(), before);
-        let before = session.lock_generation();
-        crate::private::lock_private_area_now(&interactors);
-        assert_ne!(session.lock_generation(), before);
+        let access = interactors.area_access().unwrap();
+        let before = access.lock_generation();
+        access.lock_vault();
+        assert_eq!(session.lock_generation(), before + 1);
+        access.lock_private_area();
+        assert_eq!(session.lock_generation(), before + 2);
     }
 }

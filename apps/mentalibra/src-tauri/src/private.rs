@@ -20,20 +20,12 @@ pub fn open_private_area(
 
 #[tauri::command(async)]
 pub fn lock_private_area(app: AppHandle, interactors: State<'_, SharedInteractors>) {
-    lock_private_area_now(&interactors);
+    if let Some(access) = interactors.area_access() {
+        access.lock_private_area();
+    }
     interactors.run(&app, |_| {
-        // An earlier private-area opening could finish while we were waiting.
-        if let Some(session) = interactors
-            .session()
-            .filter(|session| session.is_private_area_open())
-        {
-            session.forget_private_area();
+        if let Some(access) = interactors.area_access() {
+            access.finish_private_area_lock();
         }
     });
-}
-
-pub(crate) fn lock_private_area_now(interactors: &SharedInteractors) {
-    if let Some(session) = interactors.session() {
-        session.forget_private_area();
-    }
 }

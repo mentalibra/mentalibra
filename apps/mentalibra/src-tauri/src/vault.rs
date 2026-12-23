@@ -1,4 +1,4 @@
-//! Commands behind the vault page.
+//! Commands behind the vault page. They only call the interactors.
 
 use mentalibra_household::vault_interactors::{OpenVaultOutcome, SetUpVaultOutcome, VaultStatus};
 use tauri::{AppHandle, State};
@@ -17,10 +17,10 @@ pub fn set_up_vault(
     password: String,
     loss_confirmed: bool,
 ) -> SetUpVaultOutcome {
-    let Some(session) = interactors.session() else {
+    let Some(access) = interactors.area_access() else {
         return SetUpVaultOutcome::Locked;
     };
-    let generation = session.lock_generation();
+    let generation = access.lock_generation();
     interactors.run(&app, |interactors| {
         interactors
             .vault
@@ -34,10 +34,10 @@ pub fn open_vault(
     interactors: State<'_, SharedInteractors>,
     password: String,
 ) -> OpenVaultOutcome {
-    let Some(session) = interactors.session() else {
+    let Some(access) = interactors.area_access() else {
         return OpenVaultOutcome::Locked;
     };
-    let generation = session.lock_generation();
+    let generation = access.lock_generation();
     interactors.run(&app, |interactors| {
         interactors.vault.open_vault(&password, generation)
     })
@@ -45,11 +45,7 @@ pub fn open_vault(
 
 #[tauri::command]
 pub fn lock_vault(interactors: State<'_, SharedInteractors>) {
-    lock_vault_now(&interactors);
-}
-
-pub(crate) fn lock_vault_now(interactors: &SharedInteractors) {
-    if let Some(session) = interactors.session() {
-        session.forget_vault();
+    if let Some(access) = interactors.area_access() {
+        access.lock_vault();
     }
 }

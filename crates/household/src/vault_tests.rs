@@ -9,6 +9,7 @@ use mentalibra_store::{
 };
 
 use crate::{
+    area_access_interactors::AreaAccessInteractors,
     dialog::InputProblem,
     pin_attempts::FREE_ATTEMPTS,
     private_interactors::OpenPrivateOutcome,
@@ -94,6 +95,45 @@ fn vault(device: &TestDevice, session: &Session) -> VaultInteractors {
         device.keystore.clone(),
         session.clone(),
     )
+}
+
+#[test]
+fn area_locks_invalidate_vault_requests_and_finish_a_private_reopen() {
+    let (device, session) = founded();
+    let access = AreaAccessInteractors::new(session.clone());
+    let vault = vault(&device, &session);
+    let starting = access.lock_generation();
+    assert_eq!(
+        vault.set_up_vault(PASSWORD, true, starting),
+        SetUpVaultOutcome::Created
+    );
+
+    access.lock_vault();
+    assert_eq!(access.lock_generation(), starting + 1);
+    assert!(!session.is_vault_open());
+    assert!(session.is_private_area_open());
+    assert_eq!(
+        vault.open_vault(PASSWORD, access.lock_generation()),
+        OpenVaultOutcome::Opened
+    );
+
+    access.lock_private_area();
+    assert_eq!(access.lock_generation(), starting + 2);
+    assert!(!session.is_vault_open());
+    assert!(!session.is_private_area_open());
+    access.finish_private_area_lock();
+    assert_eq!(access.lock_generation(), starting + 2);
+
+    assert_eq!(
+        device
+            .private_interactors(&session)
+            .open_private_area(PIN)
+            .unwrap(),
+        OpenPrivateOutcome::Opened
+    );
+    access.finish_private_area_lock();
+    assert!(!session.is_private_area_open());
+    assert_eq!(access.lock_generation(), starting + 3);
 }
 
 fn keyrings(device: &TestDevice) -> KeyringStore {

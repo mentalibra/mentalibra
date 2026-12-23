@@ -1,5 +1,6 @@
 //! What the app can do with a household. Knows nothing about the UI.
 
+pub mod area_access_interactors;
 pub mod area_changes;
 mod check_digit;
 pub mod clock_provider;
