@@ -1,7 +1,11 @@
 //! The last step of every interaction that changes an area.
 
-use mentalibra_core::area_merge::AreaMerge;
-use mentalibra_store::{area_store::AreaStore, keys::KeyedArea, save_error::SaveError};
+use mentalibra_core::{area_merge::AreaMerge, household::StoreProblem};
+use mentalibra_store::{
+    area_store::AreaStore,
+    keys::{AreaKey, KeyedArea},
+    save_error::SaveError,
+};
 
 use crate::{
     session::{OpenHousehold, Session},
@@ -43,12 +47,18 @@ impl AreaChanges {
 
     /// Takes the change from the current household and publishes it only
     /// after saving. A failed write leaves the interaction safe to retry.
+    ///
+    /// While the app is locked, `change` sees only the family area. Without
+    /// a household nothing happens.
     pub fn save_and_commit(
         &self,
         change: impl FnOnce(OpenHousehold) -> Option<KeyedArea>,
     ) -> Result<bool, SaveError> {
         let saving = self.session.wait_for_saving();
-        let Some(mut changed) = change(self.session.read_open_household()) else {
+        let Some(household) = self.session.read_syncable_household() else {
+            return Ok(false);
+        };
+        let Some(mut changed) = change(household) else {
             return Ok(false);
         };
         self.areas.save_area(&mut changed)?;
@@ -65,6 +75,17 @@ impl AreaChanges {
     /// sync brings the changes again.
     pub fn commit_received(&self, area: KeyedArea) -> Result<(), SaveError> {
         self.merge_and_save(area).unwrap_or(Ok(()))
+    }
+
+    /// Reads the area from disk again and merges it into the open one, for
+    /// when it is unclear whether a failed write still replaced the file.
+    pub fn reload_area(&self, key: &AreaKey) -> Result<(), StoreProblem> {
+        let _saving = self.session.wait_for_saving();
+        let stored = self.areas.load_area(key)?;
+        self.session.change_open_area(key.area_id, |open| {
+            AreaMerge::run(open, stored).expect("a copy of the same area always merges")
+        });
+        Ok(())
     }
 
     /// Returns `None` if the area is not open.
