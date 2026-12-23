@@ -9,7 +9,7 @@ use mentalibra_store::{
     encryptor::Encryptor,
     key_matcher::KeyMatcher,
     key_wrapper::KeyWrapper,
-    keys::{AreaKey, DeviceSecrets, EncryptedArea, JoinApproval, SealedJoinApproval},
+    keys::{AreaKey, DeviceSecrets, EncryptedArea, JoinApproval, KeyedArea, SealedJoinApproval},
 };
 
 use crate::{
@@ -57,6 +57,22 @@ impl JoinApprovalEnvelope {
         })
     }
 
+    /// A device recovered with the sheet gets exactly the family area that
+    /// was saved with its entry, and nothing else.
+    pub fn seal_family(family: &KeyedArea, device: &Device) -> JoinApproval {
+        let mut document = family.document.clone();
+        let bytes = AreaCodec::encode_area(&mut document);
+        JoinApproval::Approved(SealedJoinApproval {
+            member_id: device.member_id,
+            device_id: device.device_id,
+            keys: vec![KeyWrapper::wrap_for_device(
+                &family.key,
+                &device.public_keys.sealing,
+            )],
+            areas: vec![Encryptor::encrypt_area(&family.key, &bytes)],
+        })
+    }
+
     /// Opens what [`JoinApprovalEnvelope::seal`] sealed for this device.
     pub fn open(
         sealed: &SealedJoinApproval,
@@ -80,6 +96,11 @@ impl JoinApprovalEnvelope {
             .position(|key| key.area_id == family)
             .ok_or(Unreadable)?;
         let family_key = keys.swap_remove(position);
+        // At most the private area is left. Anything more was not sealed by
+        // `seal` and is refused rather than passed over.
+        if keys.len() > 1 {
+            return Err(Unreadable);
+        }
         Ok(ApprovedDevice {
             member_id: sealed.member_id,
             device_id: sealed.device_id,

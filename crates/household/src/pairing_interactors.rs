@@ -946,6 +946,7 @@ mod tests {
             ("area", altered(|s| s.areas[0].ciphertext[0] ^= 1)),
             ("key", altered(|s| s.keys[0].ciphertext[0] ^= 1)),
             ("missing key", altered(|s| drop(s.keys.remove(0)))),
+            ("extra key", altered(|s| s.keys.push(s.keys[1].clone()))),
             ("no family area", altered(|s| drop(s.areas.remove(0)))),
             ("nothing", altered(|s| s.areas.clear())),
         ] {
