@@ -315,6 +315,83 @@ mod tests {
         }
     }
 
+    /// The phone confirms a recovery sheet. A new device restores with it
+    /// as a person called like the phone's, finishes joining and syncs.
+    #[test]
+    fn a_device_recovered_with_the_sheet_syncs_only_the_family_area() {
+        use mentalibra_core::household::TestLine;
+        use mentalibra_sync::rendezvous_provider::test_data::loopback_devices;
+
+        use crate::{
+            pairing_interactors::{FinishOutcome, JoinAnswer, PairingListeners},
+            pending_join_approval::PendingJoinApproval,
+            recovery_interactors::{RecoveryInteractors, RestoreOutcome},
+        };
+
+        let mut peers = loopback_peers(2).into_iter();
+        let phone = TestHome::founded(peers.next().unwrap());
+        let tablet = TestHome::new(peers.next().unwrap());
+        let (phone_network, tablet_network) = loopback_devices();
+        let mut phone_recovery = RecoveryInteractors::new(
+            phone.device.folder.path(),
+            phone.session.clone(),
+            phone.queue.clone(),
+            phone_network,
+            PendingJoinApproval::default(),
+            Arc::new(|_| {}),
+        );
+        let sheet = phone_recovery.create_recovery_sheet();
+        phone_recovery
+            .verify_test_line(&TestLine {
+                line_number: sheet.lines[0].line_number,
+                digits: sheet.lines[0].digits.clone(),
+            })
+            .unwrap();
+        phone.note_in_private("diary");
+
+        let (sender, answers) = mpsc::channel();
+        let on_join_answer: Arc<dyn Fn(JoinAnswer) + Send + Sync> =
+            Arc::new(move |answer| sender.send(answer).unwrap());
+        let pairing = tablet.device.pairing_interactors(
+            &tablet.session,
+            mentalibra_sync::rendezvous_provider::RendezvousProvider::new(),
+            PairingListeners {
+                on_join_request: Arc::new(|_| {}),
+                on_join_answer: on_join_answer.clone(),
+            },
+        );
+        let tablet_recovery = RecoveryInteractors::new(
+            tablet.device.folder.path(),
+            tablet.session.clone(),
+            tablet.queue.clone(),
+            tablet_network,
+            pairing.pending_join_approval(),
+            on_join_answer,
+        );
+        let lines: Vec<String> = sheet.lines.iter().map(|line| line.digits.clone()).collect();
+        assert_eq!(
+            tablet_recovery.restore_family_area(&lines, "Alex", "Tablet"),
+            RestoreOutcome::Waiting
+        );
+        assert!(phone_recovery.approve_by_recovery_sheet().is_some());
+        let answer = answers.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(matches!(answer, JoinAnswer::Approved(_)));
+        assert!(matches!(
+            pairing.finish_joining(PIN).unwrap(),
+            FinishOutcome::Finished(_)
+        ));
+
+        for home in [&phone, &tablet] {
+            home.sync.start_answering();
+        }
+        phone.note_for_family("milk");
+        tablet.note_for_family("bread");
+        tablet.note_in_private("own");
+        phone.sync_until(|| tablet.has_note("milk") == BOTH && phone.has_note("bread") == BOTH);
+        assert_eq!(tablet.has_note("diary"), NEITHER);
+        assert_eq!(phone.has_note("own"), NEITHER);
+    }
+
     #[test]
     fn every_device_gets_what_it_may_see() {
         let mut peers = loopback_peers(3).into_iter();
