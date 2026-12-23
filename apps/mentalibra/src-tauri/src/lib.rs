@@ -58,6 +58,7 @@ pub fn run() {
             pairing::remove_device,
             private::lock_private_area,
             private::open_private_area,
+            recovery::advise_new_sheet,
             recovery::cancel_restoring,
             recovery::create_recovery_sheet,
             recovery::restore_family_area,

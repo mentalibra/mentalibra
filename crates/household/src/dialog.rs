@@ -18,6 +18,8 @@ pub struct DeviceSummary {
     pub device_name: String,
     pub member_name: String,
     pub is_this_device: bool,
+    /// When it joined with the recovery sheet, without anybody confirming it.
+    pub joined_with_sheet_at: Option<Timestamp>,
 }
 
 /// A recovery sheet to print or copy by hand.

@@ -9,6 +9,8 @@ export type DeviceSummary = {
   device_name: string;
   member_name: string;
   is_this_device: boolean;
+  /** Joined with the recovery sheet, without anybody confirming it. */
+  joined_with_sheet_at: { unix_millis: number } | null;
 };
 
 export type QrImage = { size: number; modules: boolean[] };

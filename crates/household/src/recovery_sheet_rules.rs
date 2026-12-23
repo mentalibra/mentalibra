@@ -1,6 +1,6 @@
 //! Decides whether the recovery sheet of the household still counts.
 
-use mentalibra_core::household::{Device, RecoveryWrap};
+use mentalibra_core::household::{Device, Household, RecoveryWrap};
 
 /// Decides about the recovery sheet.
 #[derive(Debug)]
@@ -24,6 +24,19 @@ impl RecoverySheetRules {
         devices: &[Device],
     ) -> Option<&'a RecoveryWrap> {
         sheet.filter(|sheet| Self::is_sheet_valid(sheet, devices))
+    }
+
+    /// "Today" suggests a new sheet if none counts, and after every removal
+    /// of a device since the sheet was made: its person may have kept a copy.
+    pub fn is_new_sheet_advised(household: &Household) -> bool {
+        match Self::find_valid_sheet(household.recovery.as_ref(), &household.devices) {
+            None => true,
+            Some(sheet) => household.devices.iter().any(|device| {
+                device
+                    .removal
+                    .is_some_and(|removal| removal.removed_at >= sheet.created_at)
+            }),
+        }
     }
 }
 
@@ -120,5 +133,44 @@ mod tests {
             None
         );
         assert_eq!(RecoverySheetRules::find_valid_sheet(None, &devices), None);
+    }
+
+    fn household(recovery: Option<RecoveryWrap>, devices: Vec<Device>) -> Household {
+        Household {
+            household_id: mentalibra_core::household::HouseholdId::from_bytes([9; 16]),
+            name: "Sample household".into(),
+            founded_at: Timestamp { unix_millis: 0 },
+            members: Vec::new(),
+            devices,
+            areas: Vec::new(),
+            relay_urls: Vec::new(),
+            recovery,
+        }
+    }
+
+    #[test]
+    fn a_new_sheet_is_advised_without_one_and_after_a_removal() {
+        assert!(RecoverySheetRules::is_new_sheet_advised(&household(
+            None,
+            vec![device(1)]
+        )));
+        let made_at = |unix_millis| RecoveryWrap {
+            created_at: Timestamp { unix_millis },
+            ..sheet(Some(1))
+        };
+        let devices = vec![device(1), removed(2)];
+        let removed_at = devices[1].removal.unwrap().removed_at.unix_millis;
+        assert!(RecoverySheetRules::is_new_sheet_advised(&household(
+            Some(made_at(removed_at)),
+            devices.clone()
+        )));
+        assert!(!RecoverySheetRules::is_new_sheet_advised(&household(
+            Some(made_at(removed_at + 1)),
+            devices
+        )));
+        assert!(RecoverySheetRules::is_new_sheet_advised(&household(
+            Some(made_at(removed_at + 1)),
+            vec![removed(1)]
+        )));
     }
 }

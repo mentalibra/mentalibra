@@ -3,6 +3,7 @@
   import { greetingKey, pickLocale, t } from "#lib/i18n.ts";
   import { current } from "./current-page.svelte.ts";
   import PageFrame from "./PageFrame.svelte";
+  import { adviseNewSheet } from "./recovery.ts";
   import SpikeLinks from "./SpikeLinks.svelte";
   import type { HouseholdSummary } from "./setup.ts";
 
@@ -12,17 +13,30 @@
 
   const locale = pickLocale(navigator.language);
   let info = $state<AppInfo | null>(null);
+  let sheetAdvised = $state(false);
 
   $effect(() => {
     invoke<AppInfo>("app_info")
       .then((result) => (info = result))
       .catch(() => (info = null));
   });
+
+  $effect(() => {
+    // Read again whenever a sync brings another household state.
+    void household;
+    adviseNewSheet()
+      .then((advised) => (sheetAdvised = advised))
+      .catch(() => (sheetAdvised = false));
+  });
 </script>
 
 <PageFrame title={t(locale, greetingKey(new Date()))}>
   <p>{household.household_name}: {household.member_names.join(", ")}</p>
-  <p>{t(locale, "nothingToday")}</p>
+  {#if sheetAdvised}
+    <p role="status">{t(locale, "newSheetAdvised")}</p>
+  {:else}
+    <p>{t(locale, "nothingToday")}</p>
+  {/if}
   <button
     class="quiet"
     onclick={() => (current.page = { name: "private", household })}
@@ -34,6 +48,12 @@
     onclick={() => (current.page = { name: "pairing", household })}
   >
     {t(locale, "devicesTitle")}
+  </button>
+  <button
+    class="quiet"
+    onclick={() => (current.page = { name: "recoverySheet", household })}
+  >
+    {t(locale, "newSheet")}
   </button>
 
   <footer>

@@ -19,7 +19,9 @@ use mentalibra_household::{
     sync_queue::{SyncPauses, SyncQueue, SyncRequests, SyncTrigger},
 };
 use mentalibra_store::keystore_provider::KeystoreProvider;
-use mentalibra_sync::{rendezvous_provider::RendezvousProvider, sync_peer_provider::SyncPeerProvider};
+use mentalibra_sync::{
+    rendezvous_provider::RendezvousProvider, sync_peer_provider::SyncPeerProvider,
+};
 use tauri::{AppHandle, Emitter};
 
 static HOUSEHOLD: OnceLock<SyncedHousehold> = OnceLock::new();

@@ -228,6 +228,10 @@ export const messages = {
     confirmSheet: "Confirm",
     showSheetAgain: "Show the sheet again",
     joinedPeople: "People in it:",
+    joinedWithSheet: "joined with the recovery sheet on",
+    newSheet: "New recovery sheet",
+    newSheetAdvised:
+      "Please make a new recovery sheet. A device was removed since the last one, and its person may still have a copy.",
     restoreTitle: "Restore with the recovery sheet",
     restoreIntro:
       "Type the five lines of your recovery sheet. A device of your household lets this one in, even while it is locked.",
@@ -474,6 +478,10 @@ export const messages = {
     confirmSheet: "Bestätigen",
     showSheetAgain: "Blatt noch einmal zeigen",
     joinedPeople: "Darin sind:",
+    joinedWithSheet: "mit dem Notfallblatt beigetreten am",
+    newSheet: "Neues Notfallblatt",
+    newSheetAdvised:
+      "Bitte lege ein neues Notfallblatt an. Seit dem letzten wurde ein Gerät entfernt, und dessen Person hat vielleicht noch eine Kopie.",
     restoreTitle: "Mit dem Notfallblatt wiederherstellen",
     restoreIntro:
       "Tippe die fünf Zeilen deines Notfallblatts ab. Ein Gerät deines Haushalts nimmt dieses dann auf, auch wenn es gesperrt ist.",

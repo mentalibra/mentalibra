@@ -17,6 +17,8 @@ export type RecoverySheet = {
 export type VerifyOutcome =
   { kind: "Verified" } | { kind: "Typo"; value: number } | { kind: "Mismatch" };
 
+export const adviseNewSheet = () => invoke<boolean>("advise_new_sheet");
+
 export const createRecoverySheet = () =>
   invoke<RecoverySheet>("create_recovery_sheet");
 

@@ -108,6 +108,13 @@ impl RecoveryInteractors {
         }
     }
 
+    /// Whether "Today" suggests a new recovery sheet.
+    pub fn advise_new_sheet(&self) -> bool {
+        let household =
+            HouseholdDocumentMapper::read_household(&self.session.read_open_household().documents);
+        RecoverySheetRules::is_new_sheet_advised(&household)
+    }
+
     /// On a new device: waits until a device of the household calls the
     /// address of the sheet, for up to 20 minutes. Returns at once.
     pub fn restore_family_area(

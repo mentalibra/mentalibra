@@ -20,6 +20,11 @@ pub fn create_recovery_sheet(
 }
 
 #[tauri::command(async)]
+pub fn advise_new_sheet(app: AppHandle, interactors: State<'_, SharedInteractors>) -> bool {
+    interactors.run(&app, |interactors| interactors.recovery.advise_new_sheet())
+}
+
+#[tauri::command(async)]
 pub fn verify_test_line(
     app: AppHandle,
     interactors: State<'_, SharedInteractors>,
