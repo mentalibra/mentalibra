@@ -177,8 +177,8 @@ impl PairingInteractors {
         let target = DeviceId::parse(device_id).ok_or(RotationProblem::Unavailable)?;
         let code = match lines {
             Some(lines) => match RecoveryCodeRules::check_lines(&lines) {
-                Some(code) => Some(code),
-                None => return Ok(RemoveOutcome::WrongRecoveryCode),
+                Ok(code) => Some(code),
+                Err(_) => return Ok(RemoveOutcome::WrongRecoveryCode),
             },
             None => None,
         };

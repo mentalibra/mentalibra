@@ -38,27 +38,36 @@ impl RecoveryCodeRules {
         }
     }
 
-    /// The whole code, if it has all its lines and none has a typo.
-    pub fn check_lines(lines: &[String]) -> Option<RecoveryCode> {
-        if lines.len() != usize::from(LINES) {
-            return None;
-        }
-        let lines = (1..=LINES)
-            .zip(lines)
-            .map(|(line_number, digits)| {
-                let digits = digits.clone();
-                let checked = Self::check_line(&TestLine {
+    /// The whole code, or the numbers of all lines that are wrong, missing or
+    /// one too many.
+    pub fn check_lines(lines: &[String]) -> Result<RecoveryCode, Vec<u8>> {
+        let mut code = Vec::new();
+        let mut wrong = Vec::new();
+        for line_number in 1..=LINES {
+            let typed = lines.get(usize::from(line_number - 1)).cloned();
+            let checked = typed.and_then(|digits| {
+                Self::check_line(&TestLine {
                     line_number,
                     digits,
                 })
-                .ok()?;
-                Some(CodeLine {
+                .ok()
+            });
+            match checked {
+                Some(line) => code.push(CodeLine {
                     line_number,
-                    digits: checked.digits,
-                })
-            })
-            .collect::<Option<_>>()?;
-        Some(RecoveryCode { lines })
+                    digits: line.digits,
+                }),
+                None => wrong.push(line_number),
+            }
+        }
+        let extra = (usize::from(LINES)..lines.len())
+            .map(|index| u8::try_from(index + 1).unwrap_or(u8::MAX));
+        wrong.extend(extra);
+        if wrong.is_empty() {
+            Ok(RecoveryCode { lines: code })
+        } else {
+            Err(wrong)
+        }
     }
 }
 
@@ -90,9 +99,31 @@ mod tests {
         let code = RecoveryCodeRules::check_lines(&typed).unwrap();
         let digits: Vec<&String> = code.lines.iter().map(|line| &line.digits).collect();
         assert_eq!(digits, typed.iter().collect::<Vec<_>>());
-        assert!(RecoveryCodeRules::check_lines(&typed[..4]).is_none());
+        assert_eq!(RecoveryCodeRules::check_lines(&typed[..4]), Err(vec![5]));
         typed[0] = "0123".into();
-        assert!(RecoveryCodeRules::check_lines(&typed).is_none());
+        assert_eq!(RecoveryCodeRules::check_lines(&typed), Err(vec![1]));
+    }
+
+    #[test]
+    fn every_wrong_line_is_named_at_once() {
+        let mut typed: Vec<String> = lines().into_iter().map(|line| line.digits).collect();
+        typed.swap(1, 3);
+        assert_eq!(RecoveryCodeRules::check_lines(&typed), Err(vec![2, 4]));
+        assert_eq!(
+            RecoveryCodeRules::check_lines(&typed[..2]),
+            Err(vec![2, 3, 4, 5])
+        );
+        assert_eq!(
+            RecoveryCodeRules::check_lines(&[]),
+            Err(vec![1, 2, 3, 4, 5])
+        );
+    }
+
+    #[test]
+    fn lines_beyond_the_fifth_are_wrong() {
+        let mut typed: Vec<String> = lines().into_iter().map(|line| line.digits).collect();
+        typed.push(typed[0].clone());
+        assert_eq!(RecoveryCodeRules::check_lines(&typed), Err(vec![6]));
     }
 
     fn is_typo(line_number: u8, digits: String) -> bool {
