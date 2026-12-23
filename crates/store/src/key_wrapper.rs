@@ -165,6 +165,7 @@ impl KeyWrapper {
             sealing_public_key: Some(recovery_public_key(code, sheet_id)),
             rotated_key: None,
             created_at: now,
+            created_by: None,
         }
     }
 

@@ -178,6 +178,8 @@ pub struct RecoveryWrap {
     /// A more recent wrapping of the family key for this very sheet.
     pub rotated_key: Option<WrappedKey>,
     pub created_at: Timestamp,
+    /// The device that confirmed the sheet. Empty for sheets from before.
+    pub created_by: Option<DeviceId>,
 }
 
 /// An area key sealed for a recipient.
@@ -214,6 +216,15 @@ pub struct Device {
     pub name: String,
     pub public_keys: DevicePublicKeys,
     pub removal: Option<DeviceRemoval>,
+    /// Set if the device joined with a recovery sheet instead of an invitation.
+    pub joined_with_sheet: Option<SheetJoin>,
+}
+
+/// Which recovery sheet let a device in, and when.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SheetJoin {
+    pub sheet_id: SheetId,
+    pub joined_at: Timestamp,
 }
 
 /// The record of when a device was removed and by whom.

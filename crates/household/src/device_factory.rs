@@ -29,6 +29,7 @@ impl DeviceFactory {
                 .as_ref()
                 .map_or(inviting_member, |member| member.member_id),
             removal: None,
+            joined_with_sheet: None,
             name: waiting.request.device_name.clone(),
             public_keys: waiting.request.public_keys,
         };

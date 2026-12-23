@@ -9,7 +9,7 @@ use crate::{
     household::{
         Area, AreaDocument, AreaId, Device, DeviceId, DevicePublicKeys, DeviceRemoval,
         FamilyKeyUpdate, Household, HouseholdId, Member, MemberId, RecoveryWrap, SheetId,
-        Timestamp, WrappedKey,
+        SheetJoin, Timestamp, WrappedKey,
     },
 };
 
@@ -210,6 +210,17 @@ fn device_in(document: &AutoCommit, id: &str, entry: &ObjId) -> Option<Device> {
             sealing: key(document, entry, schema::SEALING_KEY)?,
         },
         removal: device_removal_in(document, entry),
+        joined_with_sheet: sheet_join_in(document, entry),
+    })
+}
+
+fn sheet_join_in(document: &AutoCommit, entry: &ObjId) -> Option<SheetJoin> {
+    let join = child(document, entry, schema::JOINED_WITH_SHEET)?;
+    Some(SheetJoin {
+        sheet_id: SheetId::parse(&text(document, &join, schema::ID)?)?,
+        joined_at: Timestamp {
+            unix_millis: number(document, &join, schema::JOINED_AT)?,
+        },
     })
 }
 
@@ -252,6 +263,7 @@ fn recovery_in(document: &AutoCommit) -> Option<RecoveryWrap> {
         created_at: Timestamp {
             unix_millis: number(document, &entry, schema::CREATED_AT)?,
         },
+        created_by: text(document, &entry, schema::CREATED_BY).and_then(|id| DeviceId::parse(&id)),
     })
 }
 
@@ -342,6 +354,16 @@ fn put_device(document: &mut AutoCommit, device: &Device) {
             removal.removed_by.to_string(),
         );
     }
+    if let Some(join) = device.joined_with_sheet {
+        let record = new_map(document, &entry, schema::JOINED_WITH_SHEET);
+        put(document, &record, schema::ID, join.sheet_id.to_string());
+        put(
+            document,
+            &record,
+            schema::JOINED_AT,
+            join.joined_at.unix_millis,
+        );
+    }
 }
 
 fn put_area(document: &mut AutoCommit, area: &Area) {
@@ -370,6 +392,9 @@ fn put_recovery(document: &mut AutoCommit, wrap: &RecoveryWrap) {
         put(schema::SEALING_KEY, public.to_vec().into());
     }
     put(schema::CREATED_AT, wrap.created_at.unix_millis.into());
+    if let Some(device_id) = wrap.created_by {
+        put(schema::CREATED_BY, device_id.to_string().into());
+    }
     if let Some(key) = &wrap.rotated_key {
         let rotated = new_map(document, &entry, schema::ROTATED_KEY);
         put_wrapped_key(document, &rotated, key);
@@ -528,6 +553,7 @@ pub(crate) mod test_data {
             sealing_public_key: None,
             rotated_key: None,
             created_at: NOW,
+            created_by: Some(DeviceId::from_bytes([number + 5; 16])),
         }
     }
 
@@ -536,6 +562,7 @@ pub(crate) mod test_data {
             device_id: DeviceId::from_bytes([number; 16]),
             member_id: ids().member_id,
             removal: None,
+            joined_with_sheet: None,
             name: format!("Device {number}"),
             public_keys: DevicePublicKeys {
                 endpoint: [number; 32],
@@ -565,6 +592,29 @@ mod tests {
 
     fn recovery_of(area: AreaDocument) -> Option<RecoveryWrap> {
         Mapper::read_household(&[area]).recovery
+    }
+
+    #[test]
+    fn a_sheet_from_before_has_no_creator() {
+        let mut wrap = recovery(1);
+        wrap.created_by = None;
+        let area = Mapper::write_recovery_wrap(family(), &wrap);
+        assert_eq!(recovery_of(area), Some(wrap));
+    }
+
+    fn devices_of(area: AreaDocument) -> Vec<Device> {
+        Mapper::read_household(&[area]).devices
+    }
+
+    #[test]
+    fn a_device_joined_with_a_sheet_keeps_the_sheet_and_time() {
+        let mut joined = device(7);
+        joined.joined_with_sheet = Some(SheetJoin {
+            sheet_id: SheetId::from_bytes([3; 16]),
+            joined_at: Timestamp { unix_millis: 42 },
+        });
+        let area = Mapper::write_device(family(), &joined);
+        assert!(devices_of(area).contains(&joined));
     }
 
     #[test]

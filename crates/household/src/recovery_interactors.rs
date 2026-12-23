@@ -62,7 +62,8 @@ impl RecoveryInteractors {
         let code = RecoveryCodeFactory::create(digits.as_slice());
         let now = ClockProvider::read_clock();
         let open = self.session.read_open_household();
-        let wrap = KeyWrapper::wrap_with_recovery_code(&code, &open.keyring.family_key, now);
+        let mut wrap = KeyWrapper::wrap_with_recovery_code(&code, &open.keyring.family_key, now);
+        wrap.created_by = Some(open.keyring.device_id);
         self.pending.hold_pending_sheet(code.clone(), wrap.clone());
         let household = HouseholdDocumentMapper::read_household(&open.documents);
         SheetLayout::compose(&household, &code, &wrap)
@@ -177,6 +178,7 @@ mod tests {
         let wrap = household.recovery.unwrap();
         assert_eq!(wrap.sheet_id.to_string(), sheet.sheet_id);
         assert_eq!(wrap.created_at, sheet.created_at);
+        assert_eq!(wrap.created_by, Some(open.keyring.device_id));
         let code = mentalibra_core::household::RecoveryCode { lines: sheet.lines };
         let key = KeyWrapper::unwrap_with_recovery_code(&code, &wrap).unwrap();
         assert_eq!(key.secret.expose(), open.keyring.family_key.secret.expose());

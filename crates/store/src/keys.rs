@@ -158,6 +158,7 @@ pub struct PinKey(pub Secret);
 
 /// The secret behind the `proof_public_key` of a recovery sheet. Only a device
 /// that knows the code can derive it; it is never stored.
+#[derive(Debug)]
 pub struct ProofKey(pub Secret);
 
 /// How the key is derived from the PIN (Argon2id).

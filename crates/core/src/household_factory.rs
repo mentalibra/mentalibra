@@ -25,6 +25,7 @@ impl HouseholdFactory {
                 member_id: ids.member_id,
                 name: draft.device_name.clone(),
                 removal: None,
+                joined_with_sheet: None,
                 public_keys: ids.device_public_keys,
             }],
             areas: vec![Area {
@@ -63,6 +64,7 @@ mod tests {
                     member_id: ids.member_id,
                     name: "Test phone".into(),
                     removal: None,
+                    joined_with_sheet: None,
                     public_keys: ids.device_public_keys,
                 }],
                 areas: vec![Area {
