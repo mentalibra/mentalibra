@@ -1,13 +1,103 @@
 //! Word error rate (WER) for German speech recognition.
 
 /// Splits text into comparable words: lower case, punctuation removed,
-/// umlauts and ß kept. Digits stay as they are ("15" ≠ "fünfzehn").
+/// umlauts and ß kept. Hyphenated words are joined ("Eltern-Sprechstunde" =
+/// "Elternsprechstunde") and German number words up to 31, cardinal or
+/// ordinal, become digits ("zwölften" = "12"), because Whisper writes them
+/// either way and both are right.
 pub fn words(text: &str) -> Vec<String> {
     text.to_lowercase()
+        .replace('-', "")
         .split(|c: char| !c.is_alphanumeric())
         .filter(|word| !word.is_empty())
-        .map(str::to_owned)
+        .map(|word| number(word).map_or_else(|| word.to_owned(), |n| n.to_string()))
         .collect()
+}
+
+/// Cardinal number words 0..=31 (without "ein"/"eine", which are articles).
+const CARDINALS: [&str; 32] = [
+    "null",
+    "eins",
+    "zwei",
+    "drei",
+    "vier",
+    "fünf",
+    "sechs",
+    "sieben",
+    "acht",
+    "neun",
+    "zehn",
+    "elf",
+    "zwölf",
+    "dreizehn",
+    "vierzehn",
+    "fünfzehn",
+    "sechzehn",
+    "siebzehn",
+    "achtzehn",
+    "neunzehn",
+    "zwanzig",
+    "einundzwanzig",
+    "zweiundzwanzig",
+    "dreiundzwanzig",
+    "vierundzwanzig",
+    "fünfundzwanzig",
+    "sechsundzwanzig",
+    "siebenundzwanzig",
+    "achtundzwanzig",
+    "neunundzwanzig",
+    "dreißig",
+    "einunddreißig",
+];
+
+/// Ordinal stem of `n` (1..=31): "erst", "zweit", "dritt", …, "zwanzigst".
+fn ordinal_stem(n: usize) -> String {
+    match n {
+        1 => "erst".into(),
+        3 => "dritt".into(),
+        7 => "siebt".into(),
+        8 => "acht".into(),
+        _ if n < 20 => format!("{}t", CARDINALS[n]),
+        _ => format!("{}st", CARDINALS[n]),
+    }
+}
+
+/// The number a German number word stands for, if it is one.
+pub fn number(word: &str) -> Option<usize> {
+    if let Some(n) = CARDINALS.iter().position(|c| *c == word) {
+        return Some(n);
+    }
+    (1..CARDINALS.len()).find(|&n| {
+        word.strip_prefix(ordinal_stem(n).as_str())
+            .is_some_and(|ending| ["e", "en", "er", "es", "em"].contains(&ending))
+    })
+}
+
+/// Removes sentences that repeat the sentence before them. Whisper
+/// sometimes emits the same sentence several times when the audio window is
+/// shortened; a household note never needs the same sentence twice in a row.
+pub fn drop_repeated_sentences(text: &str) -> String {
+    let mut kept: Vec<&str> = Vec::new();
+    let mut start = 0;
+    for (index, c) in text.char_indices() {
+        if matches!(c, '.' | '!' | '?') {
+            let end = index + c.len_utf8();
+            let next_is_space_or_end = text[end..].chars().next().is_none_or(char::is_whitespace);
+            if next_is_space_or_end {
+                push_sentence(&mut kept, &text[start..end]);
+                start = end;
+            }
+        }
+    }
+    push_sentence(&mut kept, &text[start..]);
+    kept.join(" ")
+}
+
+fn push_sentence<'a>(kept: &mut Vec<&'a str>, sentence: &'a str) {
+    let sentence = sentence.trim();
+    if !sentence.is_empty() && kept.last() != Some(&sentence) {
+        kept.push(sentence);
+    }
 }
 
 /// Word-level edit distance: substitutions, deletions and insertions needed
@@ -49,10 +139,96 @@ mod tests {
     #[test]
     fn words_ignores_case_and_punctuation() {
         assert_eq!(w("Hallo, Welt!"), vec!["hallo", "welt"]);
+        assert_eq!(w("  Kita  am 3. Mai "), vec!["kita", "am", "3", "mai"]);
+    }
+
+    #[test]
+    fn hyphenated_words_are_joined() {
+        assert_eq!(w("Eltern-Sprechstunde"), w("Elternsprechstunde"));
+        assert_eq!(w("Kita-Fest"), vec!["kitafest"]);
+    }
+
+    #[test]
+    fn cardinal_number_words_become_digits() {
+        assert_eq!(w("um neun Uhr"), vec!["um", "9", "uhr"]);
+        assert_eq!(w("zwanzig Luftballons"), vec!["20", "luftballons"]);
+        assert_eq!(number("null"), Some(0));
+        assert_eq!(number("eins"), Some(1));
+        assert_eq!(number("zwölf"), Some(12));
+        assert_eq!(number("siebzehn"), Some(17));
+        assert_eq!(number("einunddreißig"), Some(31));
+    }
+
+    #[test]
+    fn articles_and_other_words_stay() {
+        assert_eq!(number("ein"), None);
+        assert_eq!(number("eine"), None);
+        assert_eq!(number("achten"), Some(8));
+        assert_eq!(number("achtung"), None);
+        assert_eq!(number("erstaunlich"), None);
+        assert_eq!(number("zweitens"), None);
+        assert_eq!(number(""), None);
+    }
+
+    #[test]
+    fn ordinal_number_words_become_digits() {
+        assert_eq!(w("am zwölften März"), w("am 12. März"));
+        assert_eq!(number("erste"), Some(1));
+        assert_eq!(number("ersten"), Some(1));
+        assert_eq!(number("zweiter"), Some(2));
+        assert_eq!(number("dritten"), Some(3));
+        assert_eq!(number("viertes"), Some(4));
+        assert_eq!(number("siebtem"), Some(7));
+        assert_eq!(number("achte"), Some(8));
+        assert_eq!(number("neunzehnten"), Some(19));
+        assert_eq!(number("zwanzigsten"), Some(20));
+        assert_eq!(number("einundzwanzigste"), Some(21));
+        assert_eq!(number("dreißigsten"), Some(30));
+        assert_eq!(number("einunddreißigsten"), Some(31));
+        assert_eq!(number("zwanzigten"), None);
+    }
+
+    #[test]
+    fn repeated_sentences_are_dropped() {
+        let once = "Wir sollten die Winterreifen wechseln lassen.";
+        let nine = [once; 9].join("  ");
+        assert_eq!(drop_repeated_sentences(&nine), once);
+        assert_eq!(drop_repeated_sentences(&format!("{once} {once}")), once);
+    }
+
+    #[test]
+    fn different_sentences_and_numbers_stay() {
+        assert_eq!(drop_repeated_sentences("Ja. Nein. Ja."), "Ja. Nein. Ja.");
         assert_eq!(
-            w("  Kita-Fest  am 3. Mai "),
-            vec!["kita", "fest", "am", "3", "mai"]
+            drop_repeated_sentences("Am 12. März um 9 Uhr!  Gut?"),
+            "Am 12. März um 9 Uhr! Gut?"
         );
+        assert_eq!(drop_repeated_sentences("ohne Punkt"), "ohne Punkt");
+        assert_eq!(drop_repeated_sentences("Hallo. Hallo"), "Hallo. Hallo");
+        assert_eq!(drop_repeated_sentences("   "), "");
+        assert_eq!(drop_repeated_sentences("3.5 Liter."), "3.5 Liter.");
+    }
+
+    #[test]
+    fn field_test_sentences_score_zero() {
+        // Transcripts from the real-device test (#6): only spelling differs.
+        let cases = [
+            (
+                "Die Elternsprechstunde in der Grundschule ist am zwölften März.",
+                "Die Eltern-Sprechstunde in der Grundschule ist am 12. März.",
+            ),
+            (
+                "Der Zahnarzttermin wurde auf Donnerstag um neun Uhr verschoben.",
+                "Der Zahnarzttermin wurde auf Donnerstag um 9 Uhr verschoben.",
+            ),
+            (
+                "Ich hole Jonas heute um fünf Uhr von der Kita ab.",
+                "Ich hole Jonas heute um 5 Uhr von der Kita ab.",
+            ),
+        ];
+        for (reference, heard) in cases {
+            assert_eq!(word_error_rate(reference, heard), 0.0, "{heard}");
+        }
     }
 
     #[test]

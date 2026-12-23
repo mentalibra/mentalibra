@@ -3,6 +3,7 @@
   import { current } from "./current-page.svelte.ts";
   import Field from "./Field.svelte";
   import PageFrame from "./PageFrame.svelte";
+  import SpikeLinks from "./SpikeLinks.svelte";
   import { privateArea } from "./private-area.svelte.ts";
   import {
     createHousehold,
@@ -101,6 +102,8 @@
   >
     {t(locale, "joinTitle")}
   </button>
+
+  <SpikeLinks />
 </PageFrame>
 
 <style>

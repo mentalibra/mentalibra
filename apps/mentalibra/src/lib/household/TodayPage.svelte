@@ -1,9 +1,9 @@
 <script lang="ts">
-  import { resolve } from "$app/paths";
   import { invoke } from "@tauri-apps/api/core";
   import { greetingKey, pickLocale, t } from "#lib/i18n.ts";
   import { current } from "./current-page.svelte.ts";
   import PageFrame from "./PageFrame.svelte";
+  import SpikeLinks from "./SpikeLinks.svelte";
   import type { HouseholdSummary } from "./setup.ts";
 
   type AppInfo = { version: string; core_version: string };
@@ -40,13 +40,7 @@
     {#if info}
       <p>{t(locale, "version")} {info.version}</p>
     {/if}
-    <p>
-      <a href={resolve("sync-test")}>{t(locale, "syncTest")}</a>
-      <a href={resolve("reminder-test")}>{t(locale, "reminderTest")}</a>
-      <a href={resolve("wake-test")}>{t(locale, "wakeTest")}</a>
-      <a href={resolve("scan-test")}>{t(locale, "scanTest")}</a>
-      <a href={resolve("ai-test")}>{t(locale, "aiTest")}</a>
-    </p>
+    <SpikeLinks />
   </footer>
 </PageFrame>
 
@@ -55,9 +49,5 @@
     margin-top: 3rem;
     font-size: 0.8rem;
     opacity: 0.75;
-  }
-
-  a {
-    color: inherit;
   }
 </style>
