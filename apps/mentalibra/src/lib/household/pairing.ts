@@ -42,7 +42,9 @@ export type JoinAnswer =
 
 export type FinishOutcome =
   | { kind: "Finished"; value: HouseholdSummary }
-  | { kind: "Invalid"; value: InputProblem[] };
+  | { kind: "Invalid"; value: InputProblem[] }
+  /** The household shown is not the one approved now. Nothing was saved. */
+  | { kind: "Outdated" };
 
 export const showDevices = () => invoke<DeviceSummary[]>("show_devices");
 
@@ -72,8 +74,9 @@ export const rejectJoin = (requestId: number) =>
   invoke<void>("reject_join", { requestId });
 
 /** Rejects if the household could not be saved. */
-export const finishJoining = (pin: string) =>
-  invoke<FinishOutcome>("finish_joining", { pin });
+/** `household` is the one the page showed: only that one is saved. */
+export const finishJoining = (pin: string, household: HouseholdSummary) =>
+  invoke<FinishOutcome>("finish_joining", { pin, household });
 
 export const onJoinRequest = (handle: (request: JoinRequestSummary) => void) =>
   listen<JoinRequestSummary>("join-request", ({ payload }) => handle(payload));

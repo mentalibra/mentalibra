@@ -228,6 +228,8 @@ export const messages = {
     confirmSheet: "Confirm",
     showSheetAgain: "Show the sheet again",
     joinedPeople: "People in it:",
+    joinOutdated:
+      "This approval belongs to an earlier attempt. Nothing was saved. Please go back and start again.",
     joinedWithSheet: "joined with the recovery sheet on",
     newSheet: "New recovery sheet",
     newSheetAdvised:
@@ -478,6 +480,8 @@ export const messages = {
     confirmSheet: "Bestätigen",
     showSheetAgain: "Blatt noch einmal zeigen",
     joinedPeople: "Darin sind:",
+    joinOutdated:
+      "Diese Aufnahme gehört zu einem früheren Versuch. Es wurde nichts gespeichert. Bitte geh zurück und fang neu an.",
     joinedWithSheet: "mit dem Notfallblatt beigetreten am",
     newSheet: "Neues Notfallblatt",
     newSheetAdvised:

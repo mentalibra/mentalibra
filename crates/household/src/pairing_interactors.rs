@@ -82,6 +82,9 @@ pub enum JoinAnswer {
 pub enum FinishOutcome {
     Finished(HouseholdSummary),
     Invalid(Vec<InputProblem>),
+    /// The page showed another household than the one approved now, or the
+    /// approval is gone. Nothing was saved.
+    Outdated,
 }
 
 /// Called from another thread when the network brings something.
@@ -285,16 +288,23 @@ impl PairingInteractors {
     /// Saves the household on this device and opens it. Slow on purpose, like
     /// every use of the PIN.
     ///
-    /// # Panics
-    /// If no approval arrived before.
-    pub fn finish_joining(&self, pin: &str) -> Result<FinishOutcome, SaveError> {
+    /// Saves only the household the page showed as `shown`: an answer of
+    /// an earlier attempt may have reached the page late.
+    pub fn finish_joining(
+        &self,
+        pin: &str,
+        shown: &HouseholdSummary,
+    ) -> Result<FinishOutcome, SaveError> {
         if let Err(problem) = SetupRules::check_pin(pin) {
             return Ok(FinishOutcome::Invalid(vec![problem]));
         }
-        let approved = self
+        let Some(approved) = self
             .pending_join_approval
             .read_approval()
-            .expect("the page asks for a PIN only after an approval");
+            .filter(|approved| summarize(&approved.documents) == *shown)
+        else {
+            return Ok(FinishOutcome::Outdated);
+        };
         let (keys, documents) = PrivateArea::complete(approved, ClockProvider::read_clock());
         let keyring = self
             .households
@@ -877,12 +887,22 @@ mod tests {
         };
         assert_eq!(shown.member_names, [draft().member_name]);
 
-        let short = guest.page.finish_joining("12345").unwrap();
+        let short = guest.page.finish_joining("12345", &shown).unwrap();
         assert_eq!(
             short,
             FinishOutcome::Invalid(vec![InputProblem::PinTooShort])
         );
-        let outcome = guest.page.finish_joining(PIN).unwrap();
+        let other = HouseholdSummary {
+            household_name: "Another household".into(),
+            ..shown.clone()
+        };
+        assert_eq!(
+            guest.page.finish_joining(PIN, &other).unwrap(),
+            FinishOutcome::Outdated,
+            "an answer of another attempt saves nothing"
+        );
+        assert!(!guest.page.session.is_open());
+        let outcome = guest.page.finish_joining(PIN, &shown).unwrap();
         assert_eq!(outcome, FinishOutcome::Finished(shown));
         assert!(guest.page.session.is_private_area_open());
         assert!(guest.page.pending_join_approval.read_approval().is_none());
@@ -903,8 +923,10 @@ mod tests {
     #[test]
     fn new_person_gets_a_private_area_of_their_own() {
         let (host, guest) = approved_pages(Some("Robin"));
-        next(&guest.answers);
-        guest.page.finish_joining(PIN).unwrap();
+        let JoinAnswer::Approved(shown) = next(&guest.answers) else {
+            panic!("rejected");
+        };
+        guest.page.finish_joining(PIN, &shown).unwrap();
         let household = guest.saved_household();
         let robin = household.members.iter().find(|m| m.name == "Robin");
         let private = household

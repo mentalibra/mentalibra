@@ -591,11 +591,11 @@ mod tests {
             let JoinAnswer::Approved(summary) = next(&new.answers) else {
                 panic!("not approved");
             };
-            let mut names = summary.member_names;
+            let mut names = summary.member_names.clone();
             names.sort();
             assert_eq!(names, ["Alex", "Robin"]);
 
-            let finished = new.pairing.finish_joining(PIN).unwrap();
+            let finished = new.pairing.finish_joining(PIN, &summary).unwrap();
             assert!(matches!(finished, FinishOutcome::Finished(_)));
             let open = new.session.read_open_household();
             let family = HouseholdDocumentMapper::read_household(&open.documents);

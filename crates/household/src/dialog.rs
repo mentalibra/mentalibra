@@ -1,10 +1,11 @@
 //! Data the pages show: plain data without behaviour.
 
 use mentalibra_core::household::{CodeLine, Timestamp};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-/// What the pages show about a household.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+/// What the pages show about a household. A page hands it back to say
+/// which household it showed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HouseholdSummary {
     pub household_name: String,
     pub member_names: Vec<String>,

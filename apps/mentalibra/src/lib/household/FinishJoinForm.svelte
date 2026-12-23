@@ -25,8 +25,9 @@
     if (pinsDiffer) return;
     busy = true;
     try {
-      const outcome = await finishJoining(pin);
+      const outcome = await finishJoining(pin, household);
       pinTooShort = outcome.kind === "Invalid";
+      if (outcome.kind === "Outdated") problem = "joinOutdated";
       if (outcome.kind === "Finished") {
         // The joined household is open, its private area included.
         privateArea.open = true;

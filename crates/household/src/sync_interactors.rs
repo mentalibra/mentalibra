@@ -374,10 +374,12 @@ mod tests {
             RestoreOutcome::Waiting
         );
         assert!(phone_recovery.approve_by_recovery_sheet().is_some());
-        let answer = answers.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert!(matches!(answer, JoinAnswer::Approved(_)));
+        let JoinAnswer::Approved(shown) = answers.recv_timeout(Duration::from_secs(5)).unwrap()
+        else {
+            panic!("not approved");
+        };
         assert!(matches!(
-            pairing.finish_joining(PIN).unwrap(),
+            pairing.finish_joining(PIN, &shown).unwrap(),
             FinishOutcome::Finished(_)
         ));
 
