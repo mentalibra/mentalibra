@@ -129,6 +129,29 @@ export const messages = {
     attemptNotSaved:
       "The attempt could not be saved on this device. Please try again.",
     privateTitle: "Private area",
+    vaultTitle: "Vault",
+    vaultIntro:
+      "The vault stays locked when someone has access to your unlocked app or open private area. It is stored only on this device.",
+    vaultPasswordAdvice:
+      "Choose four random words for your vault password. Avoid using your app PIN.",
+    vaultNewPassword: "Vault password, at least 12 characters",
+    vaultPassword: "Vault password",
+    vaultPasswordTooShort: "Enter at least 12 characters.",
+    vaultLoss:
+      "I understand that I will lose everything in the vault if I forget the password or lose this device.",
+    vaultConfirmLoss:
+      "Confirm that you understand when the vault contents are lost.",
+    vaultPrivateLocked: "Open your private area to use the vault.",
+    vaultAlreadyExists: "A vault already exists on this device.",
+    vaultSetUp: "Create vault",
+    vaultUnlock: "Open vault",
+    vaultOpen:
+      "The vault is open. It locks after one minute without input or when you leave the app.",
+    vaultWrongPassword: "That password did not open the vault.",
+    vaultSaveFailed: "The vault could not be saved on this device.",
+    vaultReadFailed: "The vault could not be read on this device.",
+    vaultLockFailed: "The vault could not be locked. Try locking it again.",
+    vaultLocking: "Locking vault …",
     privateOpen:
       "Your private area is open. Your private entries will appear here soon. It locks after 5 minutes without input and as soon as you leave the app.",
     privateLocked: "Your private area is locked. Your app PIN opens it.",
@@ -382,6 +405,32 @@ export const messages = {
     attemptNotSaved:
       "Der Versuch ließ sich auf diesem Gerät nicht speichern. Bitte versuche es noch einmal.",
     privateTitle: "Privater Bereich",
+    vaultTitle: "Tresor",
+    vaultIntro:
+      "Der Tresor bleibt gesperrt, wenn jemand Zugriff auf deine entsperrte App oder deinen offenen privaten Bereich hat. Er bleibt auf diesem Gerät.",
+    vaultPasswordAdvice:
+      "Wähle vier zufällige Wörter für dein Tresorpasswort. Verwende dafür nicht deine App-PIN.",
+    vaultNewPassword: "Tresorpasswort, mindestens 12 Zeichen",
+    vaultPassword: "Tresorpasswort",
+    vaultPasswordTooShort: "Gib mindestens 12 Zeichen ein.",
+    vaultLoss:
+      "Ich verstehe, dass ich alle Tresorinhalte verliere, wenn ich das Passwort vergesse oder dieses Gerät verliere.",
+    vaultConfirmLoss:
+      "Bestätige, dass du weißt, wann die Tresorinhalte verloren gehen.",
+    vaultPrivateLocked:
+      "Öffne deinen privaten Bereich, um den Tresor zu nutzen.",
+    vaultAlreadyExists: "Auf diesem Gerät gibt es bereits einen Tresor.",
+    vaultSetUp: "Tresor anlegen",
+    vaultUnlock: "Tresor öffnen",
+    vaultOpen:
+      "Der Tresor ist offen. Er sperrt sich nach einer Minute ohne Eingabe oder wenn du die App verlässt.",
+    vaultWrongPassword: "Dieses Passwort öffnet den Tresor nicht.",
+    vaultSaveFailed:
+      "Der Tresor konnte auf diesem Gerät nicht gespeichert werden.",
+    vaultReadFailed: "Der Tresor konnte auf diesem Gerät nicht gelesen werden.",
+    vaultLockFailed:
+      "Der Tresor konnte nicht gesperrt werden. Versuch es erneut.",
+    vaultLocking: "Tresor wird gesperrt …",
     privateOpen:
       "Dein privater Bereich ist offen. Hier erscheinen bald deine privaten Einträge. Er sperrt sich nach 5 Minuten ohne Eingabe und sobald du die App verlässt.",
     privateLocked:

@@ -80,6 +80,12 @@
   </button>
   <button
     class="quiet"
+    onclick={() => (current.page = { name: "vault", household })}
+  >
+    {t(locale, "vaultTitle")}
+  </button>
+  <button
+    class="quiet"
     onclick={() => (current.page = { name: "pairing", household })}
   >
     {t(locale, "devicesTitle")}

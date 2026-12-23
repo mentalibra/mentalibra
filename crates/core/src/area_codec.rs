@@ -115,6 +115,44 @@ mod tests {
     }
 
     #[test]
+    fn vault_has_its_own_kind_and_is_ignored_when_reading_the_household() {
+        use automerge::ReadDoc;
+
+        let id = test_data::ids().private_area_id;
+        let mut vault = HouseholdDocumentMapper::write_vault_document(id);
+        assert_eq!(
+            vault.document.get(ROOT, KIND).unwrap().unwrap().0.as_str(),
+            Some("vault")
+        );
+        assert_eq!(vault.document.keys(ROOT).count(), 3);
+        let decoded = AreaCodec::decode_area(&AreaCodec::encode_area(&mut vault)).unwrap();
+        assert_eq!(decoded.area_id, id);
+
+        let family = family();
+        let expected = HouseholdDocumentMapper::read_household(std::slice::from_ref(&family));
+        // Even a vault with a well-formed household object is not a family area.
+        let mut other = family.clone();
+        other.document.put(ROOT, KIND, "vault").unwrap();
+        other
+            .document
+            .delete(ROOT, crate::area_schema::MEMBERS)
+            .unwrap();
+        other.area_id = id;
+        assert_eq!(
+            HouseholdDocumentMapper::find_family_area(&[
+                decoded.clone(),
+                other.clone(),
+                family.clone()
+            ]),
+            Some(family.area_id)
+        );
+        assert_eq!(
+            HouseholdDocumentMapper::read_household(&[decoded, other, family]),
+            expected
+        );
+    }
+
+    #[test]
     fn decoded_area_holds_the_same_household() {
         let mut area = family();
         let decoded = AreaCodec::decode_area(&AreaCodec::encode_area(&mut area)).unwrap();

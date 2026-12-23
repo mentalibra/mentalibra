@@ -15,25 +15,38 @@
   import { onSynced, pageAfterSync } from "#lib/household/sync.ts";
   import TodayPage from "#lib/household/TodayPage.svelte";
   import UnlockPage from "#lib/household/UnlockPage.svelte";
+  import VaultPage from "#lib/household/VaultPage.svelte";
+  import { lockVault } from "#lib/household/vault-area.svelte.ts";
+  import { VAULT_IDLE_MILLIS } from "#lib/household/vault.ts";
 
   const page = $derived(current.page);
 
-  // The private area locks after idle minutes and whenever the app is left.
+  // Both areas lock when the app is left, or after their own idle interval.
   $effect(() => {
-    const autoLock = createAutoLock(lockPrivate, {
-      setTimeout: (run, millis) => window.setTimeout(run, millis),
-      clearTimeout: (id) => window.clearTimeout(id),
-    });
+    const timers = {
+      setTimeout: (run: () => void, millis: number) =>
+        window.setTimeout(run, millis),
+      clearTimeout: (id: number) => window.clearTimeout(id),
+    };
+    const privateAutoLock = createAutoLock(lockPrivate, timers);
+    const vaultAutoLock = createAutoLock(lockVault, timers, VAULT_IDLE_MILLIS);
     const onVisibility = () => {
-      if (document.visibilityState === "hidden") autoLock.hidden();
+      if (document.visibilityState === "hidden") {
+        vaultAutoLock.hidden();
+        privateAutoLock.hidden();
+      }
+    };
+    const activity = () => {
+      privateAutoLock.activity();
+      vaultAutoLock.activity();
     };
     const events = ["pointerdown", "keydown"] as const;
-    for (const name of events) window.addEventListener(name, autoLock.activity);
+    for (const name of events) window.addEventListener(name, activity);
     document.addEventListener("visibilitychange", onVisibility);
-    autoLock.activity();
+    activity();
     return () => {
       for (const name of events) {
-        window.removeEventListener(name, autoLock.activity);
+        window.removeEventListener(name, activity);
       }
       document.removeEventListener("visibilitychange", onVisibility);
     };
@@ -84,6 +97,8 @@
   <TodayPage household={page.household} />
 {:else if page.name === "private"}
   <PrivatePage household={page.household} />
+{:else if page.name === "vault"}
+  <VaultPage household={page.household} />
 {:else if page.name === "pairing"}
   <PairingPage household={page.household} />
 {/if}

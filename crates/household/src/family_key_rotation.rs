@@ -125,7 +125,8 @@ impl FamilyKeyRotation {
         let Some(open) = self.session.read_syncable_household() else {
             return Ok(());
         };
-        let keyring = open.keyring.clone();
+        // The sync snapshot omits device-local vault fields. Rotation must keep them.
+        let keyring = self.session.read_locked_keyring();
         let family = open.into_family_area();
         let current = Mapper::read_household(std::slice::from_ref(&family.document));
         if !HouseholdDevices::is_active(&current, sender) {

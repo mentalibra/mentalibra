@@ -11,6 +11,14 @@ use crate::keys::{PinKey, PinParameters, Secret};
 pub struct PinKeyDeriver;
 
 impl PinKeyDeriver {
+    /// Bounds the cost read from a vault entry before attempting derivation.
+    pub fn is_vault_cost_allowed(parameters: &PinParameters) -> bool {
+        parameters.memory_kib <= PIN_MEMORY_KIB
+            && parameters.iterations <= PIN_ITERATIONS
+            && parameters.lanes <= PIN_LANES
+            && argon2_cost(parameters).is_some()
+    }
+
     /// The key for `pin`. Slow on purpose, so run it off the UI thread.
     ///
     /// # Panics
@@ -24,6 +32,10 @@ impl PinKeyDeriver {
         PinKey(Secret::new(*key))
     }
 }
+
+pub(crate) const PIN_MEMORY_KIB: u32 = 64 * 1024;
+pub(crate) const PIN_ITERATIONS: u32 = 3;
+pub(crate) const PIN_LANES: u32 = 4;
 
 /// The cost as Argon2 takes it, `None` if it is outside the allowed range.
 pub(crate) fn argon2_cost(parameters: &PinParameters) -> Option<Params> {

@@ -183,6 +183,23 @@ pub struct Keyring {
     pub family_key_author: Option<DeviceId>,
     /// Retained across the file replacement so that either file can be opened.
     pub pending_family_key: Option<(AreaKey, DeviceId)>,
+    /// The device-local vault, if it has been set up.
+    pub vault: Option<VaultWrap>,
+    pub vault_attempts: PinAttemptRecord,
+}
+
+/// Newly drawn secrets for the vault.
+#[derive(Debug)]
+pub struct VaultSecrets {
+    pub area_key: AreaKey,
+    pub pin_parameters: PinParameters,
+}
+
+/// The vault key protected by its own password.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VaultWrap {
+    pub pin_parameters: PinParameters,
+    pub wrapped: PinWrappedKey,
 }
 
 /// Failed PIN attempts since the last right one. Kept in the keyring, so
@@ -194,7 +211,7 @@ pub struct PinAttemptRecord {
     pub wait_until: Option<Timestamp>,
 }
 
-/// An area key that only the app PIN opens.
+/// An area key protected by a PIN or password.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PinWrappedKey {
     pub area_id: AreaId,

@@ -11,12 +11,13 @@ use crate::{
     aead::{self, NONCE_LENGTH},
     keys::{
         AreaKey, DeviceKeys, Keyring, PinAttemptRecord, PinKey, PinParameters, PinWrappedKey,
-        ProofKey, Secret, WrappedKey,
+        ProofKey, Secret, VaultSecrets, VaultWrap, WrappedKey,
     },
     secret_provider::draw_bytes,
 };
 
 const PIN_CONTEXT: &[u8] = b"mentalibra pin wrap 1";
+const VAULT_CONTEXT: &[u8] = b"mentalibra vault wrap 1";
 const DEVICE_CONTEXT: &[u8] = b"mentalibra device wrap 1";
 const RECOVERY_CONTEXT: &[u8] = b"mentalibra recovery wrap 1";
 const RECOVERY_SEALING_CONTEXT: &[u8] = b"mentalibra recovery sealing 1";
@@ -25,6 +26,10 @@ const PROOF_CONTEXT: &[u8] = b"mentalibra recovery proof 1";
 /// The app PIN does not open the personal key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WrongPin;
+
+/// The password does not open the vault key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WrongPassword;
 
 /// The key was wrapped for another device or altered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,36 +51,34 @@ impl KeyWrapper {
         keys: &DeviceKeys,
     ) -> Keyring {
         let personal = &keys.personal_key;
-        let header = header(PIN_CONTEXT, personal.area_id, personal.version);
-        let (nonce, ciphertext) = aead::seal(&pin_key.0, &header, personal.secret.expose());
         Keyring {
             device_id: keys.device_id,
             device_secrets: keys.device_secrets.clone(),
             family_key: keys.family_key.clone(),
-            personal_key_wrapped: PinWrappedKey {
-                area_id: personal.area_id,
-                version: personal.version,
-                nonce,
-                ciphertext,
-            },
+            personal_key_wrapped: wrap_with_pin(PIN_CONTEXT, pin_key, personal),
             pin_parameters,
             pin_attempts: PinAttemptRecord::default(),
             family_key_author: None,
             pending_family_key: None,
+            vault: None,
+            vault_attempts: PinAttemptRecord::default(),
         }
     }
 
     /// The personal key alone, for opening the private area again.
     pub fn unlock_personal_key(keyring: &Keyring, pin_key: &PinKey) -> Result<AreaKey, WrongPin> {
-        let wrapped = &keyring.personal_key_wrapped;
-        let header = header(PIN_CONTEXT, wrapped.area_id, wrapped.version);
-        let secret = open_secret(&pin_key.0, &header, &wrapped.nonce, &wrapped.ciphertext)
-            .ok_or(WrongPin)?;
-        Ok(AreaKey {
-            area_id: wrapped.area_id,
-            version: wrapped.version,
-            secret,
-        })
+        open_with_pin(PIN_CONTEXT, pin_key, &keyring.personal_key_wrapped).ok_or(WrongPin)
+    }
+
+    pub fn wrap_vault_key(pin_key: &PinKey, secrets: &VaultSecrets) -> VaultWrap {
+        VaultWrap {
+            pin_parameters: secrets.pin_parameters.clone(),
+            wrapped: wrap_with_pin(VAULT_CONTEXT, pin_key, &secrets.area_key),
+        }
+    }
+
+    pub fn unlock_vault_key(pin_key: &PinKey, wrap: &VaultWrap) -> Result<AreaKey, WrongPassword> {
+        open_with_pin(VAULT_CONTEXT, pin_key, &wrap.wrapped).ok_or(WrongPassword)
     }
 
     /// The family key and the personal key.
@@ -228,6 +231,27 @@ impl KeyWrapper {
     }
 }
 
+fn wrap_with_pin(context: &[u8], pin_key: &PinKey, key: &AreaKey) -> PinWrappedKey {
+    let header = header(context, key.area_id, key.version);
+    let (nonce, ciphertext) = aead::seal(&pin_key.0, &header, key.secret.expose());
+    PinWrappedKey {
+        area_id: key.area_id,
+        version: key.version,
+        nonce,
+        ciphertext,
+    }
+}
+
+fn open_with_pin(context: &[u8], pin_key: &PinKey, wrapped: &PinWrappedKey) -> Option<AreaKey> {
+    let header = header(context, wrapped.area_id, wrapped.version);
+    let secret = open_secret(&pin_key.0, &header, &wrapped.nonce, &wrapped.ciphertext)?;
+    Some(AreaKey {
+        area_id: wrapped.area_id,
+        version: wrapped.version,
+        secret,
+    })
+}
+
 /// Binds the purpose, the area and the version to a wrapped key.
 fn header(context: &[u8], area_id: AreaId, version: u32) -> Vec<u8> {
     [context, &area_id.to_bytes(), &version.to_be_bytes()].concat()
@@ -363,6 +387,47 @@ mod tests {
         assert_eq!(unlocked.len(), 2);
         assert_same_key(&unlocked[0], &keys.family_key);
         assert_same_key(&unlocked[1], &keys.personal_key);
+    }
+
+    #[test]
+    fn vault_wrap_uses_its_own_context_and_authenticates_the_envelope() {
+        let pin_key = pin_key();
+        let (keys, mut keyring) = keyring(&pin_key);
+        let vault = SecretProvider::draw_vault_secrets();
+        assert_eq!(vault.area_key.version, 1);
+        assert_ne!(vault.area_key.area_id, keys.personal_key.area_id);
+        assert_ne!(
+            vault.area_key.secret.expose(),
+            keys.personal_key.secret.expose()
+        );
+        assert_ne!(vault.pin_parameters.salt, keyring.pin_parameters.salt);
+        let wrap = KeyWrapper::wrap_vault_key(&pin_key, &vault);
+        assert_eq!(wrap.pin_parameters, vault.pin_parameters);
+        assert_eq!(wrap.wrapped.ciphertext.len(), 48);
+        let opened = KeyWrapper::unlock_vault_key(&pin_key, &wrap).unwrap();
+        assert_same_key(&opened, &vault.area_key);
+        assert_ne!(
+            KeyWrapper::wrap_vault_key(&pin_key, &vault).wrapped.nonce,
+            wrap.wrapped.nonce
+        );
+        assert!(KeyWrapper::unlock_vault_key(&self::pin_key(), &wrap).is_err());
+        let mut personal = wrap.clone();
+        personal.wrapped = keyring.personal_key_wrapped.clone();
+        assert!(KeyWrapper::unlock_vault_key(&pin_key, &personal).is_err());
+        keyring.personal_key_wrapped = wrap.wrapped.clone();
+        assert!(KeyWrapper::unlock_personal_key(&keyring, &pin_key).is_err());
+
+        let changes: [fn(&mut PinWrappedKey); 4] = [
+            |w| w.area_id = AreaId::from_bytes(draw_bytes()),
+            |w| w.version += 1,
+            |w| w.nonce[0] ^= 1,
+            |w| w.ciphertext[0] ^= 1,
+        ];
+        for change in changes {
+            let mut changed = wrap.clone();
+            change(&mut changed.wrapped);
+            assert!(KeyWrapper::unlock_vault_key(&pin_key, &changed).is_err());
+        }
     }
 
     #[test]

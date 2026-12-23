@@ -1,14 +1,16 @@
 //! Gives the commands access to the interactors.
 
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use mentalibra_household::{
     pairing_interactors::PairingInteractors,
     private_interactors::PrivateInteractors,
     recovery_interactors::RecoveryInteractors,
     recovery_notice_interactors::RecoveryNoticeInteractors,
+    session::Session,
     setup_interactors::{SetupInteractors, StartOutcome},
     sync_queue::SyncTrigger,
+    vault_interactors::VaultInteractors,
 };
 use mentalibra_store::keystore_provider::KeystoreProvider;
 use mentalibra_sync::rendezvous_provider::RendezvousProvider;
@@ -26,6 +28,7 @@ pub struct Interactors {
     pub recovery: RecoveryInteractors,
     pub recovery_notices: RecoveryNoticeInteractors,
     pub private: PrivateInteractors,
+    pub vault: VaultInteractors,
     pub pairing: PairingInteractors,
     household: &'static SyncedHousehold,
 }
@@ -66,7 +69,8 @@ impl Interactors {
                 keystore.clone(),
                 session.clone(),
             ),
-            private: PrivateInteractors::new(&folder, keystore, session),
+            private: PrivateInteractors::new(&folder, keystore.clone(), session.clone()),
+            vault: VaultInteractors::new(&folder, keystore, session),
             pairing,
             household,
         }
@@ -91,12 +95,45 @@ impl Interactors {
 /// Creates the interactors on first use: only then is the app fully
 /// initialized on every platform. Runs one interaction at a time.
 #[derive(Debug, Default)]
-pub struct SharedInteractors(Mutex<Option<Interactors>>);
+pub struct SharedInteractors {
+    interactors: Mutex<Option<Interactors>>,
+    session: OnceLock<Session>,
+}
 
 impl SharedInteractors {
     pub fn run<T>(&self, app: &AppHandle, interaction: impl FnOnce(&mut Interactors) -> T) -> T {
-        let mut interactors: MutexGuard<'_, _> =
-            self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        interaction(interactors.get_or_insert_with(|| Interactors::new(app)))
+        let mut interactors: MutexGuard<'_, _> = self
+            .interactors
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let interactors = interactors.get_or_insert_with(|| Interactors::new(app));
+        self.session
+            .get_or_init(|| interactors.household.session.clone());
+        interaction(interactors)
+    }
+
+    /// Locks must reach the session even while an interaction is running.
+    pub fn session(&self) -> Option<&Session> {
+        self.session.get()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lock_commands_reach_the_session_while_an_interaction_holds_the_mutex() {
+        let session = Session::default();
+        let interactors = SharedInteractors::default();
+        interactors.session.set(session.clone()).unwrap();
+        let _interaction = interactors.interactors.lock().unwrap();
+
+        let before = session.lock_generation();
+        crate::vault::lock_vault_now(&interactors);
+        assert_ne!(session.lock_generation(), before);
+        let before = session.lock_generation();
+        crate::private::lock_private_area_now(&interactors);
+        assert_ne!(session.lock_generation(), before);
     }
 }
