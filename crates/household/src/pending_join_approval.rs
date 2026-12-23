@@ -90,6 +90,20 @@ impl PendingJoinApproval {
         *self.state() = State::default();
     }
 
+    /// Forgets the attempt that asked with these keys, but nothing newer.
+    /// Whether it was still the current one.
+    pub fn discard_for(&self, asked_as: &DevicePublicKeys) -> bool {
+        let mut state = self.state();
+        let is_current = state
+            .device
+            .as_ref()
+            .is_some_and(|device| device.request.public_keys == *asked_as);
+        if is_current {
+            *state = State::default();
+        }
+        is_current
+    }
+
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -154,6 +168,18 @@ mod tests {
         pending.hold_recovering_device(device, code());
         pending.discard();
         assert!(pending.read_recovery_code().is_none());
+        assert!(pending.read_joining_device().is_none());
+    }
+
+    #[test]
+    fn only_the_attempt_that_asked_is_discarded() {
+        let pending = PendingJoinApproval::default();
+        let first = device();
+        let second = device();
+        pending.hold_joining_device(second.clone());
+        assert!(!pending.discard_for(&first.request.public_keys));
+        assert!(pending.read_joining_device().is_some());
+        assert!(pending.discard_for(&second.request.public_keys));
         assert!(pending.read_joining_device().is_none());
     }
 }

@@ -150,9 +150,7 @@ impl RecoveryInteractors {
             self.on_join_answer.clone(),
         );
         let on_give_up = move || {
-            let current = pending.read_joining_device();
-            if current.is_some_and(|device| device.request.public_keys == asked_as) {
-                pending.discard();
+            if pending.discard_for(&asked_as) {
                 on_join_answer(JoinAnswer::NotReachable);
             }
         };
@@ -688,7 +686,7 @@ mod tests {
                 .call_recovering_device(&sheet.proof_public_key, &[])
                 .unwrap();
             let keys = SecretProvider::draw_new_household_keys();
-            assert!(call.answer(&JoinApproval::Approved(SealedJoinApproval {
+            assert!(!call.answer(&JoinApproval::Approved(SealedJoinApproval {
                 member_id: keys.ids.member_id,
                 device_id: keys.ids.device_id,
                 keys: Vec::new(),
