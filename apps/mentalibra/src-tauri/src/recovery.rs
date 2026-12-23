@@ -1,7 +1,10 @@
 //! Commands behind the recovery sheet page. They only call the interactors.
 
 use mentalibra_core::household::TestLine;
-use mentalibra_household::{dialog::RecoverySheet, recovery_interactors::VerifyOutcome};
+use mentalibra_household::{
+    dialog::RecoverySheet,
+    recovery_interactors::{RestoreOutcome, VerifyOutcome},
+};
 use tauri::{AppHandle, State};
 
 use crate::interactors::SharedInteractors;
@@ -27,4 +30,26 @@ pub fn verify_test_line(
             interactors.recovery.verify_test_line(&line)
         })
         .map_err(|error| error.to_string())
+}
+
+/// On a new device: waits for a device of the household. The answer comes as
+/// a `join-answer` event, as after an invitation.
+#[tauri::command(async)]
+pub fn restore_family_area(
+    app: AppHandle,
+    interactors: State<'_, SharedInteractors>,
+    lines: Vec<String>,
+    person_name: String,
+    device_name: String,
+) -> RestoreOutcome {
+    interactors.run(&app, |interactors| {
+        interactors
+            .recovery
+            .restore_family_area(&lines, &person_name, &device_name)
+    })
+}
+
+#[tauri::command(async)]
+pub fn cancel_restoring(app: AppHandle, interactors: State<'_, SharedInteractors>) {
+    interactors.run(&app, |interactors| interactors.recovery.cancel_restoring());
 }

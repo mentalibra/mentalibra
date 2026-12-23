@@ -10,14 +10,16 @@ use std::{
 };
 
 use mentalibra_household::{
-    dialog::HouseholdSummary,
+    dialog::{DeviceSummary, HouseholdSummary},
+    pending_join_approval::PendingJoinApproval,
+    recovery_interactors::RecoveryInteractors,
     session::Session,
     setup_interactors::{SetupInteractors, StartOutcome},
     sync_interactors::SyncInteractors,
     sync_queue::{SyncPauses, SyncQueue, SyncRequests, SyncTrigger},
 };
 use mentalibra_store::keystore_provider::KeystoreProvider;
-use mentalibra_sync::sync_peer_provider::SyncPeerProvider;
+use mentalibra_sync::{rendezvous_provider::RendezvousProvider, sync_peer_provider::SyncPeerProvider};
 use tauri::{AppHandle, Emitter};
 
 static HOUSEHOLD: OnceLock<SyncedHousehold> = OnceLock::new();
@@ -52,7 +54,16 @@ impl SyncedHousehold {
             sync_queue.clone(),
             Arc::new(|household| announce(&household)),
         ));
-        sync_in_background(sync.clone(), requests);
+        // Lets in devices that hold the recovery sheet, also while locked.
+        let recovery = Arc::new(RecoveryInteractors::new(
+            folder,
+            session.clone(),
+            sync_queue.clone(),
+            RendezvousProvider::new(),
+            PendingJoinApproval::default(),
+            Arc::new(|_| {}),
+        ));
+        sync_in_background(sync.clone(), recovery, requests);
         Self {
             session,
             sync_queue,
@@ -109,7 +120,11 @@ pub fn announce_to_pages(app: &AppHandle) {
 
 /// Syncs whenever it is time, for as long as the process runs. Does not block
 /// the interactions of the pages.
-fn sync_in_background(sync: Arc<SyncInteractors>, requests: SyncRequests) {
+fn sync_in_background(
+    sync: Arc<SyncInteractors>,
+    recovery: Arc<RecoveryInteractors>,
+    requests: SyncRequests,
+) {
     thread::Builder::new()
         .name("sync-queue".into())
         .spawn(move || {
@@ -117,9 +132,31 @@ fn sync_in_background(sync: Arc<SyncInteractors>, requests: SyncRequests) {
                 if let Some(household) = sync.sync_changes(trigger) {
                     announce(&household);
                 }
+                approve_in_background(recovery.clone());
             }
         })
         .expect("the system can start a thread");
+}
+
+/// Calls a device that may wait with the recovery sheet, without holding up
+/// the next sync. A call that still runs makes this one end at once.
+fn approve_in_background(recovery: Arc<RecoveryInteractors>) {
+    let started = thread::Builder::new()
+        .name("recovery-call".into())
+        .spawn(move || {
+            if let Some(device) = recovery.approve_by_recovery_sheet() {
+                announce_recovered(&device);
+            }
+        });
+    if let Err(error) = started {
+        eprintln!("no call for a recovering device: {error}");
+    }
+}
+
+fn announce_recovered(device: &DeviceSummary) {
+    if let Some(app) = PAGES.get() {
+        let _ = app.emit("device-recovered", device);
+    }
 }
 
 fn announce(household: &HouseholdSummary) {

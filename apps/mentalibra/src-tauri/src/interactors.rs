@@ -39,22 +39,28 @@ impl Interactors {
         announce_to_pages(app);
         let household = SyncedHousehold::shared(&folder, keystore.clone());
         let session = household.session.clone();
+        let listeners = pairing_listeners(app);
+        let on_join_answer = listeners.on_join_answer.clone();
+        let pairing = PairingInteractors::new(
+            &folder,
+            keystore.clone(),
+            session.clone(),
+            RendezvousProvider::new(),
+            household.sync_queue.clone(),
+            listeners,
+        );
         Self {
             setup: SetupInteractors::new(&folder, keystore.clone(), session.clone()),
             recovery: RecoveryInteractors::new(
                 &folder,
                 session.clone(),
                 household.sync_queue.clone(),
-            ),
-            private: PrivateInteractors::new(&folder, keystore.clone(), session.clone()),
-            pairing: PairingInteractors::new(
-                &folder,
-                keystore,
-                session,
                 RendezvousProvider::new(),
-                household.sync_queue.clone(),
-                pairing_listeners(app),
+                pairing.pending_join_approval(),
+                on_join_answer,
             ),
+            private: PrivateInteractors::new(&folder, keystore, session),
+            pairing,
             household,
         }
     }

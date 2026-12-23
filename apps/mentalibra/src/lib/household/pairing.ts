@@ -33,7 +33,10 @@ export type ConfirmOutcome =
   { kind: "Confirmed"; value: DeviceSummary[] } | { kind: "PrivateAreaLocked" };
 
 export type JoinAnswer =
-  { kind: "Approved"; value: HouseholdSummary } | { kind: "Rejected" };
+  | { kind: "Approved"; value: HouseholdSummary }
+  | { kind: "Rejected" }
+  /** Only with the recovery sheet: nobody of the household called in time. */
+  | { kind: "NotReachable" };
 
 export type FinishOutcome =
   | { kind: "Finished"; value: HouseholdSummary }

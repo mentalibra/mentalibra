@@ -9,6 +9,7 @@
   import { lockPrivate } from "#lib/household/private-area.svelte.ts";
   import { createAutoLock } from "#lib/household/private.ts";
   import RecoverySheetPage from "#lib/household/RecoverySheetPage.svelte";
+  import RestorePage from "#lib/household/RestorePage.svelte";
   import SetupPage from "#lib/household/SetupPage.svelte";
   import StorageProblemPage from "#lib/household/StorageProblemPage.svelte";
   import { onSynced, pageAfterSync } from "#lib/household/sync.ts";
@@ -71,6 +72,8 @@
   <SetupPage />
 {:else if page.name === "join"}
   <JoinPage />
+{:else if page.name === "restore"}
+  <RestorePage />
 {:else if page.name === "unlock"}
   <UnlockPage />
 {:else if page.name === "storageProblem"}
