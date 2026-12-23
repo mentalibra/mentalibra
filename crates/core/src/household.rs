@@ -59,6 +59,10 @@ id_type!(
     /// Identifies a printed recovery sheet.
     SheetId
 );
+id_type!(
+    /// Identifies a task.
+    TaskId
+);
 
 /// A point in time in milliseconds since 1970-01-01 UTC.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

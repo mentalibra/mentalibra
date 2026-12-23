@@ -10,6 +10,9 @@ pub mod household;
 pub mod household_document_mapper;
 pub mod household_factory;
 pub mod load;
+pub mod recurrence_schedule;
+pub mod task;
+pub mod time_zone_conversion;
 
 /// Core version as shown in the app.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
