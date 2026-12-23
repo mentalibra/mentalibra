@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Sync as soon as there is a network again. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Reminders at the exact minute, also in Doze (calendar/reminder app). -->
     <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
     <uses-permission

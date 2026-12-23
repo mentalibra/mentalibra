@@ -12,11 +12,11 @@ The project language is **English**: code, comments, commit messages, issues, pu
 
 ## Code principles
 
+How the code should look, including naming, structure and tests, is described in the [coding guidelines](docs/coding-guidelines.md). The most important points:
+
 - **Test first:** new core logic comes with tests. `cargo mutants` shows whether the tests really catch bugs.
 - **No real family data** in tests, examples or issues. Test data is generated.
-- **Logic belongs in the core:** domain rules go into `crates/core` (no I/O, deterministic), not into the UI.
-- **Pages only show and ask:** a page (`…Page.svelte`) shows data and calls an interaction (`…Interactors` in Rust). Each outcome of the interaction leads to one page.
-- **Think of cheap devices:** use memory and CPU sparingly; the app must be fully usable without AI.
+- **Clear names:** a class is named after its responsibility, methods never repeat the class name, and names use common words.
 - **Record decisions:** architecture decisions as a short file in `docs/adr/`.
 
 ## Before opening a pull request

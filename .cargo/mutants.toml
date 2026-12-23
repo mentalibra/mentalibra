@@ -1,13 +1,23 @@
 # cargo-mutants: checks that the tests actually notice bugs in the code.
 # https://mutants.rs
 # The app shell (Tauri) holds hardly any logic and needs system libraries to build.
-exclude_globs = ["apps/**"]
+# The same goes for the plugins, which only pass calls on to Android.
+exclude_globs = ["apps/**", "plugins/**"]
 test_workspace = false
 
 exclude_re = [
+  # Stand-ins that only tests use.
+  "test_data::",
+  # Draws again until a digit is fair, so this one waits forever.
+  "replace fair_digit -> Option<u8> with None",
   # One version per operating system; tests only ever build one of them. The
   # Windows version is covered by a test that runs on Windows.
   "replace system_store ",
+  # Opens multicast sockets in the local network. Tests stay on loopback, so
+  # this is checked on real devices.
+  "search_local_network",
+  # Only passes on that Android has another network. A test would need one.
+  "check_network",
   # Returns the default record already, so this mutant changes nothing.
   "replace PinAttempts::forget_attempts -> PinAttemptRecord with Default::default\\(\\)",
 ]

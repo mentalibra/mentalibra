@@ -5,6 +5,7 @@ use std::path::Path;
 use mentalibra_core::{
     household::{HouseholdDraft, StoreProblem},
     household_document_mapper::HouseholdDocumentMapper,
+    household_factory::HouseholdFactory,
 };
 use mentalibra_store::{
     area_store::AreaStore,
@@ -21,7 +22,8 @@ use serde::Serialize;
 use crate::{
     clock_provider::ClockProvider,
     dialog::{HouseholdSummary, InputProblem},
-    personal_key_unlocker::{PersonalKeyUnlocker, PinCheck},
+    family_keys::FamilyKeys,
+    personal_key::{PersonalKey, PinCheck},
     session::{OpenHousehold, Session},
     setup_rules::{SetupRules, SetupState},
 };
@@ -62,7 +64,7 @@ pub enum UnlockOutcome {
 #[derive(Debug)]
 pub struct SetupInteractors {
     keyrings: KeyringStore,
-    unlocker: PersonalKeyUnlocker,
+    personal_key: PersonalKey,
     areas: AreaStore,
     households: HouseholdStore,
     session: Session,
@@ -76,18 +78,39 @@ impl SetupInteractors {
         let areas = AreaStore::new(files);
         Self {
             households: HouseholdStore::new(areas.clone(), keyrings.clone()),
-            unlocker: PersonalKeyUnlocker::new(keyrings.clone(), session.clone()),
+            personal_key: PersonalKey::new(keyrings.clone(), session.clone()),
             keyrings,
             areas,
             session,
         }
     }
 
-    /// Looks for a household. Loads no documents, to keep the start short.
+    /// Looks for a household. Only the family area is loaded, so that this
+    /// device can sync before somebody unlocks it.
     pub fn start(&mut self) -> StartOutcome {
+        // A sync must not save between loading and holding.
+        let _saving = self.session.wait_for_saving();
         match self.keyrings.load_keyring() {
-            LoadedKeyring::Found(keyring) => {
-                self.session.hold_locked_keyring(keyring);
+            LoadedKeyring::Found(mut keyring) => {
+                // A restart may land on either side of replacing the family file.
+                let mut family_area = self.areas.load_area(&keyring.family_key).ok();
+                if let Some((new, _)) = &keyring.pending_family_key {
+                    if family_area.is_none() {
+                        family_area = self.areas.load_area(new).ok();
+                        if family_area.is_some() {
+                            keyring = FamilyKeys::only_keep_newest(keyring);
+                        }
+                    } else {
+                        keyring.pending_family_key = None;
+                    }
+                    if family_area.is_some() {
+                        // Both keys on disk also let the next start recover.
+                        if let Err(error) = self.keyrings.rewrite_keyring(&keyring) {
+                            tracing::warn!("could not clean up family keys: {error}");
+                        }
+                    }
+                }
+                self.session.hold_locked_household(keyring, family_area);
                 StartOutcome::Locked
             }
             LoadedKeyring::Missing => StartOutcome::NoHousehold,
@@ -109,19 +132,18 @@ impl SetupInteractors {
         };
         let keys = SecretProvider::draw_new_household_keys();
         let now = ClockProvider::read_clock();
-        let documents = HouseholdDocumentMapper::create_household_documents(&draft, &keys.ids, now);
-        let keyring = self
-            .households
-            .persist_household(pin, &keys, documents.clone())?;
-        let household = HouseholdDocumentMapper::read_household(&documents);
+        let household = HouseholdFactory::create(&draft, &keys.ids, now);
+        let documents =
+            HouseholdDocumentMapper::write_household(keys.ids.family_area_id, &household);
+        let keyring =
+            self.households
+                .persist_household(pin, &keys.device_keys(), documents.clone())?;
         self.session.open_session(OpenHousehold {
             keyring,
             area_keys: vec![keys.family_key, keys.personal_key],
             documents,
         });
-        Ok(CreateOutcome::Created(SetupRules::summarize_household(
-            &household,
-        )))
+        Ok(CreateOutcome::Created(HouseholdSummary::from(&household)))
     }
 
     /// Opens the household with the app PIN. Slow on purpose.
@@ -129,11 +151,13 @@ impl SetupInteractors {
     /// # Panics
     /// If [`SetupInteractors::start`] did not find a household before.
     pub fn unlock_app(&mut self, pin: &str) -> Result<UnlockOutcome, SaveError> {
-        let personal_key = match self.unlocker.unlock_personal_key(pin)? {
+        let personal_key = match self.personal_key.unlock(pin)? {
             PinCheck::Unlocked(key) => key,
             PinCheck::WrongPin => return Ok(UnlockOutcome::WrongPin),
             PinCheck::Wait(seconds) => return Ok(UnlockOutcome::Wait(seconds)),
         };
+        // A sync must not save between loading and opening.
+        let _saving = self.session.wait_for_saving();
         let keyring = self.session.read_locked_keyring();
         let area_keys = vec![keyring.family_key.clone(), personal_key];
         let documents = match self.areas.load_areas(&area_keys) {
@@ -156,17 +180,31 @@ impl SetupInteractors {
 /// A device with made-up data, also for the tests of other interactors.
 #[cfg(test)]
 pub(crate) mod test_data {
-    use mentalibra_store::keystore_provider::test_data::memory_keystore;
+    use mentalibra_core::household::AreaDocument;
+    use mentalibra_store::{
+        keys::{DeviceKeys, Keyring},
+        keystore_provider::test_data::memory_keystore,
+    };
+    use mentalibra_sync::rendezvous_provider::RendezvousProvider;
     use tempfile::{TempDir, tempdir};
 
     use super::*;
-    use crate::private_interactors::PrivateInteractors;
+    use crate::{
+        pairing_interactors::{PairingInteractors, PairingListeners},
+        private_interactors::PrivateInteractors,
+        sync_queue::{SyncPauses, SyncQueue},
+    };
 
     pub const PIN: &str = "123456";
 
+    /// A queue that no thread listens to.
+    pub fn unheard_queue() -> SyncQueue {
+        SyncQueue::new(SyncPauses::default()).0
+    }
+
     pub struct TestDevice {
         pub folder: TempDir,
-        keystore: KeystoreProvider,
+        pub(crate) keystore: KeystoreProvider,
     }
 
     impl TestDevice {
@@ -181,8 +219,34 @@ pub(crate) mod test_data {
             SetupInteractors::new(self.folder.path(), self.keystore.clone(), session.clone())
         }
 
+        pub fn save_household(&self, keys: &DeviceKeys, areas: Vec<AreaDocument>) -> Keyring {
+            let files = HouseholdFileProvider::new(self.folder.path());
+            let keyring =
+                KeyringStore::new(files.clone(), KeyringProtector::new(self.keystore.clone()));
+            HouseholdStore::new(AreaStore::new(files), keyring)
+                .persist_household(PIN, keys, areas)
+                .unwrap()
+        }
+
         pub fn private_interactors(&self, session: &Session) -> PrivateInteractors {
             PrivateInteractors::new(self.folder.path(), self.keystore.clone(), session.clone())
+        }
+
+        pub fn pairing_interactors(
+            &self,
+            session: &Session,
+            rendezvous: RendezvousProvider,
+            listeners: PairingListeners,
+        ) -> PairingInteractors {
+            let keystore = self.keystore.clone();
+            PairingInteractors::new(
+                self.folder.path(),
+                keystore,
+                session.clone(),
+                rendezvous,
+                unheard_queue(),
+                listeners,
+            )
         }
     }
 

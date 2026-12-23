@@ -4,9 +4,11 @@
 //! deterministic and run on every device, including cheap phones.
 
 pub mod area_codec;
+pub mod area_merge;
 mod area_schema;
 pub mod household;
 pub mod household_document_mapper;
+pub mod household_factory;
 pub mod load;
 
 /// Core version as shown in the app.

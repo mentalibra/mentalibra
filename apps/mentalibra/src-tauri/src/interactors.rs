@@ -3,12 +3,20 @@
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use mentalibra_household::{
-    open_invitations::OpenInvitations, pairing_interactors::PairingInteractors,
-    private_interactors::PrivateInteractors, recovery_interactors::RecoveryInteractors,
-    session::Session, setup_interactors::SetupInteractors,
+    pairing_interactors::PairingInteractors,
+    private_interactors::PrivateInteractors,
+    recovery_interactors::RecoveryInteractors,
+    setup_interactors::{SetupInteractors, StartOutcome},
+    sync_queue::SyncTrigger,
 };
 use mentalibra_store::keystore_provider::KeystoreProvider;
+use mentalibra_sync::rendezvous_provider::RendezvousProvider;
 use tauri::{AppHandle, Manager};
+
+use crate::{
+    pairing::pairing_listeners,
+    sync::{SyncedHousehold, announce_to_pages},
+};
 
 /// The interactors of every page, sharing one session.
 #[derive(Debug)]
@@ -17,6 +25,7 @@ pub struct Interactors {
     pub recovery: RecoveryInteractors,
     pub private: PrivateInteractors,
     pub pairing: PairingInteractors,
+    household: &'static SyncedHousehold,
 }
 
 impl Interactors {
@@ -27,13 +36,42 @@ impl Interactors {
             .expect("the system names a folder for app data")
             .join("household");
         let keystore = KeystoreProvider::for_this_system(&app.config().identifier);
-        let session = Session::default();
+        announce_to_pages(app);
+        let household = SyncedHousehold::shared(&folder, keystore.clone());
+        let session = household.session.clone();
         Self {
             setup: SetupInteractors::new(&folder, keystore.clone(), session.clone()),
-            recovery: RecoveryInteractors::new(&folder, session.clone()),
-            private: PrivateInteractors::new(&folder, keystore, session.clone()),
-            pairing: PairingInteractors::new(OpenInvitations::default(), session),
+            recovery: RecoveryInteractors::new(
+                &folder,
+                session.clone(),
+                household.sync_queue.clone(),
+            ),
+            private: PrivateInteractors::new(&folder, keystore.clone(), session.clone()),
+            pairing: PairingInteractors::new(
+                &folder,
+                keystore,
+                session,
+                RendezvousProvider::new(),
+                household.sync_queue.clone(),
+                pairing_listeners(app),
+            ),
+            household,
         }
+    }
+
+    /// Looks for a household at the start of the app.
+    pub fn start(&mut self) -> StartOutcome {
+        self.household.start(&mut self.setup)
+    }
+
+    /// Once this device has a household: the others reach it from now on.
+    pub fn start_syncing(&self) {
+        self.household.start_syncing();
+    }
+
+    /// After unlocking there is more to sync than before.
+    pub fn sync_after_unlocking(&self) {
+        self.household.sync_queue.add(SyncTrigger::Started);
     }
 }
 

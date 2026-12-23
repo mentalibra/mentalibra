@@ -36,12 +36,7 @@ mod tests {
     };
 
     fn family() -> AreaDocument {
-        HouseholdDocumentMapper::create_household_documents(
-            &test_data::draft(),
-            &test_data::ids(),
-            test_data::NOW,
-        )
-        .remove(0)
+        test_data::founding_documents().remove(0)
     }
 
     #[test]
@@ -114,12 +109,7 @@ mod tests {
 
     #[test]
     fn private_area_is_read_back() {
-        let mut private = HouseholdDocumentMapper::create_household_documents(
-            &test_data::draft(),
-            &test_data::ids(),
-            test_data::NOW,
-        )
-        .remove(1);
+        let mut private = test_data::founding_documents().remove(1);
         let decoded = AreaCodec::decode_area(&AreaCodec::encode_area(&mut private)).unwrap();
         assert_eq!(decoded.area_id, test_data::ids().private_area_id);
     }

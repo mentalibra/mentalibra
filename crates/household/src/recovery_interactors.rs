@@ -5,18 +5,20 @@ use std::path::Path;
 use mentalibra_core::{household::TestLine, household_document_mapper::HouseholdDocumentMapper};
 use mentalibra_store::{
     area_store::AreaStore, household_file_provider::HouseholdFileProvider, key_wrapper::KeyWrapper,
-    keys::KeyedArea, save_error::SaveError, secret_provider::SecretProvider,
+    save_error::SaveError, secret_provider::SecretProvider,
 };
 use serde::Serialize;
 
 use crate::{
-    area_committer::AreaCommitter,
+    area_changes::AreaChanges,
     clock_provider::ClockProvider,
     dialog::RecoverySheet,
     pending_sheet::{Mismatch, PendingSheet},
+    recovery_code_factory::RecoveryCodeFactory,
     recovery_code_rules::{RecoveryCodeRules, Typo},
     session::Session,
-    sheet_composer::SheetComposer,
+    sheet_layout::SheetLayout,
+    sync_queue::SyncQueue,
 };
 
 /// What became of typing a line of the sheet.
@@ -35,16 +37,16 @@ pub enum VerifyOutcome {
 #[derive(Debug)]
 pub struct RecoveryInteractors {
     session: Session,
-    committer: AreaCommitter,
+    area_changes: AreaChanges,
     pending: PendingSheet,
 }
 
 impl RecoveryInteractors {
     /// Works on the household in `folder` once `session` is open.
-    pub fn new(folder: &Path, session: Session) -> Self {
+    pub fn new(folder: &Path, session: Session, sync_queue: SyncQueue) -> Self {
         let areas = AreaStore::new(HouseholdFileProvider::new(folder));
         Self {
-            committer: AreaCommitter::new(session.clone(), areas),
+            area_changes: AreaChanges::new(session.clone(), areas, sync_queue),
             session,
             pending: PendingSheet::default(),
         }
@@ -57,13 +59,13 @@ impl RecoveryInteractors {
     /// If the household is locked.
     pub fn create_recovery_sheet(&mut self) -> RecoverySheet {
         let digits = SecretProvider::draw_recovery_digits();
-        let code = RecoveryCodeRules::build_recovery_code(digits.as_slice());
+        let code = RecoveryCodeFactory::create(digits.as_slice());
         let now = ClockProvider::read_clock();
         let open = self.session.read_open_household();
         let wrap = KeyWrapper::wrap_with_recovery_code(&code, &open.keyring.family_key, now);
         self.pending.hold_pending_sheet(code.clone(), wrap.clone());
         let household = HouseholdDocumentMapper::read_household(&open.documents);
-        SheetComposer::compose_sheet(&household, &code, &wrap)
+        SheetLayout::compose(&household, &code, &wrap)
     }
 
     /// Makes the new sheet valid if the line was copied from it.
@@ -79,11 +81,14 @@ impl RecoveryInteractors {
             Ok(wrap) => wrap,
             Err(Mismatch) => return Ok(VerifyOutcome::Mismatch),
         };
-        let family = self.session.read_open_household().into_family_area();
-        let document = HouseholdDocumentMapper::record_recovery_wrap(family.document, &wrap);
-        self.committer.commit_area(KeyedArea {
-            document,
-            key: family.key,
+        self.area_changes.save_and_commit(|open| {
+            let mut family = open.into_family_area();
+            let mut wrap = wrap;
+            // The key may have changed since the sheet was shown, even if a
+            // concurrent rotation used the same version.
+            wrap.rotated_key = KeyWrapper::wrap_for_recovery_sheet(&family.key, &wrap);
+            family.document = HouseholdDocumentMapper::write_recovery_wrap(family.document, &wrap);
+            Some(family)
         })?;
         self.pending.discard_pending_sheet();
         Ok(VerifyOutcome::Verified)
@@ -104,7 +109,7 @@ mod tests {
     };
 
     fn recovery(device: &TestDevice, session: &Session) -> RecoveryInteractors {
-        RecoveryInteractors::new(device.folder.path(), session.clone())
+        RecoveryInteractors::new(device.folder.path(), session.clone(), unheard_queue())
     }
 
     /// A founded household and its open session.

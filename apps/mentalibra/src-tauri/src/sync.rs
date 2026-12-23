@@ -1,0 +1,130 @@
+//! Runs the sync in the background and tells the open page about it.
+//!
+//! The app and Android's background job live in the same process and share
+//! one household. Two of them would overwrite each other's files.
+
+use std::{
+    path::Path,
+    sync::{Arc, Mutex, OnceLock, PoisonError},
+    thread,
+};
+
+use mentalibra_household::{
+    dialog::HouseholdSummary,
+    session::Session,
+    setup_interactors::{SetupInteractors, StartOutcome},
+    sync_interactors::SyncInteractors,
+    sync_queue::{SyncPauses, SyncQueue, SyncRequests, SyncTrigger},
+};
+use mentalibra_store::keystore_provider::KeystoreProvider;
+use mentalibra_sync::sync_peer_provider::SyncPeerProvider;
+use tauri::{AppHandle, Emitter};
+
+static HOUSEHOLD: OnceLock<SyncedHousehold> = OnceLock::new();
+
+/// Missing while only the background job runs.
+static PAGES: OnceLock<AppHandle> = OnceLock::new();
+
+/// The household of this process and everything that keeps it in sync.
+#[derive(Debug)]
+pub struct SyncedHousehold {
+    pub session: Session,
+    pub sync_queue: SyncQueue,
+    sync: Arc<SyncInteractors>,
+    /// Loading locks the household, so only one may do it at a time.
+    loading: Mutex<()>,
+}
+
+impl SyncedHousehold {
+    /// The one household of this process, kept in `folder`.
+    pub fn shared(folder: &Path, keystore: KeystoreProvider) -> &'static Self {
+        HOUSEHOLD.get_or_init(|| Self::new(folder, keystore))
+    }
+
+    fn new(folder: &Path, keystore: KeystoreProvider) -> Self {
+        let session = Session::default();
+        let (sync_queue, requests) = SyncQueue::new(SyncPauses::default());
+        let sync = Arc::new(SyncInteractors::new(
+            folder,
+            keystore,
+            session.clone(),
+            SyncPeerProvider::new(),
+            sync_queue.clone(),
+            Arc::new(|household| announce(&household)),
+        ));
+        sync_in_background(sync.clone(), requests);
+        Self {
+            session,
+            sync_queue,
+            sync,
+            loading: Mutex::default(),
+        }
+    }
+
+    /// Looks for a household at the start of the app.
+    pub fn start(&self, setup: &mut SetupInteractors) -> StartOutcome {
+        let _loading = self.loading.lock().unwrap_or_else(PoisonError::into_inner);
+        let outcome = setup.start();
+        if matches!(outcome, StartOutcome::Locked) {
+            self.start_syncing();
+        }
+        outcome
+    }
+
+    /// Once this device has a household: the others reach it from now on.
+    pub fn start_syncing(&self) {
+        self.sync.start_answering();
+        self.sync_queue.add(SyncTrigger::Started);
+    }
+
+    /// Syncs once without any page and waits until it is done. Returns
+    /// whether this device has a household.
+    #[cfg(target_os = "android")]
+    pub fn sync_once(&self, setup: &mut SetupInteractors) -> bool {
+        {
+            let _loading = self.loading.lock().unwrap_or_else(PoisonError::into_inner);
+            // Already loaded if the app ran before. Loading again would lock it.
+            if self.session.read_syncable_household().is_none() {
+                setup.start();
+                self.sync.start_answering();
+            }
+        }
+        self.sync.check_network();
+        self.sync.sync_changes(SyncTrigger::Scheduled).is_some()
+    }
+
+    /// Called whenever Android has another network.
+    #[cfg(target_os = "android")]
+    pub fn check_network() {
+        if let Some(household) = HOUSEHOLD.get() {
+            household.sync.check_network();
+        }
+    }
+}
+
+/// Passes what other devices bring on to the pages.
+pub fn announce_to_pages(app: &AppHandle) {
+    let _ = PAGES.set(app.clone());
+}
+
+/// Syncs whenever it is time, for as long as the process runs. Does not block
+/// the interactions of the pages.
+fn sync_in_background(sync: Arc<SyncInteractors>, requests: SyncRequests) {
+    thread::Builder::new()
+        .name("sync-queue".into())
+        .spawn(move || {
+            while let Some(trigger) = requests.wait_for_next() {
+                if let Some(household) = sync.sync_changes(trigger) {
+                    announce(&household);
+                }
+            }
+        })
+        .expect("the system can start a thread");
+}
+
+fn announce(household: &HouseholdSummary) {
+    if let Some(app) = PAGES.get() {
+        // Without a page there is nothing to refresh.
+        let _ = app.emit("household-synced", household);
+    }
+}

@@ -139,6 +139,57 @@ export const messages = {
     devicesTitle: "Devices",
     thisDeviceMark: "this device",
     unknownMember: "unknown person",
+    joinTitle: "Join a household",
+    joinInstead:
+      "Does your household already use Mentalibra on another device?",
+    joinIntro:
+      "On a device of the household, open “Devices” and create an invitation. Then type its code here.",
+    invitationCode: "Invitation code",
+    askToJoin: "Ask to join",
+    searchingInviter:
+      "Looking for the other device … This can take half a minute.",
+    waitingForConfirmation:
+      "Found. Please confirm this device on the other one now.",
+    invalidCode:
+      "This code has a typo. Please compare it with the other device.",
+    inviterNotReachable:
+      "The other device was not found, or the invitation has expired. Check that both devices are online and Mentalibra is open on the other one, or create a new invitation.",
+    joinRejected:
+      "The other device did not let this one in, or the connection broke. Create a new invitation to try again.",
+    joinApproved:
+      "This device now belongs to “{household}”. Choose an app PIN for it.",
+    finishJoin: "Finish",
+    finishingJoin: "Saving …",
+    inviteOwnDevice: "Add my other device",
+    newPersonName: "Name of the new person",
+    invitePerson: "Invite person",
+    invitationTitle: "Invitation",
+    invitationIntro:
+      "On the new device, choose “Join a household” and type this code. Keep Mentalibra open here until the device asks.",
+    qrCode: "Invitation as a QR code",
+    invitationValid: "Valid until {time}, for one device.",
+    ownDeviceAsks: "Your device “{device}” wants to join.",
+    personAsks: "{person} wants to join with the device “{device}”.",
+    confirmOnlyKnown:
+      "Only confirm if this is the device you have just invited.",
+    pinToShareArea:
+      "Your other device gets your private area too. Your app PIN opens it.",
+    letIn: "Let in",
+    turnAway: "Turn away",
+    removeDevice: "Remove device",
+    confirmDeviceRemoval: "Remove this device from the household?",
+    cancelDeviceRemoval: "Cancel",
+    upgradeRecoverySheet:
+      "Enter the five lines from your existing recovery sheet once so it still works after removing this device.",
+    recoveryCodeLine: "Line",
+    wrongRecoveryCode: "The code does not match your current recovery sheet.",
+    deviceRemoved: "Device removed.",
+    deviceRemovalFailed: "The device removal could not be saved.",
+    deviceAdded: "The device now belongs to your household.",
+    deviceTurnedAway:
+      "The device was turned away. Its invitation is no longer valid.",
+    deviceNotSaved:
+      "The device could not be saved, so it was turned away. Check the free storage and create a new invitation.",
     storageProblemTitle: "Your household cannot be opened",
     keystoreUnavailable:
       "The key that protects your household is not available from this device’s system. Restart the device and try again.",
@@ -317,6 +368,59 @@ export const messages = {
     devicesTitle: "Geräte",
     thisDeviceMark: "dieses Gerät",
     unknownMember: "unbekannte Person",
+    joinTitle: "Haushalt beitreten",
+    joinInstead:
+      "Nutzt dein Haushalt Mentalibra schon auf einem anderen Gerät?",
+    joinIntro:
+      "Öffne auf einem Gerät des Haushalts „Geräte“ und erstelle eine Einladung. Tippe dann ihren Code hier ein.",
+    invitationCode: "Einladungscode",
+    askToJoin: "Beitritt anfragen",
+    searchingInviter:
+      "Das andere Gerät wird gesucht … Das kann eine halbe Minute dauern.",
+    waitingForConfirmation:
+      "Gefunden. Bestätige dieses Gerät jetzt auf dem anderen.",
+    invalidCode:
+      "In diesem Code ist ein Tippfehler. Bitte vergleiche ihn mit dem anderen Gerät.",
+    inviterNotReachable:
+      "Das andere Gerät wurde nicht gefunden, oder die Einladung ist abgelaufen. Prüfe, ob beide Geräte online sind und Mentalibra auf dem anderen offen ist, oder erstelle eine neue Einladung.",
+    joinRejected:
+      "Das andere Gerät hat dieses nicht aufgenommen, oder die Verbindung ist abgebrochen. Erstelle eine neue Einladung, um es noch einmal zu versuchen.",
+    joinApproved:
+      "Dieses Gerät gehört jetzt zu „{household}“. Wähle eine App-PIN dafür.",
+    finishJoin: "Fertigstellen",
+    finishingJoin: "Wird gespeichert …",
+    inviteOwnDevice: "Mein weiteres Gerät hinzufügen",
+    newPersonName: "Name der neuen Person",
+    invitePerson: "Person einladen",
+    invitationTitle: "Einladung",
+    invitationIntro:
+      "Wähle auf dem neuen Gerät „Haushalt beitreten“ und tippe diesen Code ein. Lass Mentalibra hier offen, bis das Gerät anfragt.",
+    qrCode: "Einladung als QR-Code",
+    invitationValid: "Gültig bis {time}, für ein Gerät.",
+    ownDeviceAsks: "Dein Gerät „{device}“ möchte beitreten.",
+    personAsks: "{person} möchte mit dem Gerät „{device}“ beitreten.",
+    confirmOnlyKnown:
+      "Bestätige nur, wenn es das Gerät ist, das du gerade eingeladen hast.",
+    pinToShareArea:
+      "Dein weiteres Gerät bekommt auch deinen privaten Bereich. Deine App-PIN öffnet ihn.",
+    letIn: "Aufnehmen",
+    turnAway: "Ablehnen",
+    removeDevice: "Gerät entfernen",
+    confirmDeviceRemoval: "Dieses Gerät aus dem Haushalt entfernen?",
+    cancelDeviceRemoval: "Abbrechen",
+    upgradeRecoverySheet:
+      "Gib einmal die fünf Zeilen deines vorhandenen Notfallblatts ein. So bleibt das Blatt nach dem Entfernen dieses Geräts gültig.",
+    recoveryCodeLine: "Zeile",
+    wrongRecoveryCode:
+      "Der Code stimmt nicht mit deinem aktuellen Notfallblatt überein.",
+    deviceRemoved: "Gerät entfernt.",
+    deviceRemovalFailed:
+      "Das Entfernen des Geräts konnte nicht gespeichert werden.",
+    deviceAdded: "Das Gerät gehört jetzt zu deinem Haushalt.",
+    deviceTurnedAway:
+      "Das Gerät wurde abgelehnt. Seine Einladung gilt nicht mehr.",
+    deviceNotSaved:
+      "Das Gerät ließ sich nicht speichern und wurde deshalb abgelehnt. Prüfe den freien Speicherplatz und erstelle eine neue Einladung.",
     storageProblemTitle: "Dein Haushalt lässt sich nicht öffnen",
     keystoreUnavailable:
       "Das System gibt den Schlüssel nicht heraus, der deinen Haushalt schützt. Starte das Gerät neu und versuche es noch einmal.",

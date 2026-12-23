@@ -3,12 +3,15 @@
 use serde::Serialize;
 
 mod ai_spike;
+#[cfg(target_os = "android")]
+mod background_sync;
 mod interactors;
 mod pairing;
 mod private;
 mod recovery;
 mod scan_spike;
 mod setup;
+mod sync;
 mod sync_spike;
 mod wake_spike;
 
@@ -45,7 +48,14 @@ pub fn run() {
             ai_spike::ai_spike_download,
             ai_spike::ai_spike_llm,
             ai_spike::ai_spike_stt,
+            pairing::confirm_join,
+            pairing::finish_joining,
+            pairing::invite_own_device,
+            pairing::invite_person,
+            pairing::join_with_code,
+            pairing::reject_join,
             pairing::show_devices,
+            pairing::remove_device,
             private::lock_private_area,
             private::open_private_area,
             recovery::create_recovery_sheet,

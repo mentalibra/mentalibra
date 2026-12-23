@@ -31,10 +31,19 @@ pub struct RecoverySheet {
 
 /// An invitation to show to the invited device.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct ShareableInvitation {
+pub struct ShareableHouseholdInvitation {
     pub invitation_code: String,
     pub qr_image: QrImage,
     pub expires_at: Timestamp,
+}
+
+/// Who wants to join, shown to the one who invited.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct JoinRequestSummary {
+    pub request_id: u32,
+    pub device_name: String,
+    /// Missing if it is another device of the same member.
+    pub person_name: Option<String>,
 }
 
 /// A QR code: `size` rows of `size` modules, `true` for dark ones.

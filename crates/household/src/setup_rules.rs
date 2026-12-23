@@ -30,7 +30,6 @@ impl SetupRules {
             member_name: draft.member_name.trim().to_owned(),
             device_name: draft.device_name.trim().to_owned(),
         };
-        let digits = pin.chars().filter(char::is_ascii_digit).count();
         let problems: Vec<_> = [
             (
                 draft.household_name.is_empty(),
@@ -44,7 +43,7 @@ impl SetupRules {
                 draft.device_name.is_empty(),
                 InputProblem::DeviceNameMissing,
             ),
-            (digits < MIN_PIN_DIGITS, InputProblem::PinTooShort),
+            (Self::check_pin(pin).is_err(), InputProblem::PinTooShort),
         ]
         .into_iter()
         .filter_map(|(is_wrong, problem)| is_wrong.then_some(problem))
@@ -56,21 +55,18 @@ impl SetupRules {
         }
     }
 
-    /// What the pages show about the household.
-    pub fn summarize_household(household: &Household) -> HouseholdSummary {
-        HouseholdSummary {
-            household_name: household.name.clone(),
-            member_names: household
-                .members
-                .iter()
-                .map(|member| member.name.clone())
-                .collect(),
+    /// Whether the app PIN is long enough.
+    pub fn check_pin(pin: &str) -> Result<(), InputProblem> {
+        if pin.chars().filter(char::is_ascii_digit).count() < MIN_PIN_DIGITS {
+            Err(InputProblem::PinTooShort)
+        } else {
+            Ok(())
         }
     }
 
     /// Setup is finished once a recovery sheet was confirmed.
     pub fn determine_setup_state(household: &Household) -> SetupState {
-        let summary = Self::summarize_household(household);
+        let summary = HouseholdSummary::from(household);
         if household.recovery.is_some() {
             SetupState::Ready(summary)
         } else {
@@ -109,6 +105,7 @@ mod tests {
             members: vec![member(1, "Alex"), member(2, "Robin")],
             devices: Vec::new(),
             areas: Vec::new(),
+            relay_urls: Vec::new(),
             recovery,
         }
     }
@@ -122,6 +119,8 @@ mod tests {
             nonce: [0; 24],
             wrapped_key: Vec::new(),
             proof_public_key: [0; 32],
+            sealing_public_key: None,
+            rotated_key: None,
             created_at: Timestamp { unix_millis: 0 },
         }
     }

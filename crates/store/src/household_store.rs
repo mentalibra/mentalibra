@@ -1,4 +1,4 @@
-//! Saves a newly founded household.
+//! Saves a household that is new on this device.
 
 use mentalibra_core::household::AreaDocument;
 
@@ -6,11 +6,11 @@ use crate::{
     area_store::AreaStore,
     key_matcher::KeyMatcher,
     keyring_store::{KeyringStore, LoadedKeyring},
-    keys::{Keyring, NewHouseholdKeys},
+    keys::{DeviceKeys, Keyring},
     save_error::SaveError,
 };
 
-/// Saves everything a new household needs on this device.
+/// Saves everything a founded or joined household needs on this device.
 #[derive(Debug, Clone)]
 pub struct HouseholdStore {
     areas: AreaStore,
@@ -28,7 +28,7 @@ impl HouseholdStore {
     pub fn persist_household(
         &self,
         pin: &str,
-        keys: &NewHouseholdKeys,
+        keys: &DeviceKeys,
         documents: Vec<AreaDocument>,
     ) -> Result<Keyring, SaveError> {
         if !matches!(self.keyring.load_keyring(), LoadedKeyring::Missing) {
@@ -46,6 +46,7 @@ pub(crate) mod test_data {
     use mentalibra_core::{
         household::{AreaDocument, HouseholdDraft, Timestamp},
         household_document_mapper::HouseholdDocumentMapper,
+        household_factory::HouseholdFactory,
     };
 
     use crate::keys::NewHouseholdKeys;
@@ -54,7 +55,7 @@ pub(crate) mod test_data {
     pub const MEMBER_NAME: &str = "Sample member";
 
     pub fn founding_documents(keys: &NewHouseholdKeys) -> Vec<AreaDocument> {
-        HouseholdDocumentMapper::create_household_documents(
+        let household = HouseholdFactory::create(
             &HouseholdDraft {
                 household_name: HOUSEHOLD_NAME.into(),
                 member_name: MEMBER_NAME.into(),
@@ -64,7 +65,8 @@ pub(crate) mod test_data {
             Timestamp {
                 unix_millis: 1_800_000_000_000,
             },
-        )
+        );
+        HouseholdDocumentMapper::write_household(keys.ids.family_area_id, &household)
     }
 }
 
@@ -86,7 +88,7 @@ mod tests {
         household_file_provider::HouseholdFileProvider,
         key_wrapper::{KeyWrapper, WrongPin},
         keyring_protector::KeyringProtector,
-        keys::AreaKey,
+        keys::{AreaKey, NewHouseholdKeys},
         keystore_provider::{
             KeystoreProvider,
             test_data::{memory_keystore, no_keystore},
@@ -125,8 +127,11 @@ mod tests {
         fn found_household(&self) -> Result<NewHouseholdKeys, SaveError> {
             let keys = SecretProvider::draw_new_household_keys();
             let documents = founding_documents(&keys);
-            let keyring = HouseholdStore::new(self.areas(), self.keyring())
-                .persist_household(PIN, &keys, documents)?;
+            let keyring = HouseholdStore::new(self.areas(), self.keyring()).persist_household(
+                PIN,
+                &keys.device_keys(),
+                documents,
+            )?;
             assert_eq!(keyring.device_id, keys.ids.device_id);
             Ok(keys)
         }
@@ -135,7 +140,7 @@ mod tests {
             let LoadedKeyring::Found(keyring) = self.keyring().load_keyring() else {
                 panic!("the keyring was saved");
             };
-            let pin_key = PinKeyDeriver::derive_pin_key(pin, &keyring.pin_parameters);
+            let pin_key = PinKeyDeriver::derive(pin, &keyring.pin_parameters);
             KeyWrapper::unlock_area_keys(&keyring, &pin_key)
         }
     }

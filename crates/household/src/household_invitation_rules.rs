@@ -1,0 +1,66 @@
+//! What an invitation is for and how long it is valid.
+
+use mentalibra_core::household::Timestamp;
+use mentalibra_store::keys::HouseholdInvitationSecret;
+
+/// Who joins with the invitation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HouseholdInvitationPurpose {
+    /// Another device of the inviting member.
+    OwnDevice,
+    /// Somebody who is not in the household yet.
+    NewPerson { name: String },
+}
+
+/// An invitation as the inviting device remembers it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HouseholdInvitation {
+    pub secret: HouseholdInvitationSecret,
+    pub purpose: HouseholdInvitationPurpose,
+    pub expires_at: Timestamp,
+}
+
+/// The invitation is too old.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Expired;
+
+/// Decides whether an invitation is still valid.
+#[derive(Debug)]
+pub struct HouseholdInvitationRules;
+
+impl HouseholdInvitationRules {
+    /// The invitation, if it has not expired.
+    pub fn check_invitation(
+        invitation: &HouseholdInvitation,
+        now: Timestamp,
+    ) -> Result<&HouseholdInvitation, Expired> {
+        if now < invitation.expires_at {
+            Ok(invitation)
+        } else {
+            Err(Expired)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mentalibra_store::secret_provider::SecretProvider;
+
+    use super::*;
+    use crate::household_invitation_factory::HouseholdInvitationFactory;
+
+    #[test]
+    fn invitation_is_valid_for_exactly_ten_minutes() {
+        let at = |unix_millis| Timestamp { unix_millis };
+        let invitation = HouseholdInvitationFactory::create(
+            HouseholdInvitationFactory::create_for_own_device(),
+            SecretProvider::draw_invitation_secret(),
+            at(1_000),
+        );
+        let check = |now| HouseholdInvitationRules::check_invitation(&invitation, at(now));
+        assert_eq!(check(1_000), Ok(&invitation));
+        assert_eq!(check(600_999), Ok(&invitation));
+        assert_eq!(check(601_000), Err(Expired));
+        assert_eq!(check(601_001), Err(Expired));
+    }
+}

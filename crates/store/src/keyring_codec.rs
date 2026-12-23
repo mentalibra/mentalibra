@@ -12,7 +12,8 @@ use crate::{
 };
 
 /// First byte of every encoded keyring. Raise it when the layout changes.
-const FORMAT: u8 = 2;
+const FORMAT: u8 = 3;
+const FORMAT_WITHOUT_ROTATION: u8 = 2;
 
 /// Format 1 had no PIN attempts. Nightly builds wrote it until December 2026.
 const FORMAT_WITHOUT_ATTEMPTS: u8 = 1;
@@ -38,6 +39,9 @@ impl KeyringCodec {
     pub fn decode_keyring(bytes: &[u8]) -> Result<Keyring, StoreProblem> {
         let keyring = match bytes.split_first() {
             Some((&FORMAT, content)) => decode_whole::<Keyring>(content),
+            Some((&FORMAT_WITHOUT_ROTATION, content)) => {
+                decode_whole::<KeyringBeforeRotation>(content).map(Keyring::from)
+            }
             Some((&FORMAT_WITHOUT_ATTEMPTS, content)) => {
                 decode_whole::<KeyringWithoutAttempts>(content).map(Keyring::from)
             }
@@ -55,6 +59,32 @@ fn decode_whole<'a, T: Deserialize<'a>>(content: &'a [u8]) -> Option<T> {
     match postcard::take_from_bytes::<T>(content) {
         Ok((value, [])) => Some(value),
         _ => None,
+    }
+}
+
+/// Format 2 had one family key and a PIN attempt record.
+#[derive(Deserialize)]
+struct KeyringBeforeRotation {
+    device_id: DeviceId,
+    device_secrets: DeviceSecrets,
+    family_key: AreaKey,
+    personal_key_wrapped: PinWrappedKey,
+    pin_parameters: PinParameters,
+    pin_attempts: PinAttemptRecord,
+}
+
+impl From<KeyringBeforeRotation> for Keyring {
+    fn from(old: KeyringBeforeRotation) -> Self {
+        Self {
+            device_id: old.device_id,
+            device_secrets: old.device_secrets,
+            family_key: old.family_key,
+            personal_key_wrapped: old.personal_key_wrapped,
+            pin_parameters: old.pin_parameters,
+            pin_attempts: old.pin_attempts,
+            family_key_author: None,
+            pending_family_key: None,
+        }
     }
 }
 
@@ -77,6 +107,8 @@ impl From<KeyringWithoutAttempts> for Keyring {
             personal_key_wrapped: old.personal_key_wrapped,
             pin_parameters: old.pin_parameters,
             pin_attempts: PinAttemptRecord::default(),
+            family_key_author: None,
+            pending_family_key: None,
         }
     }
 }
@@ -101,7 +133,7 @@ mod tests {
         KeyWrapper::assemble_keyring(
             pin_key,
             cheap_parameters(),
-            &SecretProvider::draw_new_household_keys(),
+            &SecretProvider::draw_new_household_keys().device_keys(),
         )
     }
 
@@ -153,14 +185,30 @@ mod tests {
         let mut keyring = keyring(&pin_key);
         keyring.pin_attempts.failed = 3;
         let mut bytes = KeyringCodec::encode_keyring(&keyring).to_vec();
-        // Format 1 ended before the attempts: no failures, no wait.
-        bytes.truncate(bytes.len() - 2);
+        // The last four fields are one byte each for this test keyring.
+        bytes.truncate(bytes.len() - 4);
         bytes[0] = 1;
 
         let decoded = KeyringCodec::decode_keyring(&bytes).unwrap();
         assert_eq!(decoded.pin_attempts, PinAttemptRecord::default());
         assert_eq!(decoded.device_id, keyring.device_id);
         assert!(KeyWrapper::unlock_personal_key(&decoded, &pin_key).is_ok());
+    }
+
+    #[test]
+    fn format_2_keeps_its_pin_attempts_without_pending_keys() {
+        let mut original = keyring(&pin_key());
+        original.pin_attempts.failed = 3;
+        let mut bytes = KeyringCodec::encode_keyring(&original).to_vec();
+        bytes.truncate(bytes.len() - 2);
+        bytes[0] = 2;
+        let decoded = KeyringCodec::decode_keyring(&bytes).unwrap();
+        assert_eq!(decoded.pin_attempts.failed, 3);
+        assert!(decoded.pending_family_key.is_none());
+        assert_eq!(
+            decoded.family_key.secret.expose(),
+            original.family_key.secret.expose()
+        );
     }
 
     #[test]

@@ -45,3 +45,58 @@ if ! grep -q "mentalibra:start-screen-rendered" "$out/logcat.txt"; then
   exit 1
 fi
 echo "The app runs and shows its start screen without Google Play Services."
+
+# The regular sync must also work while the app is closed: in a process that
+# has never seen a page, and then handing over to the app (ADR 0012).
+marker="mentalibra:background-sync-finished"
+fail() {
+  echo "$1" >&2
+  adb shell dumpsys jobscheduler "$pkg" > "$out/jobs.txt" || true
+  grep -iE "mentalibra|WM-|AndroidRuntime|DEBUG  " "$out/background-logcat.txt" | tail -n 80 >&2 || true
+  exit 1
+}
+# Waits until the marker shows up in the log, at most $1 seconds.
+wait_for_marker() {
+  for _ in $(seq "$1"); do
+    adb logcat -d > "$out/background-logcat.txt"
+    if grep -q "$marker" "$out/background-logcat.txt"; then return 0; fi
+    sleep 1
+  done
+  return 1
+}
+
+wait_for_marker 60 || fail "The first sync did not run while the app was open."
+
+adb root
+adb wait-for-device
+adb shell input keyevent KEYCODE_HOME
+sleep 5
+adb shell am kill "$pkg"
+for _ in $(seq 20); do
+  if ! adb shell pidof "$pkg" > /dev/null; then break; fi
+  sleep 1
+done
+if adb shell pidof "$pkg" > /dev/null; then fail "The app could not be closed."; fi
+
+# Android runs the job at most every 15 minutes, so move the clock.
+adb logcat -c
+adb shell settings put global auto_time 0
+adb shell "date @\$((\$(date +%s) + 1800))"
+job_line="$(adb shell dumpsys jobscheduler | grep -E "JOB .*$pkg/androidx\.work" | head -n 1)"
+job_id="$(echo "$job_line" | sed -nE 's|.*JOB [^ ]*u[0-9]+[a-z]+[0-9]+/([0-9]+):.*|\1|p')"
+namespace="$(echo "$job_line" | grep -oE "androidx\.work\.systemjobscheduler" | head -n 1 || true)"
+echo "Job: $job_line"
+[ -n "$job_id" ] || fail "Android knows no job for the regular sync."
+adb shell cmd jobscheduler run -f ${namespace:+-n "$namespace"} "$pkg" "$job_id" || true
+wait_for_marker 60 || fail "The sync did not run while the app was closed."
+
+background_pid="$(adb shell pidof "$pkg")"
+adb shell am start -W -n "$pkg/.MainActivity"
+sleep 15
+adb logcat -d > "$out/background-logcat.txt"
+if [ "$(adb shell pidof "$pkg")" != "$background_pid" ]; then
+  fail "The app did not survive being opened after a sync in the background."
+fi
+grep -q "mentalibra:start-screen-rendered" "$out/background-logcat.txt" \
+  || fail "The start screen did not render after a sync in the background."
+echo "The regular sync runs while the app is closed."
