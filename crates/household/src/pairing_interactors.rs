@@ -3,7 +3,7 @@
 use std::{fmt, path::Path, sync::Arc};
 
 use mentalibra_core::{
-    household::{AreaDocument, DeviceId, JoinRequest},
+    household::{AreaDocument, DeviceId, DevicePublicKeys, JoinRequest},
     household_document_mapper::HouseholdDocumentMapper,
 };
 use mentalibra_store::{
@@ -223,7 +223,7 @@ impl PairingInteractors {
             let current = pending.read_joining_device();
             // An answer to an earlier attempt concerns nobody any more.
             if current.is_some_and(|device| device.request.public_keys == asked_as) {
-                on_join_answer(receive_join_approval(&pending, &approval));
+                on_join_answer(receive_join_approval(&pending, &approval, &asked_as));
             }
         };
         match self
@@ -345,7 +345,11 @@ fn receive_join_request(
 
 /// Keeps an approval until the app PIN is chosen. One that cannot be opened
 /// counts as a rejection: either way a new code is needed.
-fn receive_join_approval(pending: &PendingJoinApproval, approval: &JoinApproval) -> JoinAnswer {
+fn receive_join_approval(
+    pending: &PendingJoinApproval,
+    approval: &JoinApproval,
+    asked_as: &DevicePublicKeys,
+) -> JoinAnswer {
     let (JoinApproval::Approved(sealed), Some(device)) = (approval, pending.read_joining_device())
     else {
         return JoinAnswer::Rejected;
@@ -354,8 +358,12 @@ fn receive_join_approval(pending: &PendingJoinApproval, approval: &JoinApproval)
         return JoinAnswer::Rejected;
     };
     let summary = summarize(&approved.documents);
-    pending.hold_approval(approved);
-    JoinAnswer::Approved(summary)
+    if pending.hold_approval_for(asked_as, approved) {
+        JoinAnswer::Approved(summary)
+    } else {
+        // A new attempt or a cancel came in between.
+        JoinAnswer::Rejected
+    }
 }
 
 fn summarize(documents: &[AreaDocument]) -> HouseholdSummary {
@@ -910,6 +918,7 @@ mod tests {
         let (host, _) = pages();
         let secrets = SecretProvider::draw_device_secrets();
         let joining = JoinRequestFactory::create(secrets, "Laptop");
+        let asked_as = joining.request.public_keys;
         let waiting = WaitingRequest::default()
             .hold(
                 joining.request.clone(),
@@ -929,7 +938,7 @@ mod tests {
         let receive = |sealed: &SealedJoinApproval| {
             let approval = JoinApproval::Approved(sealed.clone());
             matches!(
-                receive_join_approval(&pending, &approval),
+                receive_join_approval(&pending, &approval, &asked_as),
                 JoinAnswer::Approved(_)
             )
         };

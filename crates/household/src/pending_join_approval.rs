@@ -63,11 +63,6 @@ impl PendingJoinApproval {
         self.state().device.clone()
     }
 
-    /// Keeps the approval until the app PIN is chosen.
-    pub fn hold_approval(&self, approval: ApprovedDevice) {
-        self.state().approval = Some(approval);
-    }
-
     /// Keeps the approval until the app PIN is chosen, but only if the
     /// attempt that asked with these keys is still the current one. Checked
     /// under the same lock, so that no new attempt or cancel slips in
