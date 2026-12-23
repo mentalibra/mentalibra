@@ -15,6 +15,8 @@ pub enum SyncNotice {
     SplitHistory(DeviceId),
     /// A family key of this device, or for it, cannot be used.
     UnusableKey(DeviceId),
+    /// The recovery sheet cannot open the family key any more.
+    UnusableSheet,
 }
 
 /// Holds the notices while the app runs. Each sync finds them again as long as

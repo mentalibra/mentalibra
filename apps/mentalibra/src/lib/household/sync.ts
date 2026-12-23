@@ -14,7 +14,12 @@ export const pageAfterSync = (page: Page, household: HouseholdSummary): Page =>
   "household" in page ? { ...page, household } : page;
 
 export type SyncNotice = {
-  kind: "AppUpdateNeeded" | "InvalidChanges" | "SplitHistory" | "UnusableKey";
+  kind:
+    | "AppUpdateNeeded"
+    | "InvalidChanges"
+    | "SplitHistory"
+    | "UnusableKey"
+    | "UnusableSheet";
   device_name: string | null;
 };
 

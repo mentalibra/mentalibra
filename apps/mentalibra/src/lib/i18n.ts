@@ -167,6 +167,8 @@ export const messages = {
       "This device and “{device}” can no longer be brought into line. Everything on this device is still there.",
     noticeUnusableKey:
       "A key from or for “{device}” cannot be used. Syncing goes on. If you do not know this device, remove it under “Devices”.",
+    noticeUnusableSheet:
+      "Your recovery sheet does not work any more. Please create a new one as soon as you can.",
     noticeUnknownDevice: "unknown device",
     devicesTitle: "Devices",
     thisDeviceMark: "this device",
@@ -456,6 +458,8 @@ export const messages = {
       "Dieses Gerät und „{device}“ lassen sich nicht mehr abgleichen. Auf diesem Gerät ist noch alles da.",
     noticeUnusableKey:
       "Ein Schlüssel von oder für „{device}“ ist nicht nutzbar. Der Abgleich läuft weiter. Falls du dieses Gerät nicht kennst, entferne es unter „Geräte“.",
+    noticeUnusableSheet:
+      "Euer Notfallblatt funktioniert nicht mehr. Erstelle bitte bald ein neues.",
     noticeUnknownDevice: "unbekanntes Gerät",
     devicesTitle: "Geräte",
     thisDeviceMark: "dieses Gerät",

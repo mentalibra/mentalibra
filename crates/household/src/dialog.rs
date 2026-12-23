@@ -42,6 +42,7 @@ pub enum SyncNoticeKind {
     InvalidChanges,
     SplitHistory,
     UnusableKey,
+    UnusableSheet,
 }
 
 /// A notice about syncing as the page shows it.

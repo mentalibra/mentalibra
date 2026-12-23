@@ -39,6 +39,7 @@ impl From<(SyncNotice, &Household)> for SyncNoticeSummary {
             SyncNotice::InvalidChanges(id) => (SyncNoticeKind::InvalidChanges, Some(id)),
             SyncNotice::SplitHistory(id) => (SyncNoticeKind::SplitHistory, Some(id)),
             SyncNotice::UnusableKey(id) => (SyncNoticeKind::UnusableKey, Some(id)),
+            SyncNotice::UnusableSheet => (SyncNoticeKind::UnusableSheet, None),
         };
         let mut devices = household.devices.iter();
         Self {
@@ -112,6 +113,7 @@ mod tests {
         }
         for (notice, kind) in [
             (SyncNotice::AppUpdateNeeded, SyncNoticeKind::AppUpdateNeeded),
+            (SyncNotice::UnusableSheet, SyncNoticeKind::UnusableSheet),
             (
                 SyncNotice::SplitHistory(DeviceId::from_bytes([0; 16])),
                 SyncNoticeKind::SplitHistory,

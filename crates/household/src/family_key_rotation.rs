@@ -129,6 +129,7 @@ impl FamilyKeyRotation {
         if let Some(state) = self.read_key_state() {
             self.replace_key(state);
         }
+        self.check_sheet();
         drop(saving);
         self.sync_queue.add(SyncTrigger::Changed);
         Ok(())
@@ -163,6 +164,7 @@ impl FamilyKeyRotation {
             }
         }
         let step = self.adopt_key();
+        self.check_sheet();
         drop(saving);
         self.ask_for_sync(step);
         Ok(())
@@ -172,6 +174,7 @@ impl FamilyKeyRotation {
     pub fn catch_up(&self) {
         let saving = self.session.wait_for_saving();
         let step = self.adopt_key();
+        self.check_sheet();
         drop(saving);
         self.ask_for_sync(step);
     }
@@ -271,6 +274,21 @@ impl FamilyKeyRotation {
             household,
             recipients,
         })
+    }
+
+    /// Notes whether the recovery sheet still opens the key in use.
+    fn check_sheet(&self) {
+        let Some(open) = self.session.read_syncable_household() else {
+            return;
+        };
+        let household = Mapper::read_household(&open.documents);
+        let usable = KeyWrapper::check_public_keys(&household);
+        if KeyRotationRules::is_sheet_outdated(&household, &usable, &open.keyring) {
+            self.notices.add(SyncNotice::UnusableSheet);
+        } else {
+            self.notices
+                .forget(|notice| *notice == SyncNotice::UnusableSheet);
+        }
     }
 
     fn replace_key(&self, state: KeyState) -> AdoptedKey {
@@ -493,7 +511,10 @@ mod tests {
         sheet.sealing_public_key = Some([0; 32]);
         area.document = Mapper::write_recovery_wrap(area.document, &sheet);
         rotation.area_changes.commit(area).unwrap();
+        rotation.catch_up();
+        assert_eq!(rotation.notices.list(), [], "it still opens this key");
         rotation.run(other, None).unwrap();
+        assert_eq!(rotation.notices.list(), [SyncNotice::UnusableSheet]);
         assert!(!HouseholdDevices::is_active(
             &household_of(&rotation),
             other
@@ -502,6 +523,17 @@ mod tests {
         assert_eq!(version(), 2);
         rotation.catch_up();
         assert_eq!(version(), 2, "the sheet does not count as missing");
+        assert_eq!(rotation.notices.list(), [SyncNotice::UnusableSheet]);
+
+        // Confirming a new sheet ends it.
+        let mut area = rotation.session.read_open_household().into_family_area();
+        let sheet =
+            KeyWrapper::wrap_with_recovery_code(&code, &area.key, ClockProvider::read_clock());
+        area.document = Mapper::write_recovery_wrap(area.document, &sheet);
+        rotation.area_changes.commit(area).unwrap();
+        rotation.catch_up();
+        assert_eq!(rotation.notices.list(), []);
+        assert_eq!(version(), 3, "the new sheet gets a key");
     }
 
     #[test]

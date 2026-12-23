@@ -101,6 +101,18 @@ impl KeyRotationRules {
         }
     }
 
+    /// Whether the recovery sheet was left behind by a change of the key. The
+    /// key it was confirmed with can always be opened.
+    pub fn is_sheet_outdated(
+        household: &Household,
+        usable: &UsablePublicKeys,
+        keyring: &Keyring,
+    ) -> bool {
+        household.recovery.as_ref().is_some_and(|sheet| {
+            usable.sheet != Some(sheet.sheet_id) && sheet.key_version != keyring.family_key.version
+        })
+    }
+
     /// The update whose key the household uses, see [`KeyRotationRules::order`].
     /// `own_version` is the version of the key this device has.
     pub fn select<'a>(
@@ -472,6 +484,30 @@ mod tests {
         let highest = [update_for(5, u32::MAX, &EVERYBODY)];
         let step = decide(&highest, &all, u32::MAX - 1);
         assert_eq!(adopted_from(&step), [author(5)], "no overflow");
+    }
+
+    #[test]
+    fn a_sheet_is_outdated_once_the_key_changed_without_it() {
+        let mut household = household(&[]);
+        let is_outdated = |household: &Household, version| {
+            let usable = KeyWrapper::check_public_keys(household);
+            KeyRotationRules::is_sheet_outdated(household, &usable, &keyring(version, None))
+        };
+        assert!(!is_outdated(&household, 2), "there is none");
+        let code = crate::recovery_code_factory::RecoveryCodeFactory::create(
+            &SecretProvider::draw_recovery_digits(),
+        );
+        let key = SecretProvider::draw_personal_key();
+        let now = Timestamp { unix_millis: 0 };
+        let sheet = KeyWrapper::wrap_with_recovery_code(&code, &key, now);
+        household.recovery = Some(sheet.clone());
+        assert!(!is_outdated(&household, key.version + 1));
+        household.recovery = Some(RecoveryWrap {
+            sealing_public_key: None,
+            ..sheet
+        });
+        assert!(!is_outdated(&household, key.version));
+        assert!(is_outdated(&household, key.version + 1));
     }
 
     #[test]
