@@ -35,6 +35,9 @@ pub struct SyncedHousehold {
     pub session: Session,
     pub sync_queue: SyncQueue,
     sync: Arc<SyncInteractors>,
+    /// Android's one-time sync lets recovering devices in by itself.
+    #[cfg(target_os = "android")]
+    recovery: Arc<RecoveryInteractors>,
     /// Loading locks the household, so only one may do it at a time.
     loading: Mutex<()>,
 }
@@ -65,11 +68,13 @@ impl SyncedHousehold {
             PendingJoinApproval::default(),
             Arc::new(|_| {}),
         ));
-        sync_in_background(sync.clone(), recovery, requests);
+        sync_in_background(sync.clone(), recovery.clone(), requests);
         Self {
             session,
             sync_queue,
             sync,
+            #[cfg(target_os = "android")]
+            recovery,
             loading: Mutex::default(),
         }
     }
@@ -103,7 +108,12 @@ impl SyncedHousehold {
             }
         }
         self.sync.check_network();
-        self.sync.sync_changes(SyncTrigger::Scheduled).is_some()
+        let synced = self.sync.sync_changes(SyncTrigger::Scheduled).is_some();
+        // A device that waits with the recovery sheet also gets in from here.
+        if let Some(device) = self.recovery.approve_by_recovery_sheet() {
+            announce_recovered(&device);
+        }
+        synced
     }
 
     /// Called whenever Android has another network.
