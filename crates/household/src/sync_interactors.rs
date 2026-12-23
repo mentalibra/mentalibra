@@ -392,6 +392,18 @@ mod tests {
         phone.sync_until(|| tablet.has_note("milk") == BOTH && phone.has_note("bread") == BOTH);
         assert_eq!(tablet.has_note("diary"), NEITHER);
         assert_eq!(phone.has_note("own"), NEITHER);
+        // The chosen names arrived with the sync, not with the request.
+        let seen =
+            mentalibra_core::household_document_mapper::HouseholdDocumentMapper::read_household(
+                &phone.session.read_open_household().documents,
+            );
+        assert!(seen.devices.iter().any(|device| device.name == "Tablet"));
+        assert!(
+            !seen
+                .members
+                .iter()
+                .any(|member| member.name == crate::recovery_interactors::RESTORED_PERSON_NAME)
+        );
     }
 
     #[test]

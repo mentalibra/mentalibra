@@ -29,7 +29,7 @@ use crate::{
     join_request_factory::JoinRequestFactory,
     join_rules::JoinRules,
     pairing_interactors::{JoinAnswer, summarize},
-    pending_join_approval::PendingJoinApproval,
+    pending_join_approval::{ChosenNames, PendingJoinApproval},
     pending_sheet::{Mismatch, PendingSheet},
     recovered_device::{Admission, RecoveredDevice},
     recovery_approval_rules::RecoveryApprovalRules,
@@ -40,6 +40,11 @@ use crate::{
     sheet_layout::SheetLayout,
     sync_queue::SyncQueue,
 };
+
+/// The name a restoring device asks under, instead of the person's own.
+pub const RESTORED_PERSON_NAME: &str = "New person";
+/// The name a restoring device asks under, instead of its own.
+pub const RESTORED_DEVICE_NAME: &str = "New device";
 
 /// What became of typing a line of the sheet.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -128,10 +133,17 @@ impl RecoveryInteractors {
             Err(typos) => return RestoreOutcome::Typos(typos),
         };
         let proof_key = KeyWrapper::derive_proof_key(&code);
-        let device = JoinRequestFactory::create(SecretProvider::draw_device_secrets(), device_name);
+        // Whoever knows the address of the sheet may hear the request, so it
+        // carries neutral names. The chosen ones follow once the device joined.
+        let device =
+            JoinRequestFactory::create(SecretProvider::draw_device_secrets(), RESTORED_DEVICE_NAME);
         let asked_as = device.request.public_keys;
+        let names = ChosenNames {
+            person_name: person_name.trim().to_owned(),
+            device_name: device_name.trim().to_owned(),
+        };
         self.pending_join_approval
-            .hold_recovering_device(device.clone(), code);
+            .hold_recovering_device(device.clone(), code, names);
         let (pending, on_join_answer) = (
             self.pending_join_approval.clone(),
             self.on_join_answer.clone(),
@@ -157,7 +169,7 @@ impl RecoveryInteractors {
         let waiting = self.rendezvous.wait_for_household(
             &proof_key,
             &device,
-            person_name.trim(),
+            RESTORED_PERSON_NAME,
             ClockProvider::read_clock(),
             on_approval,
             on_give_up,
@@ -586,14 +598,15 @@ mod tests {
                 RestoreOutcome::Waiting
             );
             let joined = household.page.approve_by_recovery_sheet().expect("let in");
-            assert_eq!(joined.device_name, "Tablet");
-            assert_eq!(joined.member_name, "Robin");
+            // Whoever listens at the address of the sheet hears no names.
+            assert_eq!(joined.device_name, RESTORED_DEVICE_NAME);
+            assert_eq!(joined.member_name, RESTORED_PERSON_NAME);
             let JoinAnswer::Approved(summary) = next(&new.answers) else {
                 panic!("not approved");
             };
             let mut names = summary.member_names.clone();
             names.sort();
-            assert_eq!(names, ["Alex", "Robin"]);
+            assert_eq!(names, ["Alex", RESTORED_PERSON_NAME]);
 
             let finished = new.pairing.finish_joining(PIN, &summary).unwrap();
             assert!(matches!(finished, FinishOutcome::Finished(_)));
@@ -611,8 +624,19 @@ mod tests {
                 .find(|area| area.area_id == open.keyring.personal_key_wrapped.area_id)
                 .unwrap();
             assert_eq!(own_area.member_id, robin.member_id);
-            let first = household_of(&household.session);
-            assert!(first.devices.iter().any(|device| device.name == "Tablet"));
+            let tablet = family
+                .devices
+                .iter()
+                .find(|device| device.device_id == open.keyring.device_id)
+                .unwrap();
+            assert_eq!(tablet.name, "Tablet");
+            assert_eq!(tablet.member_id, robin.member_id);
+            assert!(
+                new.pairing
+                    .pending_join_approval()
+                    .read_chosen_names()
+                    .is_none()
+            );
             drop(new.device);
         }
 
@@ -625,12 +649,8 @@ mod tests {
             assert!(matches!(next(&new.answers), JoinAnswer::Approved(_)));
             let approved = new.pairing.pending_join_approval().read_approval().unwrap();
             assert_eq!(approved.documents.len(), 1);
-            let alex = household_of(&household.session)
-                .members
-                .into_iter()
-                .filter(|member| member.name == "Alex")
-                .count();
-            assert_eq!(alex, 2, "a new person, even with the same name");
+            let members = household_of(&household.session).members;
+            assert_eq!(members.len(), 2, "a new person, even with the same name");
         }
 
         #[test]

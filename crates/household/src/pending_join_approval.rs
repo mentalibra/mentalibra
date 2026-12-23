@@ -20,11 +20,21 @@ pub struct ApprovedDevice {
     pub documents: Vec<AreaDocument>,
 }
 
+/// The names a recovering device chose. They leave the device only once it
+/// belongs to the household: until then it asks under neutral names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChosenNames {
+    pub person_name: String,
+    pub device_name: String,
+}
+
 #[derive(Debug, Default)]
 struct State {
     device: Option<JoiningDevice>,
     /// Kept until the approval of a recovering device was checked.
     code: Option<RecoveryCode>,
+    /// Kept until the device joined, only when it recovers.
+    names: Option<ChosenNames>,
     approval: Option<ApprovedDevice>,
 }
 
@@ -45,12 +55,23 @@ impl PendingJoinApproval {
     }
 
     /// Replaces an earlier attempt with one that uses the recovery sheet.
-    pub fn hold_recovering_device(&self, device: JoiningDevice, code: RecoveryCode) {
+    pub fn hold_recovering_device(
+        &self,
+        device: JoiningDevice,
+        code: RecoveryCode,
+        names: ChosenNames,
+    ) {
         *self.state() = State {
             device: Some(device),
             code: Some(code),
+            names: Some(names),
             approval: None,
         };
+    }
+
+    /// The names a recovering device will carry once it joined.
+    pub fn read_chosen_names(&self) -> Option<ChosenNames> {
+        self.state().names.clone()
     }
 
     /// The code typed for the current attempt, until its approval is held.
@@ -134,6 +155,13 @@ mod tests {
         }
     }
 
+    fn names() -> ChosenNames {
+        ChosenNames {
+            person_name: "Alex".into(),
+            device_name: "Tablet".into(),
+        }
+    }
+
     fn code() -> RecoveryCode {
         RecoveryCode {
             lines: vec![CodeLine {
@@ -148,7 +176,7 @@ mod tests {
         let pending = PendingJoinApproval::default();
         let first = device();
         assert!(!pending.hold_approval_for(&first.request.public_keys, approval(&first)));
-        pending.hold_recovering_device(first.clone(), code());
+        pending.hold_recovering_device(first.clone(), code(), names());
         let second = device();
         pending.hold_joining_device(second.clone());
         assert!(pending.read_recovery_code().is_none(), "a new attempt");
@@ -162,11 +190,11 @@ mod tests {
     fn the_code_is_kept_until_the_approval_is_held() {
         let pending = PendingJoinApproval::default();
         let device = device();
-        pending.hold_recovering_device(device.clone(), code());
+        pending.hold_recovering_device(device.clone(), code(), names());
         assert_eq!(pending.read_recovery_code(), Some(code()));
         assert!(pending.hold_approval_for(&device.request.public_keys, approval(&device)));
         assert!(pending.read_recovery_code().is_none());
-        pending.hold_recovering_device(device, code());
+        pending.hold_recovering_device(device, code(), names());
         pending.discard();
         assert!(pending.read_recovery_code().is_none());
         assert!(pending.read_joining_device().is_none());
@@ -188,7 +216,7 @@ mod tests {
     fn an_approved_attempt_is_not_discarded_by_giving_up() {
         let pending = PendingJoinApproval::default();
         let joining = device();
-        pending.hold_recovering_device(joining.clone(), code());
+        pending.hold_recovering_device(joining.clone(), code(), names());
         assert!(pending.hold_approval_for(&joining.request.public_keys, approval(&joining)));
         assert!(!pending.discard_for(&joining.request.public_keys));
         assert!(pending.read_approval().is_some());

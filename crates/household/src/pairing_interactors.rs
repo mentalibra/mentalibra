@@ -305,7 +305,11 @@ impl PairingInteractors {
         else {
             return Ok(FinishOutcome::Outdated);
         };
-        let (keys, documents) = PrivateArea::complete(approved, ClockProvider::read_clock());
+        let names = self.pending_join_approval.read_chosen_names();
+        let (keys, mut documents) = PrivateArea::complete(approved, ClockProvider::read_clock());
+        if let Some(names) = names {
+            documents = PrivateArea::give_chosen_names(documents, &keys, &names);
+        }
         let keyring = self
             .households
             .persist_household(pin, &keys, documents.clone())?;
