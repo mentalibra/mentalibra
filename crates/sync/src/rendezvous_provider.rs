@@ -27,6 +27,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::Sha256;
 use tokio::{
     sync::oneshot,
+    task,
     time::{Instant, sleep, timeout, timeout_at},
 };
 use tracing::warn;
@@ -65,6 +66,9 @@ const RECOVERY_WAIT: Duration = Duration::from_secs(20 * 60);
 
 /// How long a caller may take until its answer arrived.
 const ANSWER_TIME: Duration = Duration::from_secs(30);
+
+/// How often a call checks whether waiting was stopped.
+const STALE_CHECK: Duration = Duration::from_millis(100);
 
 /// How long the caller waits until the recovered device confirms the answer.
 const RECOVERY_DELIVERY: Duration = Duration::from_secs(10);
@@ -332,27 +336,47 @@ impl RendezvousProvider {
                 let Ok(Some(incoming)) = incoming else {
                     continue;
                 };
-                let call = async {
+                let limit = deadline.min(Instant::now() + network.wait_at_most(ANSWER_TIME));
+                let on_approval = on_approval.clone();
+                let (request, signing) = (&mut request, &signing);
+                let call = async move {
                     let connection = incoming.await.ok()?;
+                    if !is_current() {
+                        return None;
+                    }
                     let caller = *connection.remote_id().as_bytes();
                     let signed = RecoveryRequestCodec::encode_signed_part(
-                        &request,
+                        request,
                         &caller,
                         &proof_public_key,
                     );
                     request.signature = signing.sign(&signed).to_bytes();
                     let (mut send, answer) = connection.open_bi().await.ok()?;
-                    send.write_all(&encode(&RecoveryMessage::from(&request)))
+                    send.write_all(&encode(&RecoveryMessage::from(&*request)))
                         .await
                         .ok()?;
                     send.finish().ok()?;
                     let approval = read_answer(answer).await;
+                    let verdict = if is_current() {
+                        task::spawn_blocking(move || on_approval(approval))
+                            .await
+                            .unwrap_or(Verdict::Foreign)
+                    } else {
+                        Verdict::Foreign
+                    };
+                    // Only an answer that was read and kept counts as delivered.
+                    if let Ok(mut confirmation) = connection.open_uni().await {
+                        let kept = u8::from(verdict == Verdict::Accepted);
+                        if confirmation.write_all(&[kept]).await.is_ok()
+                            && confirmation.finish().is_ok()
+                        {
+                            let _ = timeout(REQUEST_TIME, connection.closed()).await;
+                        }
+                    }
                     connection.close(0u32.into(), b"answer read");
-                    Some(approval)
+                    Some(verdict)
                 };
-                if let Ok(Some(approval)) = timeout(ANSWER_TIME, call).await {
-                    accepted = is_current() && on_approval(approval) == Verdict::Accepted;
-                }
+                accepted = until_stale(call, limit, &is_current).await == Some(Verdict::Accepted);
             }
             let gave_up = !accepted && is_current();
             endpoint.close().await;
@@ -387,20 +411,16 @@ impl RendezvousProvider {
                 return;
             };
             let deadline = Instant::now() + network.wait_at_most(CALL_FOR);
+            // The whole call, request included, gives up at the deadline.
             let reached = async {
-                let connection = timeout_at(deadline, connect(&endpoint, host)).await.ok()?;
-                let (answer, mut request) = timeout(REQUEST_TIME, connection.accept_bi())
-                    .await
-                    .ok()?
-                    .ok()?;
-                let bytes = timeout(REQUEST_TIME, request.read_to_end(REQUEST_LIMIT))
-                    .await
-                    .ok()?
-                    .ok()?;
+                let connection = connect(&endpoint, host).await;
+                let (answer, mut request) = connection.accept_bi().await.ok()?;
+                let bytes = request.read_to_end(REQUEST_LIMIT).await.ok()?;
                 let message: RecoveryMessage = decode(&bytes)?;
                 Some((connection, answer, RecoveryRequest::try_from(message).ok()?))
             };
-            if let Some((connection, mut answer, request)) = reached.await {
+            if let Ok(Some((connection, mut answer, request))) = timeout_at(deadline, reached).await
+            {
                 let (answer_sender, answer_bytes) = oneshot::channel();
                 let (delivered_sender, delivered) = mpsc::channel();
                 let caller_endpoint = *endpoint.id().as_bytes();
@@ -415,14 +435,16 @@ impl RendezvousProvider {
                         let delivery = async {
                             answer.write_all(&bytes).await.ok()?;
                             answer.finish().ok()?;
-                            connection.closed().await;
-                            Some(())
+                            let mut confirmation = connection.accept_uni().await.ok()?;
+                            let kept = confirmation.read_to_end(1).await.ok()?;
+                            connection.close(0u32.into(), b"confirmation read");
+                            Some(kept == [1])
                         };
                         timeout(network.wait_at_most(RECOVERY_DELIVERY), delivery)
                             .await
                             .ok()
                             .flatten()
-                            .is_some()
+                            .unwrap_or(false)
                     }
                     _ => false,
                 };
@@ -583,6 +605,23 @@ async fn reach(
 }
 
 /// A broken connection counts as a rejection.
+/// Runs `call` until it ends, `limit` passes or a newer wait or a stop makes
+/// it stale. Dropping the call breaks off whatever it was sending.
+async fn until_stale<T>(
+    call: impl Future<Output = Option<T>>,
+    limit: Instant,
+    is_current: &impl Fn() -> bool,
+) -> Option<T> {
+    let mut call = std::pin::pin!(call);
+    loop {
+        match timeout_at(limit.min(Instant::now() + STALE_CHECK), &mut call).await {
+            Ok(outcome) => return outcome,
+            Err(_) if is_current() && Instant::now() < limit => {}
+            Err(_) => return None,
+        }
+    }
+}
+
 async fn read_answer(mut answer: RecvStream) -> JoinApproval {
     answer
         .read_to_end(ANSWER_LIMIT)
@@ -936,7 +975,7 @@ mod tests {
                 .call_recovering_device(&waiting.proof_public_key, &[])
                 .unwrap();
             let first_signature = first.request.signature;
-            assert!(first.answer(&approval(1)));
+            assert!(!first.answer(&approval(1)), "a foreign answer is not kept");
             next(&waiting.approvals);
             let second = household
                 .call_recovering_device(&waiting.proof_public_key, &[])
@@ -985,6 +1024,20 @@ mod tests {
                     .call_recovering_device(&waiting.proof_public_key, &[])
                     .is_none()
             );
+            assert!(waiting.gave_up.try_recv().is_err());
+        }
+
+        #[test]
+        fn a_stop_during_a_call_breaks_it_off() {
+            let (household, recovering) = loopback_devices();
+            let waiting = wait(&recovering, &[Verdict::Accepted]);
+            let call = household
+                .call_recovering_device(&waiting.proof_public_key, &[])
+                .unwrap();
+            recovering.stop_waiting();
+            std::thread::sleep(Duration::from_millis(300));
+            assert!(!call.answer(&approval(1)));
+            assert!(waiting.approvals.try_recv().is_err());
             assert!(waiting.gave_up.try_recv().is_err());
         }
 
