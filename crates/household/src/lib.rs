@@ -29,6 +29,7 @@ pub mod pin_attempts;
 pub mod private_area;
 pub mod private_interactors;
 pub mod qr_code;
+pub mod recovered_device;
 pub mod recovery_code_factory;
 pub mod recovery_code_rules;
 pub mod recovery_interactors;
