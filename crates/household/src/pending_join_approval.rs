@@ -110,10 +110,13 @@ impl PendingJoinApproval {
     /// between. The code is forgotten then.
     pub fn hold_approval_for(&self, asked_as: &DevicePublicKeys, approval: ApprovedDevice) -> bool {
         let mut state = self.state();
-        let is_current = state
-            .device
-            .as_ref()
-            .is_some_and(|device| device.request.public_keys == *asked_as);
+        // Only the first approval of an attempt counts: the page may show it
+        // already, and a later caller must not replace it.
+        let is_current = state.approval.is_none()
+            && state
+                .device
+                .as_ref()
+                .is_some_and(|device| device.request.public_keys == *asked_as);
         if is_current {
             state.approval = Some(approval);
             state.code = None;
@@ -244,6 +247,18 @@ mod tests {
         assert!(pending.read_approval_of(&first_id).is_none());
         let second_id = PendingJoinApproval::approval_id(&second.request.public_keys);
         assert!(pending.read_approval_of(&second_id).is_some());
+    }
+
+    #[test]
+    fn a_second_approval_of_the_same_attempt_is_refused() {
+        let pending = PendingJoinApproval::default();
+        let joining = device();
+        pending.hold_joining_device(joining.clone());
+        let first = approval(&joining);
+        let first_device = first.device_id;
+        assert!(pending.hold_approval_for(&joining.request.public_keys, first));
+        assert!(!pending.hold_approval_for(&joining.request.public_keys, approval(&joining)));
+        assert_eq!(pending.read_approval().unwrap().device_id, first_device);
     }
 
     #[test]
