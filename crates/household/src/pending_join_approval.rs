@@ -84,6 +84,26 @@ impl PendingJoinApproval {
         self.state().device.clone()
     }
 
+    /// Names an approval by the keys this device drew for its attempt.
+    /// Every attempt draws new ones, whatever the other device answers.
+    pub fn approval_id(asked_as: &DevicePublicKeys) -> String {
+        asked_as
+            .endpoint
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
+    /// The approval held for the attempt named `approval_id`, if it is
+    /// still the current one. Read under one lock with the attempt.
+    pub fn read_approval_of(&self, approval_id: &str) -> Option<ApprovedDevice> {
+        let state = self.state();
+        let device = state.device.as_ref()?;
+        (Self::approval_id(&device.request.public_keys) == approval_id)
+            .then(|| state.approval.clone())
+            .flatten()
+    }
+
     /// Keeps the approval until the app PIN is chosen, but only if the
     /// attempt that asked with these keys is still the current one. Checked
     /// under the same lock, so that no new attempt or cancel slips in
@@ -210,6 +230,20 @@ mod tests {
         assert!(pending.read_joining_device().is_some());
         assert!(pending.discard_for(&second.request.public_keys));
         assert!(pending.read_joining_device().is_none());
+    }
+
+    #[test]
+    fn an_approval_is_found_only_by_the_attempt_that_asked() {
+        let pending = PendingJoinApproval::default();
+        let first = device();
+        pending.hold_joining_device(first.clone());
+        let first_id = PendingJoinApproval::approval_id(&first.request.public_keys);
+        let second = device();
+        pending.hold_joining_device(second.clone());
+        assert!(pending.hold_approval_for(&second.request.public_keys, approval(&second)));
+        assert!(pending.read_approval_of(&first_id).is_none());
+        let second_id = PendingJoinApproval::approval_id(&second.request.public_keys);
+        assert!(pending.read_approval_of(&second_id).is_some());
     }
 
     #[test]

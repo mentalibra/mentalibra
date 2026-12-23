@@ -295,7 +295,7 @@ fn receive_recovery_approval(
     if !RecoveryApprovalRules::check_approval(&approved, asked_as, &code) {
         return None;
     }
-    let answer = ApprovedJoin::of(&approved);
+    let answer = ApprovedJoin::of(&approved, asked_as);
     pending
         .hold_approval_for(asked_as, approved)
         .then_some(JoinAnswer::Approved(answer))

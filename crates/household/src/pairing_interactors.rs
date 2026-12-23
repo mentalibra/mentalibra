@@ -85,17 +85,13 @@ pub struct ApprovedJoin {
 }
 
 impl ApprovedJoin {
-    pub(crate) fn of(approved: &ApprovedDevice) -> Self {
+    /// `asked_as` are the keys this device drew for the attempt.
+    pub(crate) fn of(approved: &ApprovedDevice, asked_as: &DevicePublicKeys) -> Self {
         Self {
             household: summarize(&approved.documents),
-            approval_id: approval_id(approved),
+            approval_id: PendingJoinApproval::approval_id(asked_as),
         }
     }
-}
-
-/// Each attempt has its own device, so the device names the approval.
-fn approval_id(approved: &ApprovedDevice) -> String {
-    approved.device_id.to_string()
 }
 
 /// What became of finishing with an app PIN.
@@ -316,11 +312,7 @@ impl PairingInteractors {
         if let Err(problem) = SetupRules::check_pin(pin) {
             return Ok(FinishOutcome::Invalid(vec![problem]));
         }
-        let Some(approved) = self
-            .pending_join_approval
-            .read_approval()
-            .filter(|approved| self::approval_id(approved) == approval_id)
-        else {
+        let Some(approved) = self.pending_join_approval.read_approval_of(approval_id) else {
             return Ok(FinishOutcome::Outdated);
         };
         let names = self.pending_join_approval.read_chosen_names();
@@ -398,7 +390,7 @@ fn receive_join_approval(
     let Ok(approved) = JoinApprovalEnvelope::open(sealed, device.device_secrets) else {
         return JoinAnswer::Rejected;
     };
-    let answer = ApprovedJoin::of(&approved);
+    let answer = ApprovedJoin::of(&approved, asked_as);
     if pending.hold_approval_for(asked_as, approved) {
         JoinAnswer::Approved(answer)
     } else {
