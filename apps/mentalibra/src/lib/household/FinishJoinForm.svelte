@@ -2,12 +2,18 @@
   import { pickLocale, t, type MessageKey } from "#lib/i18n.ts";
   import { current } from "./current-page.svelte.ts";
   import Field from "./Field.svelte";
-  import { finishJoining } from "./pairing.ts";
+  import { finishJoining, type ApprovedJoin } from "./pairing.ts";
   import { privateArea } from "./private-area.svelte.ts";
-  import type { HouseholdSummary } from "./setup.ts";
 
-  /** The last step of joining: this device gets its own app PIN. */
-  let { household }: { household: HouseholdSummary } = $props();
+  /**
+   * The last step of joining: this device gets its own app PIN. If the
+   * approval shown is outdated, `onOutdated` leads back to the start.
+   */
+  let {
+    approved,
+    onOutdated,
+  }: { approved: ApprovedJoin; onOutdated: () => void } = $props();
+  const household = $derived(approved.household);
 
   const locale = pickLocale(navigator.language);
   let pin = $state("");
@@ -25,9 +31,9 @@
     if (pinsDiffer) return;
     busy = true;
     try {
-      const outcome = await finishJoining(pin, household);
+      const outcome = await finishJoining(pin, approved.approval_id);
       pinTooShort = outcome.kind === "Invalid";
-      if (outcome.kind === "Outdated") problem = "joinOutdated";
+      if (outcome.kind === "Outdated") onOutdated();
       if (outcome.kind === "Finished") {
         // The joined household is open, its private area included.
         privateArea.open = true;

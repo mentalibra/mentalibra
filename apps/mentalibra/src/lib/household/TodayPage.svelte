@@ -42,9 +42,10 @@
       .catch(() => (notices = null));
   });
 
-  const dismiss = () =>
-    dismissRecoveryNotices()
-      .then(() => (notices = null))
+  const dismiss = (read: RecoveryNotices) =>
+    dismissRecoveryNotices(read)
+      .then(showRecoveryNotices)
+      .then((news) => (notices = news))
       .catch(() => {});
 </script>
 
@@ -61,7 +62,7 @@
       {#if notices.sheet_replaced}
         <p>{t(locale, "sheetReplaced")}</p>
       {/if}
-      <button class="quiet" onclick={dismiss}>
+      <button class="quiet" onclick={() => notices && dismiss(notices)}>
         {t(locale, "noticesRead")}
       </button>
     </section>

@@ -1,6 +1,6 @@
 //! Which notices about the recovery sheet are new on this device.
 
-use mentalibra_core::household::{DeviceId, Household};
+use mentalibra_core::household::{DeviceId, Household, SheetId};
 use mentalibra_store::shown_notice_store::ShownNotices;
 
 use crate::{dialog::RecoveryNotices, household_devices::HouseholdDevices};
@@ -38,7 +38,28 @@ impl RecoveryNoticeRules {
         RecoveryNotices {
             sheet_joins,
             sheet_replaced,
+            sheet_id: household
+                .recovery
+                .as_ref()
+                .map(|sheet| sheet.sheet_id.to_string()),
         }
+    }
+
+    /// Adds what the page showed, and nothing that arrived since.
+    pub fn mark_shown(
+        mut shown: ShownNotices,
+        device_ids: &[DeviceId],
+        sheet_id: Option<SheetId>,
+    ) -> ShownNotices {
+        for device_id in device_ids {
+            if !shown.sheet_joins.contains(device_id) {
+                shown.sheet_joins.push(*device_id);
+            }
+        }
+        if sheet_id.is_some() {
+            shown.sheet_id = sheet_id;
+        }
+        shown
     }
 
     /// Everything there is now counts as shown.
@@ -58,8 +79,8 @@ impl RecoveryNoticeRules {
 #[cfg(test)]
 mod tests {
     use mentalibra_core::household::{
-        AreaId, Device, DevicePublicKeys, HouseholdId, Member, MemberId, RecoveryWrap, SheetId,
-        SheetJoin, Timestamp,
+        AreaId, Device, DevicePublicKeys, HouseholdId, Member, MemberId, RecoveryWrap, SheetJoin,
+        Timestamp,
     };
 
     use super::*;
@@ -124,7 +145,25 @@ mod tests {
         assert_eq!(notices.sheet_joins[0].device_name, "Device 2");
         let shown = RecoveryNoticeRules::all_shown(&household);
         let later = RecoveryNoticeRules::new_notices(&household, ME, &shown);
-        assert_eq!(later, RecoveryNotices::default());
+        assert!(later.sheet_joins.is_empty());
+        assert!(!later.sheet_replaced);
+    }
+
+    #[test]
+    fn only_what_was_shown_counts_as_read() {
+        let mut household = household();
+        let shown = RecoveryNoticeRules::all_shown(&household);
+        household.devices.push(device(3, true));
+        household.recovery = Some(sheet(10, 3));
+        let marked = RecoveryNoticeRules::mark_shown(
+            shown,
+            &[DeviceId::from_bytes([2; 16])],
+            Some(SheetId::from_bytes([9; 16])),
+        );
+        let notices = RecoveryNoticeRules::new_notices(&household, ME, &marked);
+        assert_eq!(notices.sheet_joins.len(), 1);
+        assert_eq!(notices.sheet_joins[0].device_name, "Device 3");
+        assert!(notices.sheet_replaced);
     }
 
     #[test]

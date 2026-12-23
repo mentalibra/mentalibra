@@ -34,8 +34,11 @@ export type JoinOutcome =
 export type ConfirmOutcome =
   { kind: "Confirmed"; value: DeviceSummary[] } | { kind: "PrivateAreaLocked" };
 
+/** The page hands `approval_id` back with the PIN. */
+export type ApprovedJoin = { household: HouseholdSummary; approval_id: string };
+
 export type JoinAnswer =
-  | { kind: "Approved"; value: HouseholdSummary }
+  | { kind: "Approved"; value: ApprovedJoin }
   | { kind: "Rejected" }
   /** Only with the recovery sheet: nobody of the household called in time. */
   | { kind: "NotReachable" };
@@ -43,7 +46,7 @@ export type JoinAnswer =
 export type FinishOutcome =
   | { kind: "Finished"; value: HouseholdSummary }
   | { kind: "Invalid"; value: InputProblem[] }
-  /** The household shown is not the one approved now. Nothing was saved. */
+  /** The approval shown is not the one held now. Nothing was saved. */
   | { kind: "Outdated" };
 
 export const showDevices = () => invoke<DeviceSummary[]>("show_devices");
@@ -74,9 +77,9 @@ export const rejectJoin = (requestId: number) =>
   invoke<void>("reject_join", { requestId });
 
 /** Rejects if the household could not be saved. */
-/** `household` is the one the page showed: only that one is saved. */
-export const finishJoining = (pin: string, household: HouseholdSummary) =>
-  invoke<FinishOutcome>("finish_joining", { pin, household });
+/** Saves only the approval the page showed. */
+export const finishJoining = (pin: string, approvalId: string) =>
+  invoke<FinishOutcome>("finish_joining", { pin, approvalId });
 
 export const onJoinRequest = (handle: (request: JoinRequestSummary) => void) =>
   listen<JoinRequestSummary>("join-request", ({ payload }) => handle(payload));

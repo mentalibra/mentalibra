@@ -4,22 +4,26 @@
   import Field from "./Field.svelte";
   import FinishJoinForm from "./FinishJoinForm.svelte";
   import PageFrame from "./PageFrame.svelte";
-  import { joinWithCode, onJoinAnswer, problemAfterJoin } from "./pairing.ts";
-  import type { HouseholdSummary } from "./setup.ts";
+  import {
+    joinWithCode,
+    onJoinAnswer,
+    problemAfterJoin,
+    type ApprovedJoin,
+  } from "./pairing.ts";
 
   const locale = pickLocale(navigator.language);
   let step = $state<"code" | "waiting" | "pin">("code");
   let code = $state("");
   let deviceName = $state("");
   let nameMissing = $state(false);
-  let household = $state<HouseholdSummary | null>(null);
+  let approved = $state<ApprovedJoin | null>(null);
   let problem = $state<MessageKey | null>(null);
   let busy = $state(false);
 
   $effect(() => {
     const listening = onJoinAnswer((answer) => {
       if (answer.kind === "Approved") {
-        household = answer.value;
+        approved = answer.value;
         step = "pin";
       } else {
         problem = "joinRejected";
@@ -87,7 +91,14 @@
         {t(locale, "back")}
       </button>
     {/if}
-  {:else if household}
-    <FinishJoinForm {household} />
+  {:else if approved}
+    <FinishJoinForm
+      {approved}
+      onOutdated={() => {
+        approved = null;
+        problem = "joinOutdated";
+        step = "code";
+      }}
+    />
   {/if}
 </PageFrame>

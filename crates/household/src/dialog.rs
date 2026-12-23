@@ -1,11 +1,10 @@
 //! Data the pages show: plain data without behaviour.
 
 use mentalibra_core::household::{CodeLine, Timestamp};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
-/// What the pages show about a household. A page hands it back to say
-/// which household it showed.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// What the pages show about a household.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct HouseholdSummary {
     pub household_name: String,
     pub member_names: Vec<String>,
@@ -30,6 +29,10 @@ pub struct RecoveryNotices {
     pub sheet_joins: Vec<DeviceSummary>,
     /// Another device confirmed a new sheet since the last read.
     pub sheet_replaced: bool,
+    /// The sheet valid when the notices were read, hexadecimal. The page
+    /// hands it back with the joins it showed, so that only these count as
+    /// read.
+    pub sheet_id: Option<String>,
 }
 
 /// A recovery sheet to print or copy by hand.

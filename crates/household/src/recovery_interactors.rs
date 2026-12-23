@@ -28,7 +28,7 @@ use crate::{
     join_approval_envelope::JoinApprovalEnvelope,
     join_request_factory::JoinRequestFactory,
     join_rules::JoinRules,
-    pairing_interactors::{JoinAnswer, summarize},
+    pairing_interactors::{ApprovedJoin, JoinAnswer},
     pending_join_approval::{ChosenNames, PendingJoinApproval},
     pending_sheet::{Mismatch, PendingSheet},
     recovered_device::{Admission, RecoveredDevice},
@@ -41,10 +41,7 @@ use crate::{
     sync_queue::SyncQueue,
 };
 
-/// The name a restoring device asks under, instead of the person's own.
-pub const RESTORED_PERSON_NAME: &str = "New person";
-/// The name a restoring device asks under, instead of its own.
-pub const RESTORED_DEVICE_NAME: &str = "New device";
+pub use mentalibra_core::household::{RESTORED_DEVICE_NAME, RESTORED_PERSON_NAME};
 
 /// What became of typing a line of the sheet.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -298,10 +295,10 @@ fn receive_recovery_approval(
     if !RecoveryApprovalRules::check_approval(&approved, asked_as, &code) {
         return None;
     }
-    let summary = summarize(&approved.documents);
+    let answer = ApprovedJoin::of(&approved);
     pending
         .hold_approval_for(asked_as, approved)
-        .then_some(JoinAnswer::Approved(summary))
+        .then_some(JoinAnswer::Approved(answer))
 }
 
 /// The interactions on real files, with every object dropped in between.
@@ -591,9 +588,7 @@ mod tests {
 
         #[test]
         fn today_tells_once_that_a_device_joined_with_the_sheet() {
-            use crate::{
-                dialog::RecoveryNotices, recovery_notice_interactors::RecoveryNoticeInteractors,
-            };
+            use crate::recovery_notice_interactors::RecoveryNoticeInteractors;
 
             let (household, new) = devices_with(false);
             let notices = || {
@@ -603,9 +598,9 @@ mod tests {
                     household.session.clone(),
                 )
             };
-            assert_eq!(
-                notices().show_recovery_notices().unwrap(),
-                RecoveryNotices::default(),
+            let first = notices().show_recovery_notices().unwrap();
+            assert!(
+                first.sheet_joins.is_empty() && !first.sheet_replaced,
                 "the first look only takes note"
             );
             new.page
@@ -615,10 +610,20 @@ mod tests {
             let shown = notices().show_recovery_notices().unwrap();
             assert_eq!(shown.sheet_joins.len(), 1);
             assert_eq!(notices().show_recovery_notices().unwrap(), shown);
-            notices().dismiss_recovery_notices().unwrap();
-            assert_eq!(
-                notices().show_recovery_notices().unwrap(),
-                RecoveryNotices::default()
+            let ids: Vec<String> = shown
+                .sheet_joins
+                .iter()
+                .map(|device| device.device_id.clone())
+                .collect();
+            notices()
+                .dismiss_recovery_notices(&ids, shown.sheet_id.as_deref())
+                .unwrap();
+            assert!(
+                notices()
+                    .show_recovery_notices()
+                    .unwrap()
+                    .sheet_joins
+                    .is_empty()
             );
             assert!(
                 !fs::read(household._device.folder.path().join("notices"))
@@ -640,14 +645,17 @@ mod tests {
             // Whoever listens at the address of the sheet hears no names.
             assert_eq!(joined.device_name, RESTORED_DEVICE_NAME);
             assert_eq!(joined.member_name, RESTORED_PERSON_NAME);
-            let JoinAnswer::Approved(summary) = next(&new.answers) else {
+            let JoinAnswer::Approved(approved) = next(&new.answers) else {
                 panic!("not approved");
             };
-            let mut names = summary.member_names.clone();
+            let mut names = approved.household.member_names.clone();
             names.sort();
             assert_eq!(names, ["Alex", RESTORED_PERSON_NAME]);
 
-            let finished = new.pairing.finish_joining(PIN, &summary).unwrap();
+            let finished = new
+                .pairing
+                .finish_joining(PIN, &approved.approval_id)
+                .unwrap();
             assert!(matches!(finished, FinishOutcome::Finished(_)));
             let open = new.session.read_open_household();
             let family = HouseholdDocumentMapper::read_household(&open.documents);

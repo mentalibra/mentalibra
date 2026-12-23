@@ -29,14 +29,18 @@ type JoinedDevice = {
 export type RecoveryNotices = {
   sheet_joins: JoinedDevice[];
   sheet_replaced: boolean;
+  sheet_id: string | null;
 };
 
 export const showRecoveryNotices = () =>
   invoke<RecoveryNotices>("show_recovery_notices");
 
-/** The notices were read: they stay away until something new. */
-export const dismissRecoveryNotices = () =>
-  invoke<void>("dismiss_recovery_notices");
+/** The notices shown were read. Whatever arrived since stays new. */
+export const dismissRecoveryNotices = (read: RecoveryNotices) =>
+  invoke<void>("dismiss_recovery_notices", {
+    deviceIds: read.sheet_joins.map((joined) => joined.device_id),
+    sheetId: read.sheet_id,
+  });
 
 export const createRecoverySheet = () =>
   invoke<RecoverySheet>("create_recovery_sheet");

@@ -2,7 +2,10 @@
 
 use std::path::Path;
 
-use mentalibra_core::household_document_mapper::HouseholdDocumentMapper;
+use mentalibra_core::{
+    household::{DeviceId, SheetId},
+    household_document_mapper::HouseholdDocumentMapper,
+};
 use mentalibra_store::{
     household_file_provider::HouseholdFileProvider, keystore_provider::KeystoreProvider,
     save_error::SaveError, shown_notice_store::ShownNoticeStore,
@@ -47,14 +50,23 @@ impl RecoveryNoticeInteractors {
         ))
     }
 
-    /// The person read the notices: they stay away until something new.
-    ///
-    /// # Panics
-    /// If the household is locked.
-    pub fn dismiss_recovery_notices(&self) -> Result<(), SaveError> {
-        let open = self.session.read_open_household();
-        let household = HouseholdDocumentMapper::read_household(&open.documents);
-        self.store
-            .save_shown(&RecoveryNoticeRules::all_shown(&household))
+    /// The person read the notices the page showed: the joins of these
+    /// devices and the sheet that was valid then. Whatever arrived since
+    /// stays new. Unknown identifiers are skipped.
+    pub fn dismiss_recovery_notices(
+        &self,
+        device_ids: &[String],
+        sheet_id: Option<&str>,
+    ) -> Result<(), SaveError> {
+        let device_ids: Vec<DeviceId> = device_ids
+            .iter()
+            .filter_map(|id| DeviceId::parse(id))
+            .collect();
+        let shown = RecoveryNoticeRules::mark_shown(
+            self.store.load_shown().unwrap_or_default(),
+            &device_ids,
+            sheet_id.and_then(SheetId::parse),
+        );
+        self.store.save_shown(&shown)
     }
 }

@@ -379,7 +379,7 @@ mod tests {
             panic!("not approved");
         };
         assert!(matches!(
-            pairing.finish_joining(PIN, &shown).unwrap(),
+            pairing.finish_joining(PIN, &shown.approval_id).unwrap(),
             FinishOutcome::Finished(_)
         ));
 

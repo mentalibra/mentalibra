@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use mentalibra_household::{
-    dialog::{DeviceSummary, HouseholdSummary, ShareableHouseholdInvitation},
+    dialog::{DeviceSummary, ShareableHouseholdInvitation},
     pairing_interactors::{
         ConfirmOutcome, FinishOutcome, JoinOutcome, PairingListeners, RemoveOutcome,
     },
@@ -110,11 +110,11 @@ pub fn finish_joining(
     app: AppHandle,
     interactors: State<'_, SharedInteractors>,
     pin: String,
-    household: HouseholdSummary,
+    approval_id: String,
 ) -> Result<FinishOutcome, String> {
     interactors
         .run(&app, |interactors| {
-            let outcome = interactors.pairing.finish_joining(&pin, &household)?;
+            let outcome = interactors.pairing.finish_joining(&pin, &approval_id)?;
             if matches!(outcome, FinishOutcome::Finished(_)) {
                 interactors.start_syncing();
             }
