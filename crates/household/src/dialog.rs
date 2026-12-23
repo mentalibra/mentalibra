@@ -35,6 +35,23 @@ pub struct RecoveryNotices {
     pub sheet_id: Option<String>,
 }
 
+/// Why devices do not stay in sync.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum SyncNoticeKind {
+    AppUpdateNeeded,
+    InvalidChanges,
+    SplitHistory,
+    UnusableKey,
+}
+
+/// A notice about syncing as the page shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SyncNoticeSummary {
+    pub kind: SyncNoticeKind,
+    /// Missing if no known device is concerned.
+    pub device_name: Option<String>,
+}
+
 /// A recovery sheet to print or copy by hand.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RecoverySheet {

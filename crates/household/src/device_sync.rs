@@ -3,14 +3,14 @@
 use std::sync::Arc;
 
 use mentalibra_core::household_document_mapper::HouseholdDocumentMapper;
-use mentalibra_store::keys::KeyedArea;
-use mentalibra_sync::sync_peer_provider::{SyncConnection, SyncPeerProvider};
+use mentalibra_sync::sync_peer_provider::{ExchangedAreas, SyncConnection, SyncPeerProvider};
 use tracing::warn;
 
 use crate::{
     area_changes::AreaChanges,
     family_key_rotation::FamilyKeyRotation,
     session::{OpenHousehold, Session},
+    sync_notices::{SyncNotice, SyncNotices},
     sync_rules::{SyncPartner, SyncRules},
 };
 
@@ -21,6 +21,7 @@ pub struct DeviceSync {
     peers: Arc<SyncPeerProvider>,
     area_changes: AreaChanges,
     rotation: FamilyKeyRotation,
+    notices: SyncNotices,
 }
 
 impl DeviceSync {
@@ -29,12 +30,14 @@ impl DeviceSync {
         peers: Arc<SyncPeerProvider>,
         area_changes: AreaChanges,
         rotation: FamilyKeyRotation,
+        notices: SyncNotices,
     ) -> Self {
         Self {
             session,
             peers,
             area_changes,
             rotation,
+            notices,
         }
     }
 
@@ -45,8 +48,8 @@ impl DeviceSync {
             return;
         };
         let areas = SyncRules::select_shared_areas(partner, open);
-        if let Ok(changed) = self.peers.exchange_areas(&partner.endpoint_key, areas) {
-            self.save(partner, changed);
+        if let Ok(exchanged) = self.peers.exchange_areas(&partner.endpoint_key, areas) {
+            self.save(partner, exchanged);
         }
     }
 
@@ -56,7 +59,9 @@ impl DeviceSync {
             return;
         };
         let areas = SyncRules::select_shared_areas(partner, open);
-        self.save(partner, self.peers.answer_exchange(connection, areas));
+        if let Ok(exchanged) = self.peers.answer_exchange(connection, areas) {
+            self.save(partner, exchanged);
+        }
     }
 
     fn read_authorized_household(&self, partner: &SyncPartner) -> Option<OpenHousehold> {
@@ -68,17 +73,28 @@ impl DeviceSync {
         (current == *partner).then_some(open)
     }
 
-    fn save(&self, partner: &SyncPartner, changed: Vec<KeyedArea>) {
+    fn save(&self, partner: &SyncPartner, exchanged: ExchangedAreas) {
         if self.read_authorized_household(partner).is_none() {
             return;
         }
-        for area in changed {
+        let sender = partner.device_id;
+        self.notices.forget(|notice| {
+            [
+                SyncNotice::InvalidChanges(sender),
+                SyncNotice::SplitHistory(sender),
+            ]
+            .contains(notice)
+        });
+        if !exchanged.split.is_empty() {
+            self.notices.add(SyncNotice::SplitHistory(sender));
+        }
+        for area in exchanged.changed {
             let family = self.session.read_locked_keyring().family_key.area_id;
             if area.document.area_id == family {
-                if let Err(error) = self.rotation.receive(area.document, partner.device_id) {
+                if let Err(error) = self.rotation.receive(area.document, sender) {
                     warn!("received family area was not saved: {error}");
                 }
-            } else if let Err(error) = self.area_changes.commit_received(area) {
+            } else if let Err(error) = self.area_changes.commit_received(area, sender) {
                 warn!("received changes were not saved: {error}");
             }
         }

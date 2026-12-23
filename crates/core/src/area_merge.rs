@@ -1,5 +1,7 @@
 //! Merging two versions of an area.
 
+use automerge::AutomergeError;
+
 use crate::household::AreaDocument;
 
 /// Why two versions of an area could not be merged.
@@ -7,6 +9,9 @@ use crate::household::AreaDocument;
 pub enum MergeProblem {
     /// The documents belong to different areas.
     DifferentAreas,
+    /// One device wrote two different changes in the same place of its
+    /// history. The versions can never be merged again.
+    Split,
     /// Automerge refused the other document's changes.
     Rejected(String),
 }
@@ -26,7 +31,10 @@ impl AreaMerge {
         }
         mine.document
             .merge(&mut other.document)
-            .map_err(|error| MergeProblem::Rejected(error.to_string()))?;
+            .map_err(|error| match error {
+                AutomergeError::DuplicateSeqNumber(..) => MergeProblem::Split,
+                other => MergeProblem::Rejected(other.to_string()),
+            })?;
         Ok(mine)
     }
 }
@@ -71,9 +79,6 @@ mod tests {
         let family = founding_documents().remove(0);
         let one = with_relay(family.clone(), "a");
         let other = with_relay(family, "b");
-        assert!(matches!(
-            AreaMerge::run(one, other),
-            Err(MergeProblem::Rejected(_))
-        ));
+        assert_eq!(AreaMerge::run(one, other).err(), Some(MergeProblem::Split));
     }
 }

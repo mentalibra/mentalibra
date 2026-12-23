@@ -38,6 +38,7 @@ use crate::{
     recovery_sheet_rules::RecoverySheetRules,
     session::Session,
     sheet_layout::SheetLayout,
+    sync_notices::SyncNotices,
     sync_queue::SyncQueue,
 };
 
@@ -93,14 +94,20 @@ impl RecoveryInteractors {
         folder: &Path,
         session: Session,
         sync_queue: SyncQueue,
+        notices: SyncNotices,
         rendezvous: RendezvousProvider,
         pending_join_approval: PendingJoinApproval,
         on_join_answer: Arc<dyn Fn(JoinAnswer) + Send + Sync>,
     ) -> Self {
         let areas = AreaStore::new(HouseholdFileProvider::new(folder));
         Self {
-            area_changes: AreaChanges::new(session.clone(), areas, sync_queue.clone()),
-            recovered_device: RecoveredDevice::new(folder, session.clone(), sync_queue),
+            area_changes: AreaChanges::new(
+                session.clone(),
+                areas,
+                sync_queue.clone(),
+                notices.clone(),
+            ),
+            recovered_device: RecoveredDevice::new(folder, session.clone(), sync_queue, notices),
             session,
             pending: PendingSheet::default(),
             rendezvous,
@@ -319,6 +326,7 @@ mod tests {
             device.folder.path(),
             session.clone(),
             unheard_queue(),
+            SyncNotices::default(),
             RendezvousProvider::new(),
             PendingJoinApproval::default(),
             Arc::new(|_| {}),
@@ -533,6 +541,7 @@ mod tests {
                 device.folder.path(),
                 session.clone(),
                 unheard_queue(),
+                SyncNotices::default(),
                 household_network,
                 PendingJoinApproval::default(),
                 Arc::new(|_| {}),
@@ -564,6 +573,7 @@ mod tests {
                 device.folder.path(),
                 session.clone(),
                 unheard_queue(),
+                SyncNotices::default(),
                 network,
                 pairing.pending_join_approval(),
                 on_join_answer,
@@ -782,6 +792,7 @@ mod tests {
                 device.folder.path(),
                 session,
                 unheard_queue(),
+                SyncNotices::default(),
                 household_network,
                 PendingJoinApproval::default(),
                 Arc::new(|_| {}),

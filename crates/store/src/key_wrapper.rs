@@ -2,7 +2,9 @@
 
 use ed25519_dalek::SigningKey;
 use hkdf::Hkdf;
-use mentalibra_core::household::{AreaId, RecoveryCode, RecoveryWrap, SheetId, Timestamp};
+use mentalibra_core::household::{
+    AreaId, DeviceId, Household, RecoveryCode, RecoveryWrap, SheetId, Timestamp,
+};
 use sha2::Sha256;
 use x25519_dalek::{PublicKey, SharedSecret, StaticSecret};
 use zeroize::Zeroizing;
@@ -38,6 +40,14 @@ pub struct NotForThisDevice;
 /// The code is from another recovery sheet, or the wrapped key was altered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WrongCode;
+
+/// Whose public keys a new key can be wrapped for. Some keys give the same
+/// shared secret to everybody, so wrapping for them would protect nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UsablePublicKeys {
+    pub devices: Vec<DeviceId>,
+    pub sheet: Option<SheetId>,
+}
 
 /// Wraps and unwraps area keys.
 #[derive(Debug)]
@@ -110,6 +120,24 @@ impl KeyWrapper {
         Self::seal_for_device(key, sealing_public_key, true)
     }
 
+    /// Looks at every device and the recovery sheet. Who gets a key is decided
+    /// elsewhere.
+    pub fn check_public_keys(household: &Household) -> UsablePublicKeys {
+        UsablePublicKeys {
+            devices: household
+                .devices
+                .iter()
+                .filter(|device| is_usable(&device.public_keys.sealing))
+                .map(|device| device.device_id)
+                .collect(),
+            sheet: household
+                .recovery
+                .as_ref()
+                .filter(|sheet| sheet.sealing_public_key.as_ref().is_some_and(is_usable))
+                .map(|sheet| sheet.sheet_id),
+        }
+    }
+
     fn seal_for_device(
         key: &AreaKey,
         sealing_public_key: &[u8; 32],
@@ -153,6 +181,18 @@ impl KeyWrapper {
             area_id: wrapped.area_id,
             version: wrapped.version,
             secret,
+        })
+    }
+
+    /// The first key that opens, with the device that wrapped it. One that
+    /// does not open never hides another one.
+    pub fn unwrap_first_usable(
+        wrapped_keys: &[(DeviceId, WrappedKey)],
+        sealing_secret: &Secret,
+    ) -> Option<(AreaKey, DeviceId)> {
+        wrapped_keys.iter().find_map(|(author, wrapped)| {
+            let key = Self::unwrap_with_device(wrapped, sealing_secret).ok()?;
+            Some((key, *author))
         })
     }
 
@@ -252,6 +292,13 @@ fn open_with_pin(context: &[u8], pin_key: &PinKey, wrapped: &PinWrappedKey) -> O
     })
 }
 
+/// Whether the shared secret depends on both sides.
+fn is_usable(public_key: &[u8; 32]) -> bool {
+    StaticSecret::from(draw_bytes::<32>())
+        .diffie_hellman(&PublicKey::from(*public_key))
+        .was_contributory()
+}
+
 /// Binds the purpose, the area and the version to a wrapped key.
 fn header(context: &[u8], area_id: AreaId, version: u32) -> Vec<u8> {
     [context, &area_id.to_bytes(), &version.to_be_bytes()].concat()
@@ -323,11 +370,15 @@ fn open_secret(
 
 #[cfg(test)]
 mod tests {
-    use mentalibra_core::household::CodeLine;
+    use mentalibra_core::{
+        household::{CodeLine, HouseholdDraft},
+        household_factory::HouseholdFactory,
+    };
 
     use super::*;
     use crate::{
-        keys::NewHouseholdKeys, pin_key_deriver::test_data::cheap_parameters,
+        keys::{DeviceSecrets, NewHouseholdKeys},
+        pin_key_deriver::test_data::cheap_parameters,
         secret_provider::SecretProvider,
     };
 
@@ -428,6 +479,59 @@ mod tests {
             change(&mut changed.wrapped);
             assert!(KeyWrapper::unlock_vault_key(&pin_key, &changed).is_err());
         }
+    }
+
+    #[test]
+    fn unusable_public_keys_are_left_out() {
+        let keys = SecretProvider::draw_new_household_keys();
+        let draft = HouseholdDraft {
+            household_name: "Test".into(),
+            member_name: "Alex".into(),
+            device_name: "Phone".into(),
+        };
+        let now = Timestamp { unix_millis: 0 };
+        let mut household = HouseholdFactory::create(&draft, &keys.ids, now);
+        let usable = UsablePublicKeys {
+            devices: vec![keys.ids.device_id],
+            sheet: None,
+        };
+        assert_eq!(KeyWrapper::check_public_keys(&household), usable);
+        let mut broken = household.devices[0].clone();
+        broken.device_id = DeviceId::from_bytes([9; 16]);
+        broken.public_keys.sealing = [0; 32];
+        household.devices.push(broken);
+        assert_eq!(KeyWrapper::check_public_keys(&household), usable);
+
+        let code = recovery_code();
+        let sheet = KeyWrapper::wrap_with_recovery_code(&code, &keys.family_key, now);
+        household.recovery = Some(sheet.clone());
+        let checked = KeyWrapper::check_public_keys(&household);
+        assert_eq!(checked.sheet, Some(sheet.sheet_id));
+        for unusable in [None, Some([0; 32])] {
+            household.recovery = Some(RecoveryWrap {
+                sealing_public_key: unusable,
+                ..sheet.clone()
+            });
+            assert_eq!(KeyWrapper::check_public_keys(&household), usable);
+        }
+    }
+
+    #[test]
+    fn unusable_key_does_not_hide_a_usable_one() {
+        let device = SecretProvider::draw_device_secrets();
+        let other = SecretProvider::draw_device_secrets();
+        let (one, two) = (DeviceId::from_bytes([1; 16]), DeviceId::from_bytes([2; 16]));
+        let key = SecretProvider::draw_personal_key();
+        let wrap = |secrets: &DeviceSecrets| {
+            KeyWrapper::wrap_for_device(&key, &secrets.public_keys().sealing)
+        };
+        let secret = &device.sealing;
+        let keys = [(one, wrap(&other)), (two, wrap(&device))];
+        let (opened, author) = KeyWrapper::unwrap_first_usable(&keys, secret).unwrap();
+        assert_same_key(&opened, &key);
+        assert_eq!(author, two);
+        assert!(KeyWrapper::unwrap_first_usable(&keys[..1], secret).is_none());
+        assert!(KeyWrapper::unwrap_first_usable(&[], secret).is_none());
     }
 
     #[test]

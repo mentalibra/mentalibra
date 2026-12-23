@@ -4,8 +4,9 @@ use std::{fmt, path::Path};
 
 use mentalibra_core::{
     area_merge::AreaMerge,
-    household::{AreaDocument, DeviceId, RecoveryCode},
+    household::{AreaDocument, DeviceId, FamilyKeyUpdate, Household, RecoveryCode},
     household_document_mapper::HouseholdDocumentMapper as Mapper,
+    received_area_rules::ReceivedAreaRules,
 };
 use mentalibra_store::{
     area_store::AreaStore,
@@ -20,12 +21,14 @@ use mentalibra_store::{
 };
 
 use crate::{
+    area_changes::AreaChanges,
     clock_provider::ClockProvider,
     family_key_update_factory::FamilyKeyUpdateFactory,
     family_keys::FamilyKeys,
     household_devices::HouseholdDevices,
-    key_rotation_rules::KeyRotationRules,
+    key_rotation_rules::{KeyRecipients, KeyRotationRules, KeyStep},
     session::Session,
+    sync_notices::{SyncNotice, SyncNotices},
     sync_queue::{SyncQueue, SyncTrigger},
 };
 
@@ -34,7 +37,6 @@ pub enum RotationProblem {
     Unavailable,
     RecoveryCodeRequired,
     WrongRecoveryCode,
-    InvalidUpdate,
     Save(SaveError),
 }
 
@@ -54,18 +56,37 @@ impl fmt::Display for RotationProblem {
             Self::WrongRecoveryCode => {
                 formatter.write_str("the code does not match the current recovery sheet")
             }
-            Self::InvalidUpdate => formatter.write_str("the family key update could not be opened"),
             Self::Save(error) => error.fmt(formatter),
         }
     }
 }
 
-#[derive(Debug)]
+/// What became of the family key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AdoptedKey {
+    /// This device uses the best key it can.
+    Current,
+    /// This device issued a new one.
+    Reissued,
+}
+
+/// Everything that decides about the family key.
+struct KeyState {
+    document: AreaDocument,
+    keyring: Keyring,
+    household: Household,
+    updates: Vec<FamilyKeyUpdate>,
+    recipients: KeyRecipients,
+}
+
+#[derive(Debug, Clone)]
 pub struct FamilyKeyRotation {
     session: Session,
     areas: AreaStore,
     keyrings: KeyringStore,
+    area_changes: AreaChanges,
     sync_queue: SyncQueue,
+    notices: SyncNotices,
 }
 
 impl FamilyKeyRotation {
@@ -74,27 +95,106 @@ impl FamilyKeyRotation {
         keystore: KeystoreProvider,
         session: Session,
         sync_queue: SyncQueue,
+        notices: SyncNotices,
     ) -> Self {
         let files = HouseholdFileProvider::new(folder);
+        let areas = AreaStore::new(files.clone());
         Self {
+            area_changes: AreaChanges::new(
+                session.clone(),
+                areas.clone(),
+                sync_queue.clone(),
+                notices.clone(),
+            ),
             session,
-            areas: AreaStore::new(files.clone()),
+            areas,
             keyrings: KeyringStore::new(files, KeyringProtector::new(keystore)),
             sync_queue,
+            notices,
         }
     }
 
-    /// The revocation and its key update are written into the same document.
+    /// Removes a device. The removal is saved first and holds even if the key
+    /// cannot be changed right now; [`FamilyKeyRotation::catch_up`] does that
+    /// later.
     pub fn run(
         &self,
         target: DeviceId,
         code: Option<&RecoveryCode>,
     ) -> Result<(), RotationProblem> {
         let saving = self.session.wait_for_saving();
+        self.save_removal(target, code)?;
+        // Always a new key, even if the last update left the device out: it may
+        // have got the key while joining.
+        if let Some(state) = self.read_key_state() {
+            self.replace_key(state);
+        }
+        drop(saving);
+        self.sync_queue.add(SyncTrigger::Changed);
+        Ok(())
+    }
+
+    /// Takes over a family document that another device sent, unless it breaks
+    /// what this device has, and then the key that counts from now on.
+    pub fn receive(&self, received: AreaDocument, sender: DeviceId) -> Result<(), SaveError> {
+        let saving = self.session.wait_for_saving();
+        let Some(open) = self.session.read_syncable_household() else {
+            return Ok(());
+        };
+        // The sync snapshot omits device-local vault fields. They must be kept.
+        let keyring = self.session.read_locked_keyring();
+        let own = open.into_family_area().document;
+        let current = Mapper::read_household(std::slice::from_ref(&own));
+        if !HouseholdDevices::is_active(&current, sender) {
+            return Ok(());
+        }
+        let checked = AreaMerge::run(own.clone(), received)
+            .map_err(|problem| SyncNotice::from((problem, sender)))
+            .and_then(|merged| {
+                ReceivedAreaRules::check_merged_area(&own, &merged)
+                    .map_err(|problem| SyncNotice::from((problem, sender)))?;
+                Ok(merged)
+            });
+        match checked {
+            Ok(document) => self.area_changes.save_received(document, keyring)?,
+            Err(notice) => {
+                self.notices.add(notice);
+                return Ok(());
+            }
+        }
+        let step = self.adopt_key();
+        drop(saving);
+        self.ask_for_sync(step);
+        Ok(())
+    }
+
+    /// Finishes a change of the key that was interrupted.
+    pub fn catch_up(&self) {
+        let saving = self.session.wait_for_saving();
+        let step = self.adopt_key();
+        drop(saving);
+        self.ask_for_sync(step);
+    }
+
+    /// Only a key of this device is news for the others. Otherwise two devices
+    /// would go on calling each other.
+    fn ask_for_sync(&self, step: AdoptedKey) {
+        if step == AdoptedKey::Reissued {
+            self.sync_queue.add(SyncTrigger::Changed);
+        }
+    }
+
+    /// Saves that the device is removed, still with the key of today. The
+    /// caller waited for saving.
+    fn save_removal(
+        &self,
+        target: DeviceId,
+        code: Option<&RecoveryCode>,
+    ) -> Result<(), RotationProblem> {
         let open = self.session.read_open_household();
         let keyring = open.keyring.clone();
-        let family = open.into_family_area();
-        let household = Mapper::read_household(std::slice::from_ref(&family.document));
+        let mut document = open.into_family_area().document;
+        let household = Mapper::read_household(std::slice::from_ref(&document));
         let removed = HouseholdDevices::remove(
             &household,
             keyring.device_id,
@@ -102,7 +202,6 @@ impl FamilyKeyRotation {
             ClockProvider::read_clock(),
         )
         .ok_or(RotationProblem::Unavailable)?;
-        let mut document = family.document;
         if let Some(sheet) = household
             .recovery
             .filter(|sheet| sheet.sealing_public_key.is_none())
@@ -113,90 +212,120 @@ impl FamilyKeyRotation {
             document = Mapper::write_recovery_wrap(document, &prepared);
         }
         let document = Mapper::write_device(document, &removed);
-        self.replace_key(document, keyring)?;
-        drop(saving);
-        self.sync_queue.add(SyncTrigger::Changed);
+        self.area_changes.save_received(document, keyring)?;
         Ok(())
     }
 
-    /// Merges the received family document and adopts its winning key.
-    pub fn receive(&self, received: AreaDocument, sender: DeviceId) -> Result<(), RotationProblem> {
-        let saving = self.session.wait_for_saving();
-        let Some(open) = self.session.read_syncable_household() else {
-            return Ok(());
+    /// Uses the family key that counts, or issues a new one if that key
+    /// reaches the wrong devices. Whatever cannot be used is noted, and this
+    /// device goes on with its key. The caller waited for saving.
+    fn adopt_key(&self) -> AdoptedKey {
+        let Some(state) = self.read_key_state() else {
+            return AdoptedKey::Current;
         };
-        // The sync snapshot omits device-local vault fields. Rotation must keep them.
+        let KeyState {
+            keyring,
+            household,
+            updates,
+            recipients,
+            ..
+        } = &state;
+        match KeyRotationRules::decide_key_step(updates, household, recipients, keyring) {
+            KeyStep::Keep => AdoptedKey::Current,
+            KeyStep::Reissue => self.replace_key(state),
+            KeyStep::Adopt {
+                newest_author,
+                wrapped_keys,
+            } => {
+                let secret = &keyring.device_secrets.sealing;
+                match KeyWrapper::unwrap_first_usable(&wrapped_keys, secret) {
+                    Some((key, author)) => {
+                        self.save_rotation(state.document, state.keyring, key, author);
+                    }
+                    None => self.notices.add(SyncNotice::UnusableKey(newest_author)),
+                }
+                AdoptedKey::Current
+            }
+        }
+    }
+
+    /// Looks at the open family area and notes whose public keys cannot be
+    /// used. `None` if it is not open.
+    fn read_key_state(&self) -> Option<KeyState> {
+        let open = self.session.read_syncable_household()?;
+        // The sync snapshot omits device-local vault fields. They must be kept.
         let keyring = self.session.read_locked_keyring();
-        let family = open.into_family_area();
-        let current = Mapper::read_household(std::slice::from_ref(&family.document));
-        if !HouseholdDevices::is_active(&current, sender) {
-            return Ok(());
-        }
-        let document = AreaMerge::run(family.document, received)
-            .map_err(|_| RotationProblem::InvalidUpdate)?;
+        let document = open.into_family_area().document;
         let household = Mapper::read_household(std::slice::from_ref(&document));
-        let updates = Mapper::read_family_key_updates(&document);
-        let still_active = HouseholdDevices::is_active(&household, keyring.device_id);
-        let selected = KeyRotationRules::select(&updates, &household).filter(|_| still_active);
-        if let Some(update) = selected {
-            if KeyRotationRules::needs_reissue(update, &household) {
-                self.replace_key(document, keyring)?;
-                drop(saving);
-                self.sync_queue.add(SyncTrigger::Changed);
-                return Ok(());
-            }
-            if KeyRotationRules::is_newer(update, &keyring, &household) {
-                let wrapped =
-                    KeyRotationRules::find_wrapped_key(update, document.area_id, keyring.device_id)
-                        .ok_or(RotationProblem::InvalidUpdate)?;
-                let key = KeyWrapper::unwrap_with_device(wrapped, &keyring.device_secrets.sealing)
-                    .map_err(|_| RotationProblem::InvalidUpdate)?;
-                return self.save_rotation(document, keyring, key, update.author);
-            }
+        let usable = KeyWrapper::check_public_keys(&household);
+        let recipients = KeyRotationRules::choose_recipients(&household, &usable);
+        self.notices
+            .forget(|notice| matches!(notice, SyncNotice::UnusableKey(_)));
+        for device_id in &recipients.left_out_devices {
+            self.notices.add(SyncNotice::UnusableKey(*device_id));
         }
-        let mut area = KeyedArea {
+        Some(KeyState {
+            updates: Mapper::read_family_key_updates(&document),
             document,
-            key: keyring.family_key.clone(),
-        };
-        self.areas.save_area(&mut area)?;
-        self.session.install_family_area(keyring, area.document);
-        Ok(())
+            keyring,
+            household,
+            recipients,
+        })
     }
 
-    fn replace_key(&self, document: AreaDocument, keyring: Keyring) -> Result<(), RotationProblem> {
-        let household = Mapper::read_household(std::slice::from_ref(&document));
-        if !HouseholdDevices::is_active(&household, keyring.device_id) {
-            return Err(RotationProblem::Unavailable);
-        }
-        let updates = Mapper::read_family_key_updates(&document);
-        let selected = KeyRotationRules::select(&updates, &household);
-        let version = KeyRotationRules::choose_next_version(selected, &keyring)
-            .ok_or(RotationProblem::InvalidUpdate)?;
-        let key = SecretProvider::draw_rotated_key(document.area_id, version);
+    fn replace_key(&self, state: KeyState) -> AdoptedKey {
+        let KeyState {
+            document,
+            keyring,
+            household,
+            updates,
+            recipients,
+        } = state;
         let author = keyring.device_id;
-        let update = FamilyKeyUpdateFactory::create(author, &key, &household)
-            .ok_or(RotationProblem::InvalidUpdate)?;
+        let newest = KeyRotationRules::select(&updates, &household, keyring.family_key.version);
+        let Some(version) = KeyRotationRules::choose_next_version(newest, &keyring) else {
+            let last_author = newest.map_or(author, |update| update.author);
+            self.notices.add(SyncNotice::UnusableKey(last_author));
+            return AdoptedKey::Current;
+        };
+        let key = SecretProvider::draw_rotated_key(document.area_id, version);
+        let update = FamilyKeyUpdateFactory::create(author, &key, &recipients);
         let document = Mapper::write_family_key_update(document, &update);
-        self.save_rotation(document, keyring, key, author)
+        if self.save_rotation(document, keyring, key, author) {
+            AdoptedKey::Reissued
+        } else {
+            AdoptedKey::Current
+        }
     }
 
+    /// Returns whether the key is in use. If not, the old one still is, and
+    /// the next [`FamilyKeyRotation::catch_up`] tries again.
     fn save_rotation(
         &self,
         document: AreaDocument,
         keyring: Keyring,
         key: AreaKey,
         author: DeviceId,
-    ) -> Result<(), RotationProblem> {
+    ) -> bool {
+        self.write_rotation(document, keyring, key, author)
+            .inspect_err(|error| tracing::warn!("the family key was not changed: {error}"))
+            .is_ok()
+    }
+
+    fn write_rotation(
+        &self,
+        document: AreaDocument,
+        keyring: Keyring,
+        key: AreaKey,
+        author: DeviceId,
+    ) -> Result<(), SaveError> {
         if keyring.pending_family_key.is_some() {
             // A previous write may have replaced the file before reporting a
             // directory sync error. Restore the published snapshot durably
             // before replacing either of the two staged keys.
-            let mut current = self
-                .session
-                .read_syncable_household()
-                .ok_or(RotationProblem::InvalidUpdate)?
-                .into_family_area();
-            self.areas.save_area(&mut current)?;
+            if let Some(open) = self.session.read_syncable_household() {
+                self.areas.save_area(&mut open.into_family_area())?;
+            }
         }
         let staged = FamilyKeys::add(keyring, key.clone(), author);
         self.keyrings.rewrite_keyring(&staged)?;
@@ -229,7 +358,6 @@ mod tests {
             RotationProblem::Unavailable,
             RotationProblem::RecoveryCodeRequired,
             RotationProblem::WrongRecoveryCode,
-            RotationProblem::InvalidUpdate,
         ]
         .iter()
         .map(ToString::to_string)
@@ -252,6 +380,7 @@ mod tests {
             device.keystore.clone(),
             original.clone(),
             unheard_queue(),
+            SyncNotices::default(),
         );
         let old = original.read_locked_keyring();
         let new =
@@ -283,5 +412,108 @@ mod tests {
 
         // Cleanup is itself durable.
         start(&new);
+    }
+    /// A founded household with another device that is still active.
+    fn rotation_with_two_devices() -> (TestDevice, FamilyKeyRotation, DeviceId) {
+        let device = TestDevice::new();
+        let session = Session::default();
+        let mut app = device.launch_app(&session);
+        app.create_household(&draft(), PIN).unwrap();
+        let rotation = FamilyKeyRotation::new(
+            device.folder.path(),
+            device.keystore.clone(),
+            session.clone(),
+            unheard_queue(),
+            SyncNotices::default(),
+        );
+        let mut area = session.read_open_household().into_family_area();
+        let household = Mapper::read_household(std::slice::from_ref(&area.document));
+        let mut other = household.devices[0].clone();
+        other.device_id = DeviceId::from_bytes([1; 16]);
+        area.document = Mapper::write_device(area.document, &other);
+        rotation.area_changes.commit(area).unwrap();
+        (device, rotation, other.device_id)
+    }
+
+    fn household_of(rotation: &FamilyKeyRotation) -> Household {
+        Mapper::read_household(&rotation.session.read_open_household().documents)
+    }
+
+    #[test]
+    fn a_removal_holds_without_the_new_key_which_follows_later() {
+        let (device, rotation, other) = rotation_with_two_devices();
+        rotation.save_removal(other, None).unwrap();
+
+        // The app ended before the key was changed.
+        let session = Session::default();
+        let mut app = device.launch_app(&session);
+        app.start();
+        app.unlock_app(PIN).unwrap();
+        let restarted = FamilyKeyRotation::new(
+            device.folder.path(),
+            device.keystore.clone(),
+            session.clone(),
+            unheard_queue(),
+            SyncNotices::default(),
+        );
+        assert!(!HouseholdDevices::is_active(
+            &household_of(&restarted),
+            other
+        ));
+        let version = || session.read_locked_keyring().family_key.version;
+        assert_eq!(version(), 1);
+
+        // Both keys are kept if the family file cannot be written.
+        let areas = device.folder.path().join("areas");
+        let backup = device.folder.path().join("saved-areas");
+        std::fs::rename(&areas, &backup).unwrap();
+        std::fs::write(&areas, b"in the way").unwrap();
+        restarted.catch_up();
+        assert_eq!(version(), 1);
+        assert!(session.read_locked_keyring().pending_family_key.is_some());
+        std::fs::remove_file(&areas).unwrap();
+        std::fs::rename(&backup, &areas).unwrap();
+
+        restarted.catch_up();
+        assert_eq!(version(), 2);
+        assert!(session.read_locked_keyring().pending_family_key.is_none());
+        restarted.catch_up();
+        assert_eq!(version(), 2, "only once");
+    }
+
+    #[test]
+    fn an_unusable_recovery_sheet_does_not_stop_a_removal() {
+        let (_device, rotation, other) = rotation_with_two_devices();
+        let mut area = rotation.session.read_open_household().into_family_area();
+        let code = crate::recovery_code_factory::RecoveryCodeFactory::create(
+            &SecretProvider::draw_recovery_digits(),
+        );
+        let mut sheet =
+            KeyWrapper::wrap_with_recovery_code(&code, &area.key, ClockProvider::read_clock());
+        sheet.sealing_public_key = Some([0; 32]);
+        area.document = Mapper::write_recovery_wrap(area.document, &sheet);
+        rotation.area_changes.commit(area).unwrap();
+        rotation.run(other, None).unwrap();
+        assert!(!HouseholdDevices::is_active(
+            &household_of(&rotation),
+            other
+        ));
+        let version = || rotation.session.read_locked_keyring().family_key.version;
+        assert_eq!(version(), 2);
+        rotation.catch_up();
+        assert_eq!(version(), 2, "the sheet does not count as missing");
+    }
+
+    #[test]
+    fn a_locked_app_without_a_readable_household_has_nothing_to_catch_up() {
+        let device = TestDevice::new();
+        let rotation = FamilyKeyRotation::new(
+            device.folder.path(),
+            device.keystore.clone(),
+            Session::default(),
+            unheard_queue(),
+            SyncNotices::default(),
+        );
+        rotation.catch_up();
     }
 }

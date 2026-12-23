@@ -10,6 +10,7 @@ pub mod household;
 pub mod household_document_mapper;
 pub mod household_factory;
 pub mod load;
+pub mod received_area_rules;
 pub mod recovery_request_codec;
 pub mod recurrence_schedule;
 pub mod task;

@@ -37,6 +37,7 @@ use crate::{
     recovery_code_rules::RecoveryCodeRules,
     session::{OpenHousehold, Session},
     setup_rules::SetupRules,
+    sync_notices::SyncNotices,
     sync_queue::SyncQueue,
     waiting_request::WaitingRequest,
 };
@@ -152,6 +153,7 @@ impl PairingInteractors {
         session: Session,
         rendezvous: RendezvousProvider,
         sync_queue: SyncQueue,
+        notices: SyncNotices,
         listeners: PairingListeners,
     ) -> Self {
         let rendezvous = Arc::new(rendezvous);
@@ -170,12 +172,18 @@ impl PairingInteractors {
             pending_join_approval: PendingJoinApproval::default(),
             rendezvous,
             households: HouseholdStore::new(areas.clone(), keyrings),
-            area_changes: AreaChanges::new(session.clone(), areas, sync_queue.clone()),
+            area_changes: AreaChanges::new(
+                session.clone(),
+                areas,
+                sync_queue.clone(),
+                notices.clone(),
+            ),
             family_key_rotation: FamilyKeyRotation::new(
                 folder,
                 keystore,
                 session.clone(),
                 sync_queue,
+                notices,
             ),
             session,
             listeners,
@@ -691,11 +699,15 @@ mod tests {
                 HouseholdDocumentMapper::read_household(std::slice::from_ref(&area.document));
             let mut sheet = household.recovery.clone().unwrap();
             let updates = HouseholdDocumentMapper::read_family_key_updates(&area.document);
-            let (sheet_id, wrapped) = KeyRotationRules::select(&updates, &household)
-                .unwrap()
-                .recovery
-                .clone()
-                .unwrap();
+            let (sheet_id, wrapped) = KeyRotationRules::select(
+                &updates,
+                &household,
+                host.page.session.read_locked_keyring().family_key.version,
+            )
+            .unwrap()
+            .recovery
+            .clone()
+            .unwrap();
             assert_eq!(sheet_id, sheet.sheet_id);
             sheet.rotated_key = Some(wrapped);
             assert_eq!(sheet.sheet_id, legacy.sheet_id);
@@ -733,14 +745,8 @@ mod tests {
             Err(RotationProblem::Save(_))
         ));
         assert_eq!(host.page.show_devices().len(), 2);
-        // The keyring retains the staged key even when the file write fails.
-        assert!(
-            host.page
-                .session
-                .read_locked_keyring()
-                .pending_family_key
-                .is_some()
-        );
+        let keyring = host.page.session.read_locked_keyring();
+        assert!(keyring.pending_family_key.is_none(), "no key was drawn yet");
 
         std::fs::remove_file(&areas).unwrap();
         std::fs::rename(&backup, &areas).unwrap();

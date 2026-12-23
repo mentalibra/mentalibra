@@ -43,6 +43,8 @@ pub mod setup_interactors;
 pub mod setup_rules;
 pub mod sheet_layout;
 pub mod sync_interactors;
+mod sync_notice_mapping;
+pub mod sync_notices;
 pub mod sync_queue;
 pub mod sync_rules;
 mod vault_entry;
