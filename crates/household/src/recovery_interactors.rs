@@ -499,6 +499,12 @@ mod tests {
         }
 
         fn devices() -> (Household, NewDevice) {
+            devices_with(true)
+        }
+
+        /// With `locked`, the household device restarted and nobody typed
+        /// its PIN. Otherwise its private area stays open.
+        fn devices_with(locked: bool) -> (Household, NewDevice) {
             let (household_network, new_network) = loopback_devices();
             let (device, session) = founded();
             let mut sheets = recovery(&device, &session);
@@ -507,8 +513,14 @@ mod tests {
                 .verify_test_line(&test_line(&sheet.lines[0]))
                 .unwrap();
             let lines = sheet.lines.iter().map(|line| line.digits.clone()).collect();
-            let session = Session::default();
-            assert_eq!(device.launch_app(&session).start(), StartOutcome::Locked);
+            let session = if locked {
+                let session = Session::default();
+                assert_eq!(device.launch_app(&session).start(), StartOutcome::Locked);
+                session
+            } else {
+                assert!(session.is_private_area_open());
+                session
+            };
             let stranger = loopback_device_beside(&household_network);
             let page = RecoveryInteractors::new(
                 device.folder.path(),
@@ -601,6 +613,41 @@ mod tests {
             let first = household_of(&household.session);
             assert!(first.devices.iter().any(|device| device.name == "Tablet"));
             drop(new.device);
+        }
+
+        #[test]
+        fn an_open_private_area_of_a_person_with_the_same_name_never_arrives() {
+            let (household, new) = devices_with(false);
+            new.page
+                .restore_family_area(&household.lines, "Alex", "Tablet");
+            assert!(household.page.approve_by_recovery_sheet().is_some());
+            assert!(matches!(next(&new.answers), JoinAnswer::Approved(_)));
+            let approved = new.pairing.pending_join_approval().read_approval().unwrap();
+            assert_eq!(approved.documents.len(), 1);
+            let alex = household_of(&household.session)
+                .members
+                .into_iter()
+                .filter(|member| member.name == "Alex")
+                .count();
+            assert_eq!(alex, 2, "a new person, even with the same name");
+        }
+
+        #[test]
+        fn nobody_calls_the_address_of_a_replaced_sheet() {
+            let (household, new) = devices_with(false);
+            let mut sheets = recovery(&household._device, &household.session);
+            let sheet = sheets.create_recovery_sheet();
+            sheets
+                .verify_test_line(&test_line(&sheet.lines[0]))
+                .unwrap();
+            new.page
+                .restore_family_area(&household.lines, "Robin", "Tablet");
+            assert!(household.page.approve_by_recovery_sheet().is_none());
+            assert!(!matches!(
+                new.answers.try_recv(),
+                Ok(JoinAnswer::Approved(_))
+            ));
+            assert_eq!(household_of(&household.session).devices.len(), 1);
         }
 
         #[test]
