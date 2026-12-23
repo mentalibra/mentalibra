@@ -9,6 +9,7 @@ pub mod area_store;
 pub mod encryptor;
 pub mod household_file_provider;
 pub mod household_store;
+pub mod joining_ids;
 pub mod key_matcher;
 pub mod key_wrapper;
 pub mod keyring_codec;
