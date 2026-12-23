@@ -3,7 +3,7 @@
 use crate::{
     area_schema::{SCHEMA, SCHEMA_VERSION},
     household::AreaDocument,
-    household_document_mapper::{fixed_writes_in, highest_number_in, household_in},
+    household_document_mapper::{fixed_writes_in, highest_number_in},
 };
 
 /// Why a merged area must not be saved.
@@ -11,7 +11,7 @@ use crate::{
 pub enum ReceivedAreaProblem {
     /// A newer app wrote in a layout this one does not know.
     NewerApp,
-    /// A value that never changes was changed, or the household is unreadable.
+    /// A value that never changes was changed.
     Invalid,
 }
 
@@ -32,10 +32,8 @@ impl ReceivedAreaRules {
         if highest_number_in(&merged.document, SCHEMA) > Some(SCHEMA_VERSION) {
             return Err(ReceivedAreaProblem::NewerApp);
         }
-        let is_same = fixed_writes_in(&own.document) == fixed_writes_in(&merged.document);
-        let is_readable =
-            household_in(&own.document).is_some() == household_in(&merged.document).is_some();
-        if is_same && is_readable {
+        // The own version is readable, and only these values decide that.
+        if fixed_writes_in(&own.document) == fixed_writes_in(&merged.document) {
             Ok(())
         } else {
             Err(ReceivedAreaProblem::Invalid)
@@ -52,7 +50,8 @@ mod tests {
         area_codec::AreaCodec,
         area_merge::AreaMerge,
         area_schema::{
-            AREA_ID, HOUSEHOLD, ID, KIND, KIND_FAMILY, KIND_PRIVATE, MEMBER_ID, MEMBERS, NAME,
+            AREA_ID, FOUNDED_AT, HOUSEHOLD, ID, KIND, KIND_FAMILY, KIND_PRIVATE, MEMBER_ID,
+            MEMBERS, NAME,
         },
         household::StoreProblem,
         household_document_mapper::{HouseholdDocumentMapper, test_data::*},
@@ -128,16 +127,21 @@ mod tests {
             }
         }
         let other_id = "ab".repeat(16);
-        let changed = check(family(), |document| {
-            let household = household_entry(document);
-            document.put(&household, ID, other_id).unwrap();
-        });
-        assert_eq!(changed, INVALID);
-        let deleted = check(family(), |document| {
-            let household = household_entry(document);
-            document.delete(&household, ID).unwrap();
-        });
-        assert_eq!(deleted, INVALID);
+        for (key, other) in [
+            (ID, automerge::ScalarValue::from(other_id)),
+            (FOUNDED_AT, 5.into()),
+        ] {
+            let changed = check(family(), |document| {
+                let household = household_entry(document);
+                document.put(&household, key, other).unwrap();
+            });
+            assert_eq!(changed, INVALID, "{key} changed");
+            let deleted = check(family(), |document| {
+                let household = household_entry(document);
+                document.delete(&household, key).unwrap();
+            });
+            assert_eq!(deleted, INVALID, "{key} deleted");
+        }
     }
 
     #[test]
@@ -226,16 +230,43 @@ mod tests {
     }
 
     #[test]
-    fn an_unreadable_household_is_rejected() {
-        let renamed = |name: automerge::ScalarValue| {
-            check(family(), |document| {
-                let household = household_entry(document);
-                document.put(&household, NAME, name).unwrap();
-            })
-        };
-        assert_eq!(renamed("Another name".into()), Ok(()));
-        assert_eq!(renamed(5.into()), INVALID);
-        // Members are read one by one.
+    fn a_broken_name_does_not_make_the_household_unreadable() {
+        let mut own = family();
+        for name in [None, Some(automerge::ScalarValue::from(5))] {
+            let mut other = copy(&mut own);
+            let household = household_entry(&other.document);
+            match name {
+                Some(name) => other.document.put(&household, NAME, name).unwrap(),
+                None => other.document.delete(&household, NAME).unwrap(),
+            }
+            let mut merged = AreaMerge::run(own.clone(), other).unwrap();
+            assert_eq!(ReceivedAreaRules::check_merged_area(&own, &merged), Ok(()));
+            let saved = AreaCodec::encode_area(&mut merged);
+            let loaded = AreaCodec::decode_area(&saved).unwrap();
+            let household = HouseholdDocumentMapper::read_household(&[loaded]);
+            assert_eq!(household.name, "");
+            assert_eq!(household.household_id, ids().household_id);
+        }
+    }
+
+    #[test]
+    fn two_accepted_names_never_keep_devices_apart() {
+        // One device deletes the name it knows, the other one replaces it with
+        // something unreadable. Together there is no name left.
+        let mut start = family();
+        let (mut one, mut two) = (copy(&mut start), copy(&mut start));
+        let household = household_entry(&start.document);
+        one.document.delete(&household, NAME).unwrap();
+        two.document.put(&household, NAME, 5).unwrap();
+        for own in [&one, &two] {
+            let merged = AreaMerge::run(one.clone(), two.clone()).unwrap();
+            assert_eq!(ReceivedAreaRules::check_merged_area(own, &merged), Ok(()));
+        }
+    }
+
+    #[test]
+    fn members_may_be_missing() {
+        // They are read one by one.
         let without_members = check(family(), |document| {
             document.delete(ROOT, MEMBERS).unwrap();
         });

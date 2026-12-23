@@ -195,7 +195,9 @@ pub(crate) fn area_id_in(document: &AutoCommit) -> Option<AreaId> {
 /// for each value, with more than one entry if devices contradict each other.
 pub(crate) fn fixed_writes_in(document: &AutoCommit) -> Vec<Vec<ObjId>> {
     let household = child(document, &ROOT, schema::HOUSEHOLD);
-    let in_household = household.iter().map(|entry| (entry, schema::ID));
+    let in_household = household
+        .iter()
+        .flat_map(|entry| [schema::ID, schema::FOUNDED_AT].map(|key| (entry, key)));
     [
         schema::SCHEMA,
         schema::AREA_ID,
@@ -224,7 +226,9 @@ pub(crate) fn household_in(document: &AutoCommit) -> Option<Household> {
     let household = child(document, &ROOT, schema::HOUSEHOLD)?;
     Some(Household {
         household_id: HouseholdId::parse(&text(document, &household, schema::ID)?)?,
-        name: text(document, &household, schema::NAME)?,
+        // Whoever may rename the household can also break its name. That must
+        // not make everything else unreadable.
+        name: text(document, &household, schema::NAME).unwrap_or_default(),
         founded_at: Timestamp {
             unix_millis: number(document, &household, schema::FOUNDED_AT)?,
         },
