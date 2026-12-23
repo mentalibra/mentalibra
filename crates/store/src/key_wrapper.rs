@@ -92,6 +92,15 @@ impl KeyWrapper {
             .expect("legacy wrapping accepts all public keys")
     }
 
+    /// Whether keys wrapped for this public key would be secret: a key of
+    /// low order gives every sender the same shared secret.
+    pub fn accepts_sealing_key(sealing_public_key: &[u8; 32]) -> bool {
+        let ephemeral = StaticSecret::from(draw_bytes::<32>());
+        ephemeral
+            .diffie_hellman(&PublicKey::from(*sealing_public_key))
+            .was_contributory()
+    }
+
     /// Wraps a rotated key for a valid receiving device.
     pub fn wrap_rotated_key(key: &AreaKey, sealing_public_key: &[u8; 32]) -> Option<WrappedKey> {
         Self::seal_for_device(key, sealing_public_key, true)
@@ -330,6 +339,16 @@ mod tests {
         assert_eq!(public(&code), wrap.proof_public_key);
         let other = recovery_code();
         assert_ne!(public(&other), wrap.proof_public_key);
+    }
+
+    #[test]
+    fn sealing_keys_of_low_order_are_refused() {
+        assert!(!KeyWrapper::accepts_sealing_key(&[0; 32]));
+        let mut one = [0; 32];
+        one[0] = 1;
+        assert!(!KeyWrapper::accepts_sealing_key(&one));
+        let public = PublicKey::from(&StaticSecret::from(draw_bytes::<32>())).to_bytes();
+        assert!(KeyWrapper::accepts_sealing_key(&public));
     }
 
     #[test]
