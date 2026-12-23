@@ -132,7 +132,14 @@ pub(crate) mod test_data {
             .launch_app(&session)
             .create_household(&draft(), PIN)
             .unwrap();
-        let mut sheets = RecoveryInteractors::new(device.folder.path(), session, unheard_queue());
+        let mut sheets = RecoveryInteractors::new(
+            device.folder.path(),
+            session,
+            unheard_queue(),
+            mentalibra_sync::rendezvous_provider::RendezvousProvider::new(),
+            crate::pending_join_approval::PendingJoinApproval::default(),
+            std::sync::Arc::new(|_| {}),
+        );
         let printed = sheets.create_recovery_sheet();
         let line = printed.lines[0].clone();
         sheets

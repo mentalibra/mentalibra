@@ -625,6 +625,11 @@ pub mod test_data {
         let device = || RendezvousProvider::on(Network::Loopback(lookup.clone()));
         (device(), device())
     }
+
+    /// One more device that reaches the same ones as `beside`.
+    pub fn loopback_device_beside(beside: &RendezvousProvider) -> RendezvousProvider {
+        RendezvousProvider::on(beside.network.clone())
+    }
 }
 
 #[cfg(test)]
