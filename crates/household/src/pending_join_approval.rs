@@ -3,7 +3,9 @@
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use mentalibra_core::household::{AreaDocument, DeviceId, MemberId};
+use mentalibra_core::household::{
+    AreaDocument, DeviceId, DevicePublicKeys, MemberId, RecoveryCode,
+};
 use mentalibra_store::keys::{AreaKey, DeviceSecrets, JoiningDevice};
 
 /// A device that may join, with everything it was sent.
@@ -21,6 +23,8 @@ pub struct ApprovedDevice {
 #[derive(Debug, Default)]
 struct State {
     device: Option<JoiningDevice>,
+    /// Kept until the approval of a recovering device was checked.
+    code: Option<RecoveryCode>,
     approval: Option<ApprovedDevice>,
 }
 
@@ -36,8 +40,22 @@ impl PendingJoinApproval {
     pub fn hold_joining_device(&self, device: JoiningDevice) {
         *self.state() = State {
             device: Some(device),
+            ..State::default()
+        };
+    }
+
+    /// Replaces an earlier attempt with one that uses the recovery sheet.
+    pub fn hold_recovering_device(&self, device: JoiningDevice, code: RecoveryCode) {
+        *self.state() = State {
+            device: Some(device),
+            code: Some(code),
             approval: None,
         };
+    }
+
+    /// The code typed for the current attempt, until its approval is held.
+    pub fn read_recovery_code(&self) -> Option<RecoveryCode> {
+        self.state().code.clone()
     }
 
     /// The device as it asked to join.
@@ -48,6 +66,23 @@ impl PendingJoinApproval {
     /// Keeps the approval until the app PIN is chosen.
     pub fn hold_approval(&self, approval: ApprovedDevice) {
         self.state().approval = Some(approval);
+    }
+
+    /// Keeps the approval until the app PIN is chosen, but only if the
+    /// attempt that asked with these keys is still the current one. Checked
+    /// under the same lock, so that no new attempt or cancel slips in
+    /// between. The code is forgotten then.
+    pub fn hold_approval_for(&self, asked_as: &DevicePublicKeys, approval: ApprovedDevice) -> bool {
+        let mut state = self.state();
+        let is_current = state
+            .device
+            .as_ref()
+            .is_some_and(|device| device.request.public_keys == *asked_as);
+        if is_current {
+            state.approval = Some(approval);
+            state.code = None;
+        }
+        is_current
     }
 
     /// The approval, if there is one.
@@ -62,5 +97,68 @@ impl PendingJoinApproval {
 
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mentalibra_core::household::CodeLine;
+    use mentalibra_store::secret_provider::SecretProvider;
+
+    use super::*;
+    use crate::join_request_factory::JoinRequestFactory;
+
+    fn device() -> JoiningDevice {
+        JoinRequestFactory::create(SecretProvider::draw_device_secrets(), "Phone")
+    }
+
+    fn approval(device: &JoiningDevice) -> ApprovedDevice {
+        let keys = SecretProvider::draw_new_household_keys();
+        ApprovedDevice {
+            member_id: keys.ids.member_id,
+            device_id: keys.ids.device_id,
+            device_secrets: device.device_secrets.clone(),
+            family_key: keys.family_key,
+            personal_key: None,
+            documents: Vec::new(),
+        }
+    }
+
+    fn code() -> RecoveryCode {
+        RecoveryCode {
+            lines: vec![CodeLine {
+                line_number: 1,
+                digits: "1234".into(),
+            }],
+        }
+    }
+
+    #[test]
+    fn only_the_current_attempt_gets_its_approval() {
+        let pending = PendingJoinApproval::default();
+        let first = device();
+        assert!(!pending.hold_approval_for(&first.request.public_keys, approval(&first)));
+        pending.hold_recovering_device(first.clone(), code());
+        let second = device();
+        pending.hold_joining_device(second.clone());
+        assert!(pending.read_recovery_code().is_none(), "a new attempt");
+        assert!(!pending.hold_approval_for(&first.request.public_keys, approval(&first)));
+        assert!(pending.read_approval().is_none());
+        assert!(pending.hold_approval_for(&second.request.public_keys, approval(&second)));
+        assert!(pending.read_approval().is_some());
+    }
+
+    #[test]
+    fn the_code_is_kept_until_the_approval_is_held() {
+        let pending = PendingJoinApproval::default();
+        let device = device();
+        pending.hold_recovering_device(device.clone(), code());
+        assert_eq!(pending.read_recovery_code(), Some(code()));
+        assert!(pending.hold_approval_for(&device.request.public_keys, approval(&device)));
+        assert!(pending.read_recovery_code().is_none());
+        pending.hold_recovering_device(device, code());
+        pending.discard();
+        assert!(pending.read_recovery_code().is_none());
+        assert!(pending.read_joining_device().is_none());
     }
 }
