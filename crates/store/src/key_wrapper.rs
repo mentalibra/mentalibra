@@ -93,10 +93,11 @@ impl KeyWrapper {
     }
 
     /// Whether keys wrapped for this public key would be secret: a key of
-    /// low order gives every sender the same shared secret.
+    /// low order gives every sender the same shared secret. Any fixed scalar
+    /// tells: X25519 clamps it to a multiple of the cofactor, which turns
+    /// exactly the keys of low order into zero.
     pub fn accepts_sealing_key(sealing_public_key: &[u8; 32]) -> bool {
-        let ephemeral = StaticSecret::from(draw_bytes::<32>());
-        ephemeral
+        StaticSecret::from([1; 32])
             .diffie_hellman(&PublicKey::from(*sealing_public_key))
             .was_contributory()
     }
