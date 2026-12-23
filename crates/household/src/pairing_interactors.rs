@@ -71,6 +71,9 @@ pub enum JoinAnswer {
     Approved(HouseholdSummary),
     /// Turned away, or the connection broke. A new code is needed.
     Rejected,
+    /// Nobody of the household called in time (only with the recovery
+    /// sheet). Opening the app on one of its devices helps.
+    NotReachable,
 }
 
 /// What became of finishing with an app PIN.
@@ -273,6 +276,12 @@ impl PairingInteractors {
         }
     }
 
+    /// Shares the joining device with the recovery page, so that a device
+    /// recovered with the sheet finishes like an invited one.
+    pub fn pending_join_approval(&self) -> PendingJoinApproval {
+        self.pending_join_approval.clone()
+    }
+
     /// Saves the household on this device and opens it. Slow on purpose, like
     /// every use of the PIN.
     ///
@@ -366,7 +375,7 @@ fn receive_join_approval(
     }
 }
 
-fn summarize(documents: &[AreaDocument]) -> HouseholdSummary {
+pub(crate) fn summarize(documents: &[AreaDocument]) -> HouseholdSummary {
     HouseholdSummary::from(&HouseholdDocumentMapper::read_household(documents))
 }
 
