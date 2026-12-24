@@ -38,12 +38,14 @@ impl RecoveryNoticeInteractors {
     pub fn show_recovery_notices(&self) -> Result<RecoveryNotices, SaveError> {
         let open = self.session.read_open_household();
         let household = HouseholdDocumentMapper::read_household(&open.documents);
+        let access = self.session.read_known_devices().access;
         let Some(shown) = self.store.load_shown() else {
             self.store
-                .save_shown(&RecoveryNoticeRules::all_shown(&household))?;
+                .save_shown(&RecoveryNoticeRules::all_shown(&access, &household))?;
             return Ok(RecoveryNotices::default());
         };
         Ok(RecoveryNoticeRules::new_notices(
+            &access,
             &household,
             open.keyring.device_id,
             &shown,

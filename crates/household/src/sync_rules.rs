@@ -1,211 +1,218 @@
 //! Who gets which area.
 
-use mentalibra_core::household::{AreaId, Device, DeviceId, Household};
+use mentalibra_core::{
+    device_log::{DeviceState, HouseholdAccess},
+    household::DeviceId,
+};
 use mentalibra_store::{key_matcher::KeyMatcher, keys::KeyedArea};
 
-use crate::{household_devices::HouseholdDevices, session::OpenHousehold};
+use crate::{
+    household_devices::HouseholdDevices,
+    session::{KnownDevices, OpenHousehold},
+};
 
 /// Another device of the household.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SyncPartner {
     pub device_id: DeviceId,
     pub endpoint_key: [u8; 32],
-    /// The private areas of the member who uses it.
-    pub private_area_ids: Vec<AreaId>,
+    /// Whether the person who uses this device uses that one too.
+    pub is_own: bool,
 }
 
-/// Decides who this device syncs with, and what. Both sides apply the rules
-/// on their own.
+/// Decides who this device syncs with, and what, from the device log alone.
+/// Both sides apply the rules on their own.
 #[derive(Debug)]
 pub struct SyncRules;
 
 impl SyncRules {
-    /// Every device of the household except this one.
-    pub fn select_sync_partners(household: &Household, this_device: DeviceId) -> Vec<SyncPartner> {
-        household
+    /// Every active device of the household except this one. A device that is
+    /// not active itself has none.
+    pub fn select_sync_partners(
+        access: &HouseholdAccess,
+        this_device: DeviceId,
+    ) -> Vec<SyncPartner> {
+        let Some(own) = HouseholdDevices::find_active(access, this_device) else {
+            return Vec::new();
+        };
+        access
             .devices
             .iter()
-            .filter(|device| device.removal.is_none() && device.device_id != this_device)
-            .map(|device| describe_partner(household, device))
+            .filter(|device| device.state == DeviceState::Active)
+            .filter(|device| device.device_id != this_device)
+            .map(|device| SyncPartner {
+                device_id: device.device_id,
+                endpoint_key: device.public_keys.endpoint,
+                is_own: device.member_id == own.member_id,
+            })
             .collect()
     }
 
-    /// The device that proved this key, or `None` for a stranger.
+    /// The partner that proved this key, or `None` for a stranger.
     pub fn find_sync_partner(
-        household: &Household,
+        access: &HouseholdAccess,
+        this_device: DeviceId,
         endpoint_key: &[u8; 32],
     ) -> Option<SyncPartner> {
-        HouseholdDevices::find(household, endpoint_key)
-            .map(|device| describe_partner(household, device))
+        Self::select_sync_partners(access, this_device)
+            .into_iter()
+            .find(|partner| partner.endpoint_key == *endpoint_key)
     }
 
-    /// The family area for everybody, and a private one only for other
-    /// devices of its owner. Only open areas count.
+    /// The same, but `None` as well while no area may leave this device: if the
+    /// device log is not saved, or if a device wrote something about access
+    /// that this app does not know. It may be that somebody was removed.
+    pub fn find_area_partner(
+        known: &KnownDevices,
+        this_device: DeviceId,
+        endpoint_key: &[u8; 32],
+    ) -> Option<SyncPartner> {
+        let may_share = known.is_saved && known.access.blocked_by.is_empty();
+        Self::find_sync_partner(&known.access, this_device, endpoint_key).filter(|_| may_share)
+    }
+
+    /// The family area for everybody, and the private one only for other
+    /// devices of the same person. Only open areas count.
     pub fn select_shared_areas(partner: &SyncPartner, open: OpenHousehold) -> Vec<KeyedArea> {
         let family = open.keyring.family_key.area_id;
+        let private = open.keyring.personal_key_wrapped.area_id;
         let mut areas = KeyMatcher::match_keys_to_areas(open.documents, &open.area_keys);
         areas.retain(|area| {
             let area_id = area.document.area_id;
-            area_id == family || partner.private_area_ids.contains(&area_id)
+            area_id == family || (area_id == private && partner.is_own)
         });
         areas
     }
 }
 
-fn describe_partner(household: &Household, device: &Device) -> SyncPartner {
-    SyncPartner {
-        device_id: device.device_id,
-        endpoint_key: device.public_keys.endpoint,
-        private_area_ids: household
-            .areas
-            .iter()
-            .filter(|area| area.member_id == device.member_id)
-            .map(|area| area.area_id)
-            .collect(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use mentalibra_core::device_log::EntryId;
     use mentalibra_core::{
-        household::{
-            Area, DevicePublicKeys, HouseholdDraft, Member, MemberId, NewHouseholdIds, Timestamp,
-        },
-        household_document_mapper::HouseholdDocumentMapper,
-        household_factory::HouseholdFactory,
-    };
-    use mentalibra_store::{
-        key_wrapper::KeyWrapper,
-        keys::{NewHouseholdKeys, PinKey},
-        secret_provider::SecretProvider,
+        device_log::Ownership, household::AreaId, log_identifiers::LogIdentifiers,
     };
 
     use super::*;
+    use crate::{
+        session::Session,
+        setup_interactors::test_data::{PIN, TestDevice, draft},
+    };
 
-    const ROBIN: MemberId = MemberId::from_bytes([2; 16]);
-    const ROBINS_AREA: AreaId = AreaId::from_bytes([20; 16]);
-
-    fn device(number: u8, member_id: MemberId) -> Device {
-        Device {
-            device_id: DeviceId::from_bytes([number; 16]),
-            member_id,
-            removal: None,
-            joined_with_sheet: None,
-            name: format!("Device {number}"),
-            public_keys: DevicePublicKeys {
-                endpoint: [number; 32],
-                sealing: [number; 32],
-            },
-        }
+    /// The founder's phone, a laptop of the same person, and Robin's phone.
+    struct TestHousehold {
+        device: TestDevice,
+        session: Session,
+        laptop: [u8; 32],
+        robin: [u8; 32],
     }
 
-    /// The founder's phone and laptop, and a device of Robin.
-    fn household(ids: &NewHouseholdIds) -> Household {
-        let draft = HouseholdDraft {
-            household_name: "Sample household".into(),
-            member_name: "Alex".into(),
-            device_name: "Phone".into(),
+    fn household() -> TestHousehold {
+        let device = TestDevice::new();
+        let session = Session::default();
+        let mut app = device.launch_app(&session);
+        app.create_household(&draft(), PIN).unwrap();
+        let add = |ownership| {
+            let added = device.add_device(&session, ownership);
+            added.public_keys().endpoint
         };
-        let mut household =
-            HouseholdFactory::create(&draft, ids, EntryId([1; 32]), Timestamp { unix_millis: 0 });
-        household.members.push(Member {
-            member_id: ROBIN,
-            name: "Robin".into(),
-        });
-        household.areas.push(Area {
-            area_id: ROBINS_AREA,
-            member_id: ROBIN,
-        });
-        household.devices.push(device(3, ids.member_id));
-        household.devices.push(device(4, ROBIN));
-        household
-    }
-
-    fn open(keys: &NewHouseholdKeys) -> OpenHousehold {
-        let documents = HouseholdDocumentMapper::write_household(
-            keys.ids.family_area_id,
-            &household(&keys.ids),
-        );
-        // Robin's area never gets here, only the knowledge that it exists.
-        let documents = documents
-            .into_iter()
-            .filter(|area| area.area_id != ROBINS_AREA)
-            .collect();
-        OpenHousehold {
-            keyring: KeyWrapper::assemble_keyring(
-                &PinKey(keys.device_secrets.sealing.clone()),
-                SecretProvider::draw_pin_parameters(),
-                &keys.device_keys(),
-            ),
-            area_keys: vec![keys.family_key.clone(), keys.personal_key.clone()],
-            documents,
+        TestHousehold {
+            laptop: add(Ownership::OwnDevice),
+            robin: add(Ownership::NewPerson),
+            device,
+            session,
         }
     }
 
-    fn partner(household: &Household, endpoint: u8) -> SyncPartner {
-        SyncRules::find_sync_partner(household, &[endpoint; 32]).unwrap()
+    impl TestHousehold {
+        fn this_device(&self) -> DeviceId {
+            self.session.read_locked_keyring().device_id
+        }
+
+        fn partners(&self, of: DeviceId) -> Vec<SyncPartner> {
+            SyncRules::select_sync_partners(&self.session.read_known_devices().access, of)
+        }
+
+        fn find(&self, endpoint_key: &[u8; 32]) -> Option<SyncPartner> {
+            let access = self.session.read_known_devices().access;
+            SyncRules::find_sync_partner(&access, self.this_device(), endpoint_key)
+        }
+
+        fn shared_with(&self, endpoint_key: &[u8; 32]) -> Vec<AreaId> {
+            let open = self.session.read_open_household();
+            let partner = self.find(endpoint_key).unwrap();
+            SyncRules::select_shared_areas(&partner, open)
+                .into_iter()
+                .map(|area| area.document.area_id)
+                .collect()
+        }
     }
 
-    fn shared(partner: &SyncPartner, open: OpenHousehold) -> Vec<AreaId> {
-        SyncRules::select_shared_areas(partner, open)
-            .into_iter()
-            .map(|area| area.document.area_id)
-            .collect()
+    fn partner(endpoint_key: [u8; 32], is_own: bool) -> SyncPartner {
+        SyncPartner {
+            device_id: LogIdentifiers::device_id(&endpoint_key),
+            endpoint_key,
+            is_own,
+        }
     }
 
     #[test]
-    fn every_other_device_is_a_partner() {
-        let ids = SecretProvider::draw_new_household_keys().ids;
-        let household = household(&ids);
-        let partners = SyncRules::select_sync_partners(&household, ids.device_id);
+    fn every_other_active_device_is_a_partner() {
+        let home = household();
+        let mut expected = [partner(home.laptop, true), partner(home.robin, false)];
+        expected.sort_by_key(|partner| partner.device_id);
+        assert_eq!(home.partners(home.this_device()), expected);
+
+        let robin = partner(home.robin, false).device_id;
+        home.device.remove_device(&home.session, robin);
         assert_eq!(
-            partners,
-            [
-                SyncPartner {
-                    device_id: DeviceId::from_bytes([3; 16]),
-                    endpoint_key: [3; 32],
-                    private_area_ids: vec![ids.private_area_id],
-                },
-                SyncPartner {
-                    device_id: DeviceId::from_bytes([4; 16]),
-                    endpoint_key: [4; 32],
-                    private_area_ids: vec![ROBINS_AREA],
-                },
-            ]
+            home.partners(home.this_device()),
+            [partner(home.laptop, true)]
         );
+        assert_eq!(home.partners(robin), [], "it was removed itself");
     }
 
     #[test]
-    fn device_without_the_key_of_a_partner_is_a_stranger() {
-        let ids = SecretProvider::draw_new_household_keys().ids;
-        let household = household(&ids);
-        assert_eq!(
-            partner(&household, 4).device_id,
-            DeviceId::from_bytes([4; 16])
-        );
-        assert_eq!(SyncRules::find_sync_partner(&household, &[5; 32]), None);
+    fn only_the_key_of_a_partner_is_accepted() {
+        let home = household();
+        assert_eq!(home.find(&home.robin), Some(partner(home.robin, false)));
+        assert_eq!(home.find(&[5; 32]), None);
+        let secrets = home.session.read_locked_keyring().device_secrets;
+        assert_eq!(home.find(&secrets.public_keys().endpoint), None, "itself");
+    }
+
+    #[test]
+    fn no_areas_while_the_log_is_unsaved_or_unclear() {
+        let home = household();
+        let known = home.session.read_known_devices();
+        let find = |known: &KnownDevices, key: &[u8; 32]| {
+            SyncRules::find_area_partner(known, home.this_device(), key)
+        };
+        assert_eq!(find(&known, &home.laptop), home.find(&home.laptop));
+        assert_eq!(find(&known, &[5; 32]), None);
+        let mut unsaved = known.clone();
+        unsaved.is_saved = false;
+        assert_eq!(find(&unsaved, &home.laptop), None);
+        let mut unclear = known;
+        unclear.access.blocked_by.insert(home.this_device());
+        assert_eq!(find(&unclear, &home.laptop), None);
     }
 
     #[test]
     fn private_area_goes_only_to_devices_of_its_owner() {
-        let keys = SecretProvider::draw_new_household_keys();
-        let household = household(&keys.ids);
-        let (family, private) = (keys.ids.family_area_id, keys.ids.private_area_id);
-        assert_eq!(
-            shared(&partner(&household, 3), open(&keys)),
-            [family, private]
-        );
-        assert_eq!(shared(&partner(&household, 4), open(&keys)), [family]);
+        let home = household();
+        let ring = home.session.read_locked_keyring();
+        let (family, private) = (ring.family_key.area_id, ring.personal_key_wrapped.area_id);
+        assert_eq!(home.shared_with(&home.laptop), [family, private]);
+        assert_eq!(home.shared_with(&home.robin), [family]);
+        home.session.forget_private_area();
+        assert_eq!(home.shared_with(&home.laptop), [family]);
     }
 
     #[test]
-    fn closed_private_area_is_not_shared() {
-        let keys = SecretProvider::draw_new_household_keys();
-        let family = keys.ids.family_area_id;
-        let mut open = open(&keys);
-        open.area_keys.retain(|key| key.area_id == family);
-        open.documents.retain(|area| area.area_id == family);
-        assert_eq!(shared(&partner(&household(&keys.ids), 3), open), [family]);
+    fn an_area_that_nobody_knows_is_never_shared() {
+        let home = household();
+        let mut open = home.session.read_open_household();
+        open.keyring.personal_key_wrapped.area_id = AreaId::from_bytes([1; 16]);
+        let laptop = home.find(&home.laptop).unwrap();
+        assert_eq!(SyncRules::select_shared_areas(&laptop, open).len(), 1);
     }
 }

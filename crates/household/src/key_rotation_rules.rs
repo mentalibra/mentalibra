@@ -7,7 +7,7 @@ use mentalibra_core::household::{
 };
 use mentalibra_store::{key_wrapper::UsablePublicKeys, keys::Keyring};
 
-use crate::{household_devices::HouseholdDevices, recovery_sheet_rules::RecoverySheetRules};
+use crate::recovery_sheet_rules::RecoverySheetRules;
 
 /// An update further ahead than this does not count, so that nobody drives the
 /// versions to their end in one step. Honest devices never get there.
@@ -67,7 +67,7 @@ impl KeyRotationRules {
         recipients: &KeyRecipients,
         keyring: &Keyring,
     ) -> KeyStep {
-        if !HouseholdDevices::is_active(household, keyring.device_id) {
+        if !is_active(household, keyring.device_id) {
             return KeyStep::Keep;
         }
         let countable = Self::order(updates, household, keyring.family_key.version);
@@ -138,7 +138,7 @@ impl KeyRotationRules {
     ) -> Vec<&'a FamilyKeyUpdate> {
         let mut countable: Vec<_> = updates
             .iter()
-            .filter(|update| HouseholdDevices::is_active(household, update.author))
+            .filter(|update| is_active(household, update.author))
             .filter(|update| update.version.saturating_sub(own_version) <= MOST_VERSIONS_AHEAD)
             .collect();
         countable.sort_by_key(|update| (Reverse(update.version), update.author));
@@ -150,7 +150,7 @@ impl KeyRotationRules {
     pub fn is_newer(update: &FamilyKeyUpdate, keyring: &Keyring, household: &Household) -> bool {
         let Some(author) = keyring
             .family_key_author
-            .filter(|author| HouseholdDevices::is_active(household, *author))
+            .filter(|author| is_active(household, *author))
         else {
             return true;
         };
@@ -197,6 +197,12 @@ impl KeyRotationRules {
             .map_or(keyring.family_key.version, |update| update.version)
             .checked_add(1)
     }
+}
+
+/// Whether the device belongs to the household and was not removed.
+fn is_active(household: &Household, device_id: DeviceId) -> bool {
+    let mut devices = household.devices.iter();
+    devices.any(|device| device.device_id == device_id && device.removal.is_none())
 }
 
 #[cfg(test)]

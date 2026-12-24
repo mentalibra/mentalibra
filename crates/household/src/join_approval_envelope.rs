@@ -144,6 +144,7 @@ fn read_known_devices(sealed: &SealedJoinApproval) -> Option<KnownDevices> {
         log,
         decisions,
         access,
+        is_saved: true,
     })
 }
 
@@ -234,6 +235,7 @@ mod tests {
             log,
             decisions,
             access,
+            is_saved: true,
         };
         let device = Device {
             device_id: id_of(new),

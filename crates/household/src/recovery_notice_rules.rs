@@ -1,6 +1,9 @@
 //! Which notices about the recovery sheet are new on this device.
 
-use mentalibra_core::household::{DeviceId, Household, SheetId};
+use mentalibra_core::{
+    device_log::HouseholdAccess,
+    household::{DeviceId, Household, SheetId},
+};
 use mentalibra_store::shown_notice_store::ShownNotices;
 
 use crate::{dialog::RecoveryNotices, household_devices::HouseholdDevices};
@@ -13,6 +16,7 @@ impl RecoveryNoticeRules {
     /// Joins with the sheet that were not shown yet, and whether another
     /// device confirmed a sheet since. This device's own doings are no news.
     pub fn new_notices(
+        access: &HouseholdAccess,
         household: &Household,
         this_device: DeviceId,
         shown: &ShownNotices,
@@ -23,7 +27,7 @@ impl RecoveryNoticeRules {
                 .iter()
                 .any(|seen| seen.to_string() == device_id)
         };
-        let sheet_joins = HouseholdDevices::list(household, this_device)
+        let sheet_joins = HouseholdDevices::list(access, household, this_device)
             .into_iter()
             .filter(|device| {
                 device.joined_with_sheet_at.is_some()
@@ -63,9 +67,9 @@ impl RecoveryNoticeRules {
     }
 
     /// Everything there is now counts as shown.
-    pub fn all_shown(household: &Household) -> ShownNotices {
+    pub fn all_shown(access: &HouseholdAccess, household: &Household) -> ShownNotices {
         ShownNotices {
-            sheet_joins: household
+            sheet_joins: access
                 .devices
                 .iter()
                 .filter(|device| device.joined_with_sheet.is_some())
@@ -82,6 +86,8 @@ mod tests {
         AreaId, Device, DevicePublicKeys, HouseholdId, Member, MemberId, RecoveryWrap, SheetJoin,
         Timestamp,
     };
+
+    use crate::setup_interactors::test_data::access_of;
 
     use super::*;
 
@@ -135,16 +141,25 @@ mod tests {
         }
     }
 
+    fn access(household: &Household) -> HouseholdAccess {
+        access_of(&household.devices)
+    }
+
     const ME: DeviceId = DeviceId::from_bytes([1; 16]);
 
     #[test]
     fn a_join_shows_until_it_was_read() {
         let household = household();
-        let notices = RecoveryNoticeRules::new_notices(&household, ME, &ShownNotices::default());
+        let notices = RecoveryNoticeRules::new_notices(
+            &access(&household),
+            &household,
+            ME,
+            &ShownNotices::default(),
+        );
         assert_eq!(notices.sheet_joins.len(), 1);
         assert_eq!(notices.sheet_joins[0].device_name, "Device 2");
-        let shown = RecoveryNoticeRules::all_shown(&household);
-        let later = RecoveryNoticeRules::new_notices(&household, ME, &shown);
+        let shown = RecoveryNoticeRules::all_shown(&access(&household), &household);
+        let later = RecoveryNoticeRules::new_notices(&access(&household), &household, ME, &shown);
         assert!(later.sheet_joins.is_empty());
         assert!(!later.sheet_replaced);
     }
@@ -152,7 +167,7 @@ mod tests {
     #[test]
     fn only_what_was_shown_counts_as_read() {
         let mut household = household();
-        let shown = RecoveryNoticeRules::all_shown(&household);
+        let shown = RecoveryNoticeRules::all_shown(&access(&household), &household);
         household.devices.push(device(3, true));
         household.recovery = Some(sheet(10, 3));
         let marked = RecoveryNoticeRules::mark_shown(
@@ -160,7 +175,8 @@ mod tests {
             &[DeviceId::from_bytes([2; 16])],
             Some(SheetId::from_bytes([9; 16])),
         );
-        let notices = RecoveryNoticeRules::new_notices(&household, ME, &marked);
+        let notices =
+            RecoveryNoticeRules::new_notices(&access(&household), &household, ME, &marked);
         assert_eq!(notices.sheet_joins.len(), 1);
         assert_eq!(notices.sheet_joins[0].device_name, "Device 3");
         assert!(notices.sheet_replaced);
@@ -170,6 +186,7 @@ mod tests {
     fn an_own_join_is_no_news() {
         let household = household();
         let notices = RecoveryNoticeRules::new_notices(
+            &access(&household),
             &household,
             DeviceId::from_bytes([2; 16]),
             &ShownNotices::default(),
@@ -180,17 +197,28 @@ mod tests {
     #[test]
     fn only_a_sheet_of_another_device_counts_as_replaced() {
         let mut household = household();
-        let shown = RecoveryNoticeRules::all_shown(&household);
+        let shown = RecoveryNoticeRules::all_shown(&access(&household), &household);
         household.recovery = Some(sheet(10, 3));
-        assert!(RecoveryNoticeRules::new_notices(&household, ME, &shown).sheet_replaced);
+        assert!(
+            RecoveryNoticeRules::new_notices(&access(&household), &household, ME, &shown)
+                .sheet_replaced
+        );
         household.recovery = Some(sheet(10, 1));
-        assert!(!RecoveryNoticeRules::new_notices(&household, ME, &shown).sheet_replaced);
+        assert!(
+            !RecoveryNoticeRules::new_notices(&access(&household), &household, ME, &shown)
+                .sheet_replaced
+        );
     }
 
     #[test]
     fn without_a_record_of_a_sheet_nothing_counts_as_replaced() {
         let household = household();
-        let notices = RecoveryNoticeRules::new_notices(&household, ME, &ShownNotices::default());
+        let notices = RecoveryNoticeRules::new_notices(
+            &access(&household),
+            &household,
+            ME,
+            &ShownNotices::default(),
+        );
         assert!(!notices.sheet_replaced);
     }
 }

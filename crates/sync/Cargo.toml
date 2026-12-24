@@ -29,7 +29,7 @@ postcard.workspace = true
 serde.workspace = true
 sha2.workspace = true
 thiserror = "2"
-tokio = { version = "1.54", features = ["io-util", "rt-multi-thread", "sync", "time"] }
+tokio = { version = "1.54", features = ["io-util", "macros", "rt-multi-thread", "sync", "time"] }
 tracing = "0.1"
 
 [dev-dependencies]

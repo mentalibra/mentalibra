@@ -11,7 +11,9 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::household::{DeviceId, DevicePublicKeys, MemberId, SheetId, Timestamp};
+use crate::household::{
+    DeviceId, DevicePublicKeys, DeviceRemoval, MemberId, SheetId, SheetJoin, Timestamp,
+};
 
 /// Names an entry by the hash of its bytes.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -167,7 +169,12 @@ pub struct DeviceAccess {
     pub public_keys: DevicePublicKeys,
     /// Missing for the device that founded the household.
     pub added_by: Option<DeviceId>,
+    /// Only for display, like every time in the log.
+    pub added_at: Timestamp,
+    pub joined_with_sheet: Option<SheetJoin>,
     pub state: DeviceState,
+    /// Only for a device in the state [`DeviceState::Removed`].
+    pub removal: Option<DeviceRemoval>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

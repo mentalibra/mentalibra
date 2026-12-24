@@ -167,6 +167,12 @@ export const messages = {
       "This device and “{device}” can no longer be brought into line. Everything on this device is still there.",
     noticeUnusableKey:
       "A key from or for “{device}” cannot be used. Syncing goes on. If you do not know this device, remove it under “Devices”.",
+    noticeNewerEntries:
+      "“{device}” uses a newer version of Mentalibra. Please update Mentalibra on this device. Until then, nothing is synced.",
+    noticeManyEntries:
+      "“{device}” changes your device list very often. If you do not know why, remove it under “Devices”.",
+    noticeThisDeviceRemoved:
+      "This device no longer belongs to your household. Everything on it is still there, but it does not sync any more.",
     noticeUnusableSheet:
       "Your recovery sheet does not work any more. Please create a new one as soon as you can.",
     noticeUnknownDevice: "unknown device",
@@ -218,11 +224,17 @@ export const messages = {
     turnAway: "Turn away",
     removeDevice: "Remove device",
     confirmDeviceRemoval: "Remove this device from the household?",
+    removeDevices: "Remove {count} devices",
+    ownCompanions:
+      "Devices that joined through it and belong to the same person:",
+    otherCompanions:
+      "Devices of others that joined through it. Select those you do not know:",
+    selectWholePerson: "Select all devices of this person",
+    addedBy: "added by",
+    devicesRemoved: "Devices removed.",
+    deviceRemovalUnavailable:
+      "Nothing was removed: one of the devices is already gone, or this device was removed itself.",
     cancelDeviceRemoval: "Cancel",
-    upgradeRecoverySheet:
-      "Enter the five lines from your existing recovery sheet once so it still works after removing this device.",
-    recoveryCodeLine: "Line",
-    wrongRecoveryCode: "The code does not match your current recovery sheet.",
     deviceRemoved: "Device removed.",
     deviceRemovalFailed: "The device removal could not be saved.",
     deviceAdded: "The device now belongs to your household.",
@@ -468,6 +480,12 @@ export const messages = {
       "Dieses Gerät und „{device}“ lassen sich nicht mehr abgleichen. Auf diesem Gerät ist noch alles da.",
     noticeUnusableKey:
       "Ein Schlüssel von oder für „{device}“ ist nicht nutzbar. Der Abgleich läuft weiter. Falls du dieses Gerät nicht kennst, entferne es unter „Geräte“.",
+    noticeNewerEntries:
+      "„{device}“ nutzt eine neuere Version von Mentalibra. Bitte aktualisiere Mentalibra auf diesem Gerät. Bis dahin wird nichts abgeglichen.",
+    noticeManyEntries:
+      "„{device}“ ändert eure Geräteliste sehr oft. Falls du nicht weißt, warum, entferne es unter „Geräte“.",
+    noticeThisDeviceRemoved:
+      "Dieses Gerät gehört nicht mehr zum Haushalt. Auf ihm ist noch alles da, aber es gleicht nicht mehr ab.",
     noticeUnusableSheet:
       "Euer Notfallblatt funktioniert nicht mehr. Erstelle bitte bald ein neues.",
     noticeUnknownDevice: "unbekanntes Gerät",
@@ -519,12 +537,16 @@ export const messages = {
     turnAway: "Ablehnen",
     removeDevice: "Gerät entfernen",
     confirmDeviceRemoval: "Dieses Gerät aus dem Haushalt entfernen?",
+    removeDevices: "{count} Geräte entfernen",
+    ownCompanions: "Darüber beigetretene Geräte derselben Person:",
+    otherCompanions:
+      "Darüber beigetretene Geräte anderer. Wähle aus, was du nicht kennst:",
+    selectWholePerson: "Alle Geräte dieser Person auswählen",
+    addedBy: "hinzugefügt von",
+    devicesRemoved: "Geräte entfernt.",
+    deviceRemovalUnavailable:
+      "Nichts wurde entfernt: Eines der Geräte ist schon weg, oder dieses Gerät wurde selbst entfernt.",
     cancelDeviceRemoval: "Abbrechen",
-    upgradeRecoverySheet:
-      "Gib einmal die fünf Zeilen deines vorhandenen Notfallblatts ein. So bleibt das Blatt nach dem Entfernen dieses Geräts gültig.",
-    recoveryCodeLine: "Zeile",
-    wrongRecoveryCode:
-      "Der Code stimmt nicht mit deinem aktuellen Notfallblatt überein.",
     deviceRemoved: "Gerät entfernt.",
     deviceRemovalFailed:
       "Das Entfernen des Geräts konnte nicht gespeichert werden.",

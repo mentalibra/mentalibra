@@ -1,7 +1,8 @@
-//! The one way for every change this device makes to the device log.
+//! The one way for every change to the device log, from this device or another
+//! one.
 
 use mentalibra_core::{
-    device_log::{LogChange, VerifiedEntry},
+    device_log::{LogChange, SignedEntry, VerifiedEntry},
     device_log_merge::DeviceLogMerge,
     device_log_rules::DeviceLogRules,
 };
@@ -54,6 +55,7 @@ impl DeviceLogChanges {
             log,
             decisions,
             access,
+            ..
         } = self.session.read_known_devices();
         let keyring = self.session.read_locked_keyring();
         let is_possible = changes.iter().all(|change| {
@@ -77,8 +79,39 @@ impl DeviceLogChanges {
             log,
             decisions,
             access,
+            is_saved: true,
         });
         Ok(())
+    }
+
+    /// Adds what another device sent, as far as it is valid. Whatever it says
+    /// counts at once, even if it cannot be saved. Saves also what could not
+    /// be saved earlier.
+    ///
+    /// # Panics
+    /// If no household is held yet.
+    pub fn receive(&self, entries: Vec<SignedEntry>) -> Result<(), SaveError> {
+        // Slow with many entries, so nobody waits for it.
+        let verified: Vec<VerifiedEntry> = entries
+            .into_iter()
+            .filter_map(|entry| MessageSigner::verify_entry(entry).ok())
+            .collect();
+        let _saving = self.session.wait_for_saving();
+        let known = self.session.read_known_devices();
+        let count = known.log.entries.len();
+        let log = DeviceLogMerge::add(known.log, verified);
+        if log.entries.len() == count && known.is_saved {
+            return Ok(());
+        }
+        let access = DeviceLogRules::decide_access(&log, &known.decisions);
+        let saved = self.store.save_log(&log);
+        self.session.install_known_devices(KnownDevices {
+            log,
+            decisions: known.decisions,
+            access,
+            is_saved: saved.is_ok(),
+        });
+        saved
     }
 }
 
@@ -100,10 +133,7 @@ mod tests {
         device_log::{DeviceState, Ownership},
         log_identifiers::LogIdentifiers,
     };
-    use mentalibra_store::{
-        household_file_provider::HouseholdFileProvider, keyring_protector::KeyringProtector,
-        keys::DeviceSecrets, secret_provider::SecretProvider,
-    };
+    use mentalibra_store::{keys::DeviceSecrets, secret_provider::SecretProvider};
 
     use super::*;
     use crate::setup_interactors::test_data::*;
@@ -115,11 +145,7 @@ mod tests {
             .launch_app(&session)
             .create_household(&draft(), PIN)
             .unwrap();
-        let store = DeviceLogStore::new(
-            HouseholdFileProvider::new(device.folder.path()),
-            KeyringProtector::new(device.keystore.clone()),
-        );
-        let changes = DeviceLogChanges::new(session.clone(), store);
+        let changes = device.log_changes(&session);
         (device, session, changes)
     }
 
@@ -198,5 +224,68 @@ mod tests {
         fs::remove_dir(&file).unwrap();
         changes.write(vec![addition]).unwrap();
         assert_eq!(known_after_a_restart(&device), session.read_known_devices());
+    }
+
+    /// What another device of the household would send. The other one knows
+    /// more than this one: it added a device.
+    fn sent_by_another(device: &TestDevice, session: &Session) -> (Session, Vec<SignedEntry>) {
+        let other = Session::default();
+        let mut app = device.launch_app(&other);
+        app.start();
+        app.unlock_app(PIN).unwrap();
+        let elsewhere = TestDevice::new();
+        let store = elsewhere.log_changes(&other);
+        let secrets = SecretProvider::draw_device_secrets();
+        let addition = adding(session, &secrets, secrets.public_keys().sealing);
+        store.write(vec![addition]).unwrap();
+        let entries = other.read_known_devices().log.entries.into_values();
+        let entries = entries.map(|entry| entry.signed).collect();
+        (other, entries)
+    }
+
+    #[test]
+    fn received_entries_count_and_are_saved() {
+        let (device, session, changes) = founded();
+        let (other, entries) = sent_by_another(&device, &session);
+        let mut altered = entries.clone();
+        for entry in &mut altered {
+            entry.signature[0] ^= 1;
+        }
+        let before = session.read_known_devices();
+        changes.receive(altered.clone()).unwrap();
+        assert_eq!(session.read_known_devices(), before);
+
+        changes.receive([altered, entries].concat()).unwrap();
+        assert_eq!(session.read_known_devices(), other.read_known_devices());
+        assert_eq!(known_after_a_restart(&device), other.read_known_devices());
+    }
+
+    #[test]
+    fn received_entries_count_even_if_they_cannot_be_saved() {
+        let (device, session, changes) = founded();
+        let (other, entries) = sent_by_another(&device, &session);
+        let file = device.folder.path().join("devices");
+        fs::remove_file(&file).unwrap();
+        fs::create_dir(&file).unwrap();
+        assert!(changes.receive(entries).is_err());
+        let known = session.read_known_devices();
+        assert_eq!(known.access, other.read_known_devices().access);
+        assert!(!known.is_saved);
+        assert!(changes.receive(Vec::new()).is_err(), "still not");
+
+        fs::remove_dir(&file).unwrap();
+        changes.receive(Vec::new()).unwrap();
+        assert!(session.read_known_devices().is_saved);
+        assert_eq!(known_after_a_restart(&device), other.read_known_devices());
+    }
+
+    #[test]
+    fn nothing_is_written_if_nothing_is_new() {
+        let (device, session, changes) = founded();
+        let entries = session.read_known_devices().log.entries.into_values();
+        let entries = entries.map(|entry| entry.signed).collect();
+        fs::remove_file(device.folder.path().join("devices")).unwrap();
+        changes.receive(entries).unwrap();
+        assert!(!device.folder.path().join("devices").exists());
     }
 }

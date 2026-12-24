@@ -15,6 +15,13 @@ pub enum SyncNotice {
     SplitHistory(DeviceId),
     /// A family key of this device, or for it, cannot be used.
     UnusableKey(DeviceId),
+    /// This device wrote something about access that this app does not know.
+    /// Until an update no area is shared.
+    NewerEntries(DeviceId),
+    /// This device fills the device log without end.
+    ManyEntries(DeviceId),
+    /// The household goes on without this device.
+    ThisDeviceRemoved,
     /// The recovery sheet cannot open the family key any more.
     UnusableSheet,
 }

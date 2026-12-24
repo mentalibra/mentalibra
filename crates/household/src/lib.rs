@@ -6,6 +6,7 @@ mod check_digit;
 pub mod clock_provider;
 mod device_factory;
 pub mod device_log_changes;
+mod device_notice_rules;
 pub mod device_sync;
 pub mod dialog;
 pub mod family_key_rotation;

@@ -57,7 +57,7 @@ pub fn run() {
             pairing::join_with_code,
             pairing::reject_join,
             pairing::show_devices,
-            pairing::remove_device,
+            pairing::remove_devices,
             private::lock_private_area,
             private::open_private_area,
             recovery::advise_new_sheet,

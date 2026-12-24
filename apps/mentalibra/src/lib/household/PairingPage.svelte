@@ -9,11 +9,12 @@
   import {
     inviteOwnDevice,
     invitePerson,
-    removeDevice,
+    removeDevices,
     showDevices,
     type DeviceSummary,
     type Invitation,
   } from "./pairing.ts";
+  import RemovalView from "./RemovalView.svelte";
   import type { HouseholdSummary } from "./setup.ts";
 
   let { household }: { household: HouseholdSummary } = $props();
@@ -25,15 +26,14 @@
   let notice = $state<MessageKey | null>(null);
   let busy = $state(false);
   let removalTarget = $state<string | null>(null);
-  let needsRecoveryCode = $state(false);
-  let recoveryLines = $state(["", "", "", "", ""]);
 
   function cancelRemoval() {
     removalTarget = null;
-    needsRecoveryCode = false;
-    recoveryLines = ["", "", "", "", ""];
     notice = null;
   }
+
+  const inviterName = (device: DeviceSummary) =>
+    devices.find((other) => other.device_id === device.added_by)?.device_name;
 
   async function invite(create: () => Promise<Invitation>) {
     if (busy) return;
@@ -48,22 +48,20 @@
     }
   }
 
-  async function confirmRemoval(deviceId: string) {
+  async function confirmRemoval(deviceIds: string[]) {
     if (busy) return;
     busy = true;
     notice = null;
     try {
-      const outcome = await removeDevice(
-        deviceId,
-        needsRecoveryCode ? [...recoveryLines] : null,
-      );
+      const outcome = await removeDevices(deviceIds);
       if (outcome.kind === "Removed") {
         devices = outcome.value;
         cancelRemoval();
-        notice = "deviceRemoved";
+        notice = deviceIds.length > 1 ? "devicesRemoved" : "deviceRemoved";
       } else {
-        needsRecoveryCode = true;
-        if (outcome.kind === "WrongRecoveryCode") notice = "wrongRecoveryCode";
+        devices = await showDevices();
+        removalTarget = null;
+        notice = "deviceRemovalUnavailable";
       }
     } catch {
       notice = "deviceRemovalFailed";
@@ -96,41 +94,19 @@
               device.joined_with_sheet_at.unix_millis,
             ).toLocaleDateString(locale)}
           </small>
+        {:else if inviterName(device)}
+          <small>{t(locale, "addedBy")} {inviterName(device)}</small>
         {/if}
         {#if device.is_this_device}
           <em>{t(locale, "thisDeviceMark")}</em>
         {:else if removalTarget === device.device_id}
-          <p>{t(locale, "confirmDeviceRemoval")}</p>
-          {#if needsRecoveryCode}
-            <p>{t(locale, "upgradeRecoverySheet")}</p>
-            <div class="recovery-lines">
-              {#each recoveryLines as line, index (index)}
-                <label>
-                  {t(locale, "recoveryCodeLine")}
-                  {index + 1}
-                  <input
-                    type="password"
-                    inputmode="numeric"
-                    autocomplete="off"
-                    disabled={busy}
-                    value={line}
-                    oninput={(event) =>
-                      (recoveryLines[index] = event.currentTarget.value)}
-                  />
-                </label>
-              {/each}
-            </div>
-          {/if}
-          <button
-            disabled={busy ||
-              (needsRecoveryCode && recoveryLines.some((line) => !line.trim()))}
-            onclick={() => confirmRemoval(device.device_id)}
-          >
-            {t(locale, "removeDevice")}
-          </button>
-          <button class="quiet" disabled={busy} onclick={cancelRemoval}>
-            {t(locale, "cancelDeviceRemoval")}
-          </button>
+          <RemovalView
+            {devices}
+            target={device}
+            {busy}
+            onremove={confirmRemoval}
+            oncancel={cancelRemoval}
+          />
         {:else}
           <button
             class="quiet"
@@ -210,21 +186,8 @@
     opacity: 0.8;
   }
 
-  .recovery-lines {
-    display: grid;
-    gap: 0.5rem;
-    margin-bottom: 0.75rem;
-  }
-
-  .recovery-lines label {
-    display: grid;
-    grid-template-columns: max-content minmax(0, 1fr);
-    gap: 0.75rem;
-    align-items: center;
-  }
-
-  .recovery-lines input {
-    min-width: 0;
+  small {
+    display: block;
   }
 
   em {

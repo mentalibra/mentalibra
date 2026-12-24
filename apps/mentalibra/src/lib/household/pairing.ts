@@ -7,8 +7,13 @@ import type { HouseholdSummary, InputProblem } from "./setup.ts";
 export type DeviceSummary = {
   device_id: string;
   device_name: string;
+  /** The same for every device of one person. */
+  member_id: string;
   member_name: string;
   is_this_device: boolean;
+  /** Missing for the first device of the household. */
+  added_by: string | null;
+  added_at: { unix_millis: number };
   /** Joined with the recovery sheet, without anybody confirming it. */
   joined_with_sheet_at: { unix_millis: number } | null;
 };
@@ -64,13 +69,12 @@ export const showDevices = () => invoke<DeviceSummary[]>("show_devices");
 
 export type RemoveOutcome =
   | { kind: "Removed"; value: DeviceSummary[] }
-  | { kind: "RecoveryCodeRequired" }
-  | { kind: "WrongRecoveryCode" };
+  /** One of them is gone already, or this device was removed itself. */
+  | { kind: "Unavailable" };
 
-export const removeDevice = (
-  deviceId: string,
-  recoveryLines: string[] | null,
-) => invoke<RemoveOutcome>("remove_device", { deviceId, recoveryLines });
+/** All or none. Rejects if that could not be saved. */
+export const removeDevices = (deviceIds: string[]) =>
+  invoke<RemoveOutcome>("remove_devices", { deviceIds });
 
 export const inviteOwnDevice = () => invoke<Invitation>("invite_own_device");
 

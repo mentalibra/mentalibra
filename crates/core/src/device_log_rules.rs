@@ -6,17 +6,15 @@
 //! takes away the ground its author stands on. Then only the person can tell
 //! who is right. New entries alone never make a device active again.
 
-use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
-    mem,
-};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::{
     device_log::{
         DeviceAccess, DeviceLog, DeviceState, DisputedRemoval, EntryId, HouseholdAccess, LogChange,
         LogEntry, LogSheet, Ownership, RemovalDecisions,
     },
-    household::{DeviceId, DevicePublicKeys, MemberId},
+    device_log_order::DeviceLogOrder,
+    household::{DeviceId, DevicePublicKeys, DeviceRemoval, MemberId, SheetJoin},
     log_identifiers::LogIdentifiers,
 };
 
@@ -192,7 +190,7 @@ impl<'a> History<'a> {
             decisions,
         };
         let mut devices: HashMap<DeviceId, usize> = HashMap::new();
-        let order = sort_parents_first(log);
+        let order = DeviceLogOrder::sort(log);
         let positions: HashMap<EntryId, usize> =
             order.iter().enumerate().map(|(at, id)| (*id, at)).collect();
         for entry_id in &order {
@@ -502,18 +500,60 @@ impl<'a> History<'a> {
                     ),
                     _ => return None,
                 };
+                let added_at = entry.entry.written_at;
+                let state_now = state.of(device)?;
                 let access = DeviceAccess {
                     device_id: *device_id,
                     member_id: entry.added?.1,
                     name: name.clone(),
                     public_keys: *public_keys,
                     added_by,
-                    state: state.of(device)?,
+                    added_at,
+                    joined_with_sheet: match entry.entry.change {
+                        LogChange::DeviceAdded {
+                            ownership: Ownership::WithSheet(sheet_id),
+                            ..
+                        } => Some(SheetJoin {
+                            sheet_id,
+                            joined_at: added_at,
+                        }),
+                        _ => None,
+                    },
+                    state: state_now,
+                    removal: (state_now == DeviceState::Removed)
+                        .then(|| self.find_removal(device, state))
+                        .flatten(),
                 };
                 Some((*device_id, access))
             })
             .collect();
         devices.into_values().collect()
+    }
+
+    /// The first removal that names the device, or else one that took away the
+    /// ground on which it was added.
+    fn find_removal(&self, device: usize, state: &State) -> Option<DeviceRemoval> {
+        // Each device with the addition it wrote on the way to the first one.
+        let mut open = vec![(device, None)];
+        let mut seen = BTreeSet::new();
+        while let Some((device, added)) = open.pop() {
+            if !seen.insert(device) {
+                continue;
+            }
+            let takes_ground = |removal: &&usize| {
+                added.is_none_or(|added| !self.entries[**removal].before.contains(added))
+            };
+            if let Some(removal) = state.removed_by[device].iter().find(takes_ground) {
+                let entry = &self.entries[*removal];
+                return Some(DeviceRemoval {
+                    removed_at: entry.entry.written_at,
+                    removed_by: self.find_member(entry.author, state)?,
+                });
+            }
+            let added_by = state.added_by[device].iter();
+            open.extend(added_by.map(|added| (self.entries[*added].author, Some(*added))));
+        }
+        None
     }
 
     fn list_disputed(&self, state: &State) -> Vec<DisputedRemoval> {
@@ -540,41 +580,10 @@ fn public_keys_in(entry: &LogEntry) -> Option<&DevicePublicKeys> {
     }
 }
 
-/// Every entry after its parents. Where that leaves a choice, the smaller
-/// identifier comes first, so that every device gets the same order.
-fn sort_parents_first(log: &DeviceLog) -> Vec<EntryId> {
-    let mut children: HashMap<EntryId, Vec<EntryId>> = HashMap::new();
-    let mut missing: HashMap<EntryId, usize> = HashMap::new();
-    let mut ready = BTreeSet::new();
-    for (entry_id, entry) in &log.entries {
-        let parents = &entry.entry.parents;
-        missing.insert(*entry_id, parents.len());
-        for parent in parents {
-            children.entry(*parent).or_default().push(*entry_id);
-        }
-        if parents.is_empty() {
-            ready.insert(*entry_id);
-        }
-    }
-    let mut order = Vec::with_capacity(log.entries.len());
-    while !ready.is_empty() {
-        for entry_id in mem::take(&mut ready) {
-            order.push(entry_id);
-            for child in children.remove(&entry_id).unwrap_or_default() {
-                let count = missing.get_mut(&child).expect("every entry was counted");
-                *count -= 1;
-                if *count == 0 {
-                    ready.insert(child);
-                }
-            }
-        }
-    }
-    order
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::household::Timestamp;
     use crate::log_test_data::{
         Dice, TestLog, adding, device_id, endpoint, founding, removing, sheet, state_of,
     };
@@ -628,6 +637,81 @@ mod tests {
         assert!(access.disputed.is_empty());
         assert!(access.blocked_by.is_empty());
         assert_eq!(access.valid_sheet, None);
+    }
+
+    #[test]
+    fn devices_come_with_when_and_how_they_joined_and_left() {
+        let mut log = TestLog::with_devices(3);
+        let made = log.write(0, &[2], LogChange::SheetReplaced(sheet(1)));
+        let added = log.write(
+            1,
+            &[made],
+            adding(3, Ownership::WithSheet(sheet(1).sheet_id)),
+        );
+        let own = log.write(3, &[added], adding(4, Ownership::OwnDevice));
+        let first = log.write(2, &[own], removing(&[0]));
+        // Does not know what the device 3 added.
+        let second = log.write(1, &[added], removing(&[3]));
+        log.write(1, &[first, second], removing(&[3]));
+        let access = log.access();
+        let find = |device| {
+            let mut devices = access.devices.iter();
+            devices
+                .find(|found| found.device_id == device_id(device))
+                .unwrap()
+        };
+        let time = |at: usize| Timestamp {
+            unix_millis: at as i64,
+        };
+        let removal = |at: usize, author: u8| {
+            Some(DeviceRemoval {
+                removed_at: time(at),
+                removed_by: LogIdentifiers::member_id(&endpoint(author)),
+            })
+        };
+        assert_eq!(find(0).added_at, time(0));
+        assert_eq!(find(1).removal, None);
+        assert_eq!(find(1).joined_with_sheet, None);
+        assert_eq!(
+            find(3).joined_with_sheet,
+            Some(SheetJoin {
+                sheet_id: sheet(1).sheet_id,
+                joined_at: time(added),
+            })
+        );
+        assert_eq!(find(4).added_at, time(own));
+        assert_eq!(find(4).joined_with_sheet, None);
+        assert_eq!(find(0).removal, removal(first, 2));
+        assert_eq!(find(3).removal, removal(second, 1));
+        assert_eq!(find(4).state, DeviceState::Removed, "nobody knew it");
+        assert_eq!(find(4).removal, removal(second, 1));
+    }
+
+    #[test]
+    fn a_device_that_waits_for_an_answer_has_no_removal() {
+        let mut log = TestLog::with_devices(3);
+        log.write(1, &[2], removing(&[2]));
+        log.write(2, &[2], removing(&[1]));
+        let access = log.access();
+        assert!(access.devices.iter().all(|device| device.removal.is_none()));
+    }
+
+    #[test]
+    fn a_removal_that_knew_the_addition_is_not_why_a_device_left() {
+        let mut log = TestLog::with_devices(3);
+        let added = log.write(1, &[2], adding(3, Ownership::NewPerson));
+        let known = log.write(2, &[added], removing(&[1]));
+        log.write(0, &[known], removing(&[1]));
+        let hiding = log.write(0, &[2], removing(&[1]));
+        let access = log.access();
+        let device = access.devices.iter();
+        let left = device
+            .clone()
+            .find(|d| d.device_id == device_id(3))
+            .unwrap();
+        assert_eq!(left.state, DeviceState::Removed);
+        let removed_at = left.removal.unwrap().removed_at.unix_millis;
+        assert_eq!(removed_at, hiding as i64);
     }
 
     #[test]

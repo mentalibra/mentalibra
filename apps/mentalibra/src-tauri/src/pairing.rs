@@ -39,17 +39,14 @@ pub fn show_devices(
 }
 
 #[tauri::command(async)]
-pub fn remove_device(
+pub fn remove_devices(
     app: AppHandle,
     interactors: State<'_, SharedInteractors>,
-    device_id: String,
-    recovery_lines: Option<Vec<String>>,
+    device_ids: Vec<String>,
 ) -> Result<RemoveOutcome, String> {
     interactors
         .run(&app, |interactors| {
-            interactors
-                .pairing
-                .remove_device(&device_id, recovery_lines)
+            interactors.pairing.remove_devices(&device_ids)
         })
         .map_err(|error| error.to_string())
 }

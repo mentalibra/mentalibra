@@ -206,6 +206,7 @@ impl SetupInteractors {
             log,
             decisions,
             access,
+            is_saved: true,
         })
     }
 }
@@ -229,20 +230,26 @@ fn found_device_log(
         log,
         decisions,
         access,
+        is_saved: true,
     }
 }
 
 /// A device with made-up data, also for the tests of other interactors.
 #[cfg(test)]
 pub(crate) mod test_data {
+    use std::collections::BTreeSet;
+
     use ed25519_dalek::{Signer, SigningKey};
     use mentalibra_core::{
-        device_log::{DeviceState, JoinConsent, JoinOffer, Ownership, Signature},
+        device_log::{
+            DeviceAccess, DeviceState, HouseholdAccess, JoinConsent, JoinOffer, LogChange,
+            Ownership, Signature, SignedEntry,
+        },
         device_log_codec::DeviceLogCodec,
-        household::AreaDocument,
+        household::{AreaDocument, Device, DeviceId},
     };
     use mentalibra_store::{
-        keys::{DeviceKeys, Keyring, Secret},
+        keys::{DeviceKeys, DeviceSecrets, Keyring, Secret},
         keystore_provider::test_data::memory_keystore,
     };
     use mentalibra_sync::rendezvous_provider::RendezvousProvider;
@@ -250,6 +257,8 @@ pub(crate) mod test_data {
 
     use super::*;
     use crate::{
+        device_log_changes::DeviceLogChanges,
+        log_entry_factory::LogEntryFactory,
         pairing_interactors::{PairingInteractors, PairingListeners},
         private_interactors::PrivateInteractors,
         sync_notices::SyncNotices,
@@ -319,10 +328,88 @@ pub(crate) mod test_data {
         }
     }
 
+    impl TestDevice {
+        pub fn log_changes(&self, session: &Session) -> DeviceLogChanges {
+            let store = DeviceLogStore::new(
+                HouseholdFileProvider::new(self.folder.path()),
+                KeyringProtector::new(self.keystore.clone()),
+            );
+            DeviceLogChanges::new(session.clone(), store)
+        }
+
+        /// Lets a new device in by the device log alone.
+        pub fn add_device(&self, session: &Session, ownership: Ownership) -> DeviceSecrets {
+            let secrets = SecretProvider::draw_device_secrets();
+            let keys = secrets.public_keys();
+            let offer = offer(session, ownership);
+            let consent = consent_with(&offer, &secrets.endpoint, keys.sealing);
+            let addition =
+                LogEntryFactory::create_addition("Another device", keys, ownership, consent);
+            self.log_changes(session).write(vec![addition]).unwrap();
+            secrets
+        }
+
+        pub fn remove_device(&self, session: &Session, device_id: DeviceId) {
+            let removal = LogEntryFactory::create_removal(&[device_id]);
+            self.log_changes(session).write(removal).unwrap();
+        }
+    }
+
+    /// Whatever a changed app on this device could write, signed by it.
+    pub fn forge_entry(session: &Session, change: LogChange) -> SignedEntry {
+        let secrets = session.read_locked_keyring().device_secrets;
+        let log = session.read_known_devices().log;
+        let author = secrets.public_keys().endpoint;
+        let kind = match change {
+            LogChange::Unknown { kind } => Some(u8::try_from(kind).unwrap()),
+            _ => None,
+        };
+        let change = kind.map_or(change, |_| LogChange::EntriesCombined);
+        let now = Timestamp { unix_millis: 1 };
+        let mut entries = LogEntryFactory::create(&log, vec![change], author, now);
+        let mut entry = entries.pop().unwrap();
+        entry.affects_access = true;
+        let mut bytes = DeviceLogCodec::encode_entry(&entry).unwrap();
+        if let Some(kind) = kind {
+            // Behind the anchor, the author and the parents.
+            bytes[1 + 32 + 32 + 1 + 32 * entry.parents.len()] = kind;
+        }
+        let message = [b"mentalibra/device-log/1".as_slice(), &bytes].concat();
+        let signature = SigningKey::from_bytes(secrets.endpoint.expose()).sign(&message);
+        SignedEntry {
+            bytes,
+            signature: signature.to_bytes(),
+        }
+    }
+
     /// What a device that just founded a household knows.
     pub fn known_devices() -> KnownDevices {
         let keys = SecretProvider::draw_new_household_keys();
         found_device_log(&draft(), &keys, Timestamp { unix_millis: 1 })
+    }
+
+    /// A device log that says exactly this. Nobody added anybody.
+    pub fn access_of(devices: &[Device]) -> HouseholdAccess {
+        let devices = devices.iter().map(|device| DeviceAccess {
+            device_id: device.device_id,
+            member_id: device.member_id,
+            name: device.name.clone(),
+            public_keys: device.public_keys,
+            added_by: None,
+            added_at: Timestamp { unix_millis: 0 },
+            joined_with_sheet: device.joined_with_sheet,
+            state: match device.removal {
+                None => DeviceState::Active,
+                Some(_) => DeviceState::Removed,
+            },
+            removal: device.removal,
+        });
+        HouseholdAccess {
+            devices: devices.collect(),
+            valid_sheet: None,
+            disputed: Vec::new(),
+            blocked_by: BTreeSet::new(),
+        }
     }
 
     /// The offer of the device in `session`.

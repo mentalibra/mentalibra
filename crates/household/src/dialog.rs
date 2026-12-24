@@ -16,8 +16,13 @@ pub struct DeviceSummary {
     /// Hexadecimal, as the page hands it back to remove the device.
     pub device_id: String,
     pub device_name: String,
+    /// The same for every device of one person.
+    pub member_id: String,
     pub member_name: String,
     pub is_this_device: bool,
+    /// The device that let it in. Missing for the first one of the household.
+    pub added_by: Option<String>,
+    pub added_at: Timestamp,
     /// When it joined with the recovery sheet, without anybody confirming it.
     pub joined_with_sheet_at: Option<Timestamp>,
 }
@@ -42,6 +47,9 @@ pub enum SyncNoticeKind {
     InvalidChanges,
     SplitHistory,
     UnusableKey,
+    NewerEntries,
+    ManyEntries,
+    ThisDeviceRemoved,
     UnusableSheet,
 }
 

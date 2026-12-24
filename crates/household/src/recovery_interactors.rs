@@ -141,6 +141,8 @@ impl RecoveryInteractors {
     pub fn advise_new_sheet(&self) -> bool {
         let household =
             HouseholdDocumentMapper::read_household(&self.session.read_open_household().documents);
+        let access = self.session.read_known_devices().access;
+        let household = HouseholdDevices::replace(household, &access);
         RecoverySheetRules::is_new_sheet_advised(&household)
     }
 
@@ -274,7 +276,8 @@ impl RecoveryInteractors {
         }
         let household =
             HouseholdDocumentMapper::read_household(std::slice::from_ref(&area.document));
-        HouseholdDevices::list(&household, open.keyring.device_id)
+        let access = self.session.read_known_devices().access;
+        HouseholdDevices::list(&access, &household, open.keyring.device_id)
             .into_iter()
             .find(|summary| summary.device_id == device.device_id.to_string())
     }
@@ -844,7 +847,7 @@ mod tests {
                 },
             );
             let before = household.session.read_open_household().keyring.family_key;
-            pairing.remove_device(&joined.device_id, None).unwrap();
+            pairing.remove_devices(&[joined.device_id]).unwrap();
             let after = household.session.read_open_household().keyring.family_key;
             assert_ne!(before.version, after.version, "rotated");
 

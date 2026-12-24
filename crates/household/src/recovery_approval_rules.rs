@@ -7,7 +7,10 @@ use mentalibra_core::{
 };
 use mentalibra_store::key_wrapper::KeyWrapper;
 
-use crate::{key_rotation_rules::KeyRotationRules, pending_join_approval::ApprovedDevice};
+use crate::{
+    household_devices::HouseholdDevices, key_rotation_rules::KeyRotationRules,
+    pending_join_approval::ApprovedDevice,
+};
 
 /// Decides whether a recovered device accepts an approval.
 #[derive(Debug)]
@@ -36,6 +39,7 @@ impl RecoveryApprovalRules {
                 && device.removal.is_none()
         });
         let updates = HouseholdDocumentMapper::read_family_key_updates(family);
+        let household = HouseholdDevices::replace(household, &approved.known_devices.access);
         let selected = KeyRotationRules::select(&updates, &household, approved.family_key.version);
         let opens_the_family_key = household.recovery.clone().is_some_and(|sheet| {
             let wrap = match selected.and_then(|update| update.recovery.clone()) {
