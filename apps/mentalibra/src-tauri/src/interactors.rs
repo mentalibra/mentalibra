@@ -60,6 +60,7 @@ impl Interactors {
             setup: SetupInteractors::new(&folder, keystore.clone(), session.clone()),
             recovery: RecoveryInteractors::new(
                 &folder,
+                keystore.clone(),
                 session.clone(),
                 household.sync_queue.clone(),
                 household.notices.clone(),

@@ -371,6 +371,7 @@ fn open_secret(
 #[cfg(test)]
 mod tests {
     use mentalibra_core::{
+        device_log::EntryId,
         household::{CodeLine, HouseholdDraft},
         household_factory::HouseholdFactory,
     };
@@ -490,7 +491,7 @@ mod tests {
             device_name: "Phone".into(),
         };
         let now = Timestamp { unix_millis: 0 };
-        let mut household = HouseholdFactory::create(&draft, &keys.ids, now);
+        let mut household = HouseholdFactory::create(&draft, &keys.ids, EntryId([1; 32]), now);
         let usable = UsablePublicKeys {
             devices: vec![keys.ids.device_id],
             sheet: None,

@@ -28,11 +28,22 @@ export type JoinRequestSummary = {
   person_name: string | null;
 };
 
+/** Who the inviting device lets this one join as. */
+export type JoiningAs = "OwnDevice" | "NewPerson";
+
 export type JoinOutcome =
-  { kind: "RequestSent" } | { kind: "InvalidCode" } | { kind: "NotReachable" };
+  /** Nothing is sent before somebody agrees. */
+  | { kind: "Offered"; value: JoiningAs }
+  | { kind: "InvalidCode" }
+  | { kind: "NotReachable" };
+
+export type AgreeOutcome = { kind: "RequestSent" } | { kind: "NotReachable" };
 
 export type ConfirmOutcome =
-  { kind: "Confirmed"; value: DeviceSummary[] } | { kind: "PrivateAreaLocked" };
+  | { kind: "Confirmed"; value: DeviceSummary[] }
+  | { kind: "PrivateAreaLocked" }
+  /** This device may not let anybody in. The other one was turned away. */
+  | { kind: "Unavailable" };
 
 /** The page hands `approval_id` back with the PIN. */
 export type ApprovedJoin = { household: HouseholdSummary; approval_id: string };
@@ -69,6 +80,9 @@ export const invitePerson = (name: string) =>
 export const joinWithCode = (invitationCode: string, deviceName: string) =>
   invoke<JoinOutcome>("join_with_code", { invitationCode, deviceName });
 
+/** Agrees to the offer shown last. The answer comes as a `join-answer`. */
+export const agreeToOffer = () => invoke<AgreeOutcome>("agree_to_offer");
+
 /** Rejects if the new device could not be saved. It was turned away then. */
 export const confirmJoin = (requestId: number) =>
   invoke<ConfirmOutcome>("confirm_join", { requestId });
@@ -87,9 +101,12 @@ export const onJoinRequest = (handle: (request: JoinRequestSummary) => void) =>
 export const onJoinAnswer = (handle: (answer: JoinAnswer) => void) =>
   listen<JoinAnswer>("join-answer", ({ payload }) => handle(payload));
 
-/** What is wrong with the code, or null if somebody decides now. */
-export function problemAfterJoin(outcome: JoinOutcome): MessageKey | null {
+/** What went wrong, or null if joining goes on. */
+export function problemAfterJoin(
+  outcome: JoinOutcome | AgreeOutcome,
+): MessageKey | null {
   switch (outcome.kind) {
+    case "Offered":
     case "RequestSent":
       return null;
     case "InvalidCode":
@@ -98,6 +115,10 @@ export function problemAfterJoin(outcome: JoinOutcome): MessageKey | null {
       return "inviterNotReachable";
   }
 }
+
+/** What somebody agrees to on the new device. */
+export const offerText = (joiningAs: JoiningAs): MessageKey =>
+  joiningAs === "OwnDevice" ? "offerOwnDevice" : "offerNewPerson";
 
 /** The dark modules as an SVG path, one unit per module. */
 export function qrPath({ size, modules }: QrImage): string {

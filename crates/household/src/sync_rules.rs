@@ -67,6 +67,7 @@ fn describe_partner(household: &Household, device: &Device) -> SyncPartner {
 
 #[cfg(test)]
 mod tests {
+    use mentalibra_core::device_log::EntryId;
     use mentalibra_core::{
         household::{
             Area, DevicePublicKeys, HouseholdDraft, Member, MemberId, NewHouseholdIds, Timestamp,
@@ -106,7 +107,8 @@ mod tests {
             member_name: "Alex".into(),
             device_name: "Phone".into(),
         };
-        let mut household = HouseholdFactory::create(&draft, ids, Timestamp { unix_millis: 0 });
+        let mut household =
+            HouseholdFactory::create(&draft, ids, EntryId([1; 32]), Timestamp { unix_millis: 0 });
         household.members.push(Member {
             member_id: ROBIN,
             name: "Robin".into(),

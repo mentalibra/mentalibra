@@ -10,12 +10,15 @@ use std::{
 };
 
 use mentalibra_core::{
-    household::{DevicePublicKeys, TestLine},
+    device_log::{JoinOffer, Ownership},
+    household::{DevicePublicKeys, RecoveryWrap, TestLine},
     household_document_mapper::HouseholdDocumentMapper,
 };
 use mentalibra_store::{
-    area_store::AreaStore, household_file_provider::HouseholdFileProvider, key_wrapper::KeyWrapper,
-    keys::JoinApproval, save_error::SaveError, secret_provider::SecretProvider,
+    area_store::AreaStore, device_log_store::DeviceLogStore,
+    household_file_provider::HouseholdFileProvider, key_wrapper::KeyWrapper,
+    keyring_protector::KeyringProtector, keys::JoinApproval, keystore_provider::KeystoreProvider,
+    save_error::SaveError, secret_provider::SecretProvider,
 };
 use mentalibra_sync::rendezvous_provider::{RendezvousProvider, Verdict};
 use serde::Serialize;
@@ -23,11 +26,13 @@ use serde::Serialize;
 use crate::{
     area_changes::AreaChanges,
     clock_provider::ClockProvider,
+    device_log_changes::{DeviceLogChanges, LogProblem},
     dialog::{DeviceSummary, RecoverySheet},
     household_devices::HouseholdDevices,
     join_approval_envelope::JoinApprovalEnvelope,
     join_request_factory::JoinRequestFactory,
     join_rules::JoinRules,
+    log_entry_factory::LogEntryFactory,
     pairing_interactors::{ApprovedJoin, JoinAnswer},
     pending_join_approval::{ChosenNames, PendingJoinApproval},
     pending_sheet::{Mismatch, PendingSheet},
@@ -54,6 +59,8 @@ pub enum VerifyOutcome {
     Typo(u8),
     /// The line belongs to another sheet.
     Mismatch,
+    /// This device may not replace the sheet now.
+    Unavailable,
 }
 
 /// What became of typing the code of a sheet on a new device.
@@ -72,6 +79,7 @@ pub enum RestoreOutcome {
 pub struct RecoveryInteractors {
     session: Session,
     area_changes: AreaChanges,
+    device_log_changes: DeviceLogChanges,
     pending: PendingSheet,
     rendezvous: RendezvousProvider,
     pending_join_approval: PendingJoinApproval,
@@ -90,8 +98,10 @@ impl RecoveryInteractors {
     /// Works on the household in `folder` once `session` is open. A device
     /// that recovers shares `pending_join_approval` with the pairing page and
     /// hears its answer through `on_join_answer`.
+    #[expect(clippy::too_many_arguments, reason = "it puts its parts together")]
     pub fn new(
         folder: &Path,
+        keystore: KeystoreProvider,
         session: Session,
         sync_queue: SyncQueue,
         notices: SyncNotices,
@@ -99,7 +109,10 @@ impl RecoveryInteractors {
         pending_join_approval: PendingJoinApproval,
         on_join_answer: Arc<dyn Fn(JoinAnswer) + Send + Sync>,
     ) -> Self {
-        let areas = AreaStore::new(HouseholdFileProvider::new(folder));
+        let files = HouseholdFileProvider::new(folder);
+        let protector = KeyringProtector::new(keystore.clone());
+        let device_log = DeviceLogStore::new(files.clone(), protector);
+        let areas = AreaStore::new(files);
         Self {
             area_changes: AreaChanges::new(
                 session.clone(),
@@ -107,7 +120,14 @@ impl RecoveryInteractors {
                 sync_queue.clone(),
                 notices.clone(),
             ),
-            recovered_device: RecoveredDevice::new(folder, session.clone(), sync_queue, notices),
+            device_log_changes: DeviceLogChanges::new(session.clone(), device_log),
+            recovered_device: RecoveredDevice::new(
+                folder,
+                keystore,
+                session.clone(),
+                sync_queue,
+                notices,
+            ),
             session,
             pending: PendingSheet::default(),
             rendezvous,
@@ -139,9 +159,11 @@ impl RecoveryInteractors {
         let proof_key = KeyWrapper::derive_proof_key(&code);
         // Whoever knows the address of the sheet may hear the request, so it
         // carries neutral names. The chosen ones follow once the device joined.
-        let device =
-            JoinRequestFactory::create(SecretProvider::draw_device_secrets(), RESTORED_DEVICE_NAME);
-        let asked_as = device.request.public_keys;
+        let device = JoinRequestFactory::create_device(
+            SecretProvider::draw_device_secrets(),
+            RESTORED_DEVICE_NAME,
+        );
+        let asked_as = device.public_keys;
         let names = ChosenNames {
             person_name: person_name.trim().to_owned(),
             device_name: device_name.trim().to_owned(),
@@ -212,13 +234,27 @@ impl RecoveryInteractors {
         let sheet =
             RecoverySheetRules::find_valid_sheet(household.recovery.as_ref(), &household.devices)?;
         let proof_public_key = sheet.proof_public_key;
-        let call = self
-            .rendezvous
-            .call_recovering_device(&proof_public_key, &household.relay_urls)?;
+        let known = self.session.read_known_devices();
+        let logged = known.access.valid_sheet?;
+        // Only the sheet of the device log lets anybody in.
+        if logged.sheet_id != sheet.sheet_id || logged.proof_public_key != proof_public_key {
+            return None;
+        }
+        let offer = JoinOffer {
+            household_anchor: known.log.household_anchor,
+            added_by: open.keyring.device_secrets.public_keys().endpoint,
+            ownership: Ownership::WithSheet(logged.sheet_id),
+        };
+        let call = self.rendezvous.call_recovering_device(
+            &proof_public_key,
+            &household.relay_urls,
+            offer,
+        )?;
         let checked = JoinRules::check_recovery_request(
             &call.request,
             &call.caller_endpoint,
             &proof_public_key,
+            &offer,
         );
         if checked.is_err() {
             call.answer(&JoinApproval::Rejected);
@@ -231,7 +267,8 @@ impl RecoveryInteractors {
             call.answer(&JoinApproval::Rejected);
             return None;
         };
-        let approval = JoinApprovalEnvelope::seal_family(&area, &device);
+        let approval =
+            JoinApprovalEnvelope::seal_family(&area, &device, &self.session.read_known_devices());
         if !call.answer(&approval) {
             return None;
         }
@@ -272,6 +309,11 @@ impl RecoveryInteractors {
             Ok(wrap) => wrap,
             Err(Mismatch) => return Ok(VerifyOutcome::Mismatch),
         };
+        match self.log_sheet(&wrap) {
+            Ok(()) => {}
+            Err(LogProblem::Unavailable) => return Ok(VerifyOutcome::Unavailable),
+            Err(LogProblem::Save(error)) => return Err(error),
+        }
         self.area_changes.save_and_commit(|open| {
             let mut family = open.into_family_area();
             let mut wrap = wrap;
@@ -283,6 +325,17 @@ impl RecoveryInteractors {
         })?;
         self.pending.discard_pending_sheet();
         Ok(VerifyOutcome::Verified)
+    }
+
+    /// Makes the sheet valid in the device log, unless it is already because
+    /// saving failed afterwards.
+    fn log_sheet(&self, sheet: &RecoveryWrap) -> Result<(), LogProblem> {
+        let logged = self.session.read_known_devices().access.valid_sheet;
+        if logged.is_some_and(|logged| logged.sheet_id == sheet.sheet_id) {
+            return Ok(());
+        }
+        let change = LogEntryFactory::create_sheet(sheet).ok_or(LogProblem::Unavailable)?;
+        self.device_log_changes.write(vec![change])
     }
 }
 
@@ -324,6 +377,7 @@ mod tests {
     fn recovery(device: &TestDevice, session: &Session) -> RecoveryInteractors {
         RecoveryInteractors::new(
             device.folder.path(),
+            device.keystore.clone(),
             session.clone(),
             unheard_queue(),
             SyncNotices::default(),
@@ -373,7 +427,7 @@ mod tests {
     fn creating_a_sheet_writes_nothing() {
         let (device, session) = founded();
         let before = files(&device);
-        assert_eq!(before.len(), 3);
+        assert_eq!(before.len(), 5);
         let sheet = recovery(&device, &session).create_recovery_sheet();
         assert_eq!(sheet.household_name, draft().household_name);
         assert_eq!(sheet.lines.len(), 5);
@@ -476,12 +530,46 @@ mod tests {
         assert_eq!(household.recovery.unwrap().sheet_id.to_string(), newer);
     }
 
+    #[test]
+    fn a_confirmed_sheet_is_valid_in_the_device_log_once() {
+        let (device, session) = founded();
+        let mut page = recovery(&device, &session);
+        let line = test_line(&page.create_recovery_sheet().lines[0]);
+        let areas = device.folder.path().join("areas");
+        let moved = device.folder.path().join("moved");
+        fs::rename(&areas, &moved).unwrap();
+        fs::write(&areas, b"in the way").unwrap();
+        assert!(page.verify_test_line(&line).is_err());
+        fs::remove_file(&areas).unwrap();
+        fs::rename(&moved, &areas).unwrap();
+        page.verify_test_line(&line).unwrap();
+
+        let known = session.read_known_devices();
+        assert_eq!(known.log.entries.len(), 2, "written only once");
+        let household =
+            HouseholdDocumentMapper::read_household(&session.read_open_household().documents);
+        let sheet = household.recovery.unwrap();
+        assert_eq!(known.access.valid_sheet.unwrap().sheet_id, sheet.sheet_id);
+    }
+
+    #[test]
+    fn a_suspended_device_does_not_replace_the_sheet() {
+        let (device, session) = founded();
+        let mut page = recovery(&device, &session);
+        let line = test_line(&page.create_recovery_sheet().lines[0]);
+        suspend(&session);
+        let outcome = page.verify_test_line(&line).unwrap();
+        assert_eq!(outcome, VerifyOutcome::Unavailable);
+        assert!(matches!(unlock(&device).0, UnlockOutcome::SheetMissing(_)));
+    }
+
     mod restoring {
         use std::{
             sync::mpsc::{self, Receiver},
             time::Duration,
         };
 
+        use mentalibra_core::{device_log::LogSheet, household::SheetId};
         use mentalibra_store::keys::SealedJoinApproval;
         use mentalibra_sync::rendezvous_provider::test_data::{
             loopback_device_beside, loopback_devices,
@@ -539,6 +627,7 @@ mod tests {
             let stranger = loopback_device_beside(&household_network);
             let page = RecoveryInteractors::new(
                 device.folder.path(),
+                device.keystore.clone(),
                 session.clone(),
                 unheard_queue(),
                 SyncNotices::default(),
@@ -571,6 +660,7 @@ mod tests {
                 device.pairing_interactors(&session, RendezvousProvider::new(), listeners);
             let page = RecoveryInteractors::new(
                 device.folder.path(),
+                device.keystore.clone(),
                 session.clone(),
                 unheard_queue(),
                 SyncNotices::default(),
@@ -790,6 +880,7 @@ mod tests {
             let (device, session) = founded();
             let page = RecoveryInteractors::new(
                 device.folder.path(),
+                device.keystore.clone(),
                 session,
                 unheard_queue(),
                 SyncNotices::default(),
@@ -808,14 +899,17 @@ mod tests {
             let sheet = household_of(&household.session).recovery.unwrap();
             let call = household
                 .stranger
-                .call_recovering_device(&sheet.proof_public_key, &[])
+                .call_recovering_device(
+                    &sheet.proof_public_key,
+                    &[],
+                    sheet_offer(&household.session),
+                )
                 .unwrap();
-            let keys = SecretProvider::draw_new_household_keys();
             assert!(!call.answer(&JoinApproval::Approved(SealedJoinApproval {
-                member_id: keys.ids.member_id,
-                device_id: keys.ids.device_id,
                 keys: Vec::new(),
                 areas: Vec::new(),
+                device_log: Vec::new(),
+                decisions: Vec::new(),
             })));
             assert!(
                 new.answers
@@ -850,6 +944,44 @@ mod tests {
                     .read_joining_device()
                     .is_none()
             );
+        }
+
+        #[test]
+        fn a_recovered_device_is_in_the_device_log_of_both() {
+            let (household, new) = devices();
+            new.page
+                .restore_family_area(&household.lines, "Robin", "Tablet");
+            assert!(household.page.approve_by_recovery_sheet().is_some());
+            assert!(matches!(next(&new.answers), JoinAnswer::Approved(_)));
+            let known = household.session.read_known_devices();
+            assert_eq!(known.access.devices.len(), 2);
+            let pending = new.pairing.pending_join_approval();
+            assert_eq!(pending.read_approval().unwrap().known_devices, known);
+        }
+
+        #[test]
+        fn a_sheet_that_is_not_in_the_device_log_lets_nobody_in() {
+            let (household, new) = devices();
+            let known = household.session.read_known_devices();
+            let logged = known.access.valid_sheet.unwrap();
+            let other_id = LogSheet {
+                sheet_id: SheetId::from_bytes([1; 16]),
+                ..logged
+            };
+            let other_proof = LogSheet {
+                proof_public_key: [1; 32],
+                ..logged
+            };
+            new.page
+                .restore_family_area(&household.lines, "Robin", "Tablet");
+            for sheet in [None, Some(other_id), Some(other_proof)] {
+                let mut altered = known.clone();
+                altered.access.valid_sheet = sheet;
+                household.session.install_known_devices(altered);
+                assert!(household.page.approve_by_recovery_sheet().is_none());
+            }
+            assert!(new.answers.try_recv().is_err(), "nobody even called");
+            assert_eq!(household_of(&household.session).devices.len(), 1);
         }
     }
 }

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use mentalibra_household::{
     dialog::{DeviceSummary, ShareableHouseholdInvitation},
     pairing_interactors::{
-        ConfirmOutcome, FinishOutcome, JoinOutcome, PairingListeners, RemoveOutcome,
+        AgreeOutcome, ConfirmOutcome, FinishOutcome, JoinOutcome, PairingListeners, RemoveOutcome,
     },
 };
 use mentalibra_store::save_error::SaveError;
@@ -83,6 +83,11 @@ pub fn join_with_code(
             .pairing
             .join_with_code(&invitation_code, &device_name)
     })
+}
+
+#[tauri::command(async)]
+pub fn agree_to_offer(app: AppHandle, interactors: State<'_, SharedInteractors>) -> AgreeOutcome {
+    interactors.run(&app, |interactors| interactors.pairing.agree_to_offer())
 }
 
 #[tauri::command(async)]

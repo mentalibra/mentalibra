@@ -1,13 +1,22 @@
 import { describe, expect, it } from "vitest";
-import { problemAfterJoin, qrPath } from "./pairing";
+import { offerText, problemAfterJoin, qrPath } from "./pairing";
 
 describe("problemAfterJoin", () => {
   it("tells a wrong code from a device that cannot be reached", () => {
+    const offered = { kind: "Offered", value: "NewPerson" } as const;
+    expect(problemAfterJoin(offered)).toBeNull();
     expect(problemAfterJoin({ kind: "RequestSent" })).toBeNull();
     expect(problemAfterJoin({ kind: "InvalidCode" })).toBe("invalidCode");
     expect(problemAfterJoin({ kind: "NotReachable" })).toBe(
       "inviterNotReachable",
     );
+  });
+});
+
+describe("offerText", () => {
+  it("says who this device joins as", () => {
+    expect(offerText("OwnDevice")).toBe("offerOwnDevice");
+    expect(offerText("NewPerson")).toBe("offerNewPerson");
   });
 });
 

@@ -2,10 +2,13 @@
 
 use ed25519_dalek::{Signature, VerifyingKey};
 use mentalibra_core::{
-    household::{Device, DeviceId, RecoveryRequest, RecoveryWrap, SheetId},
+    device_log::{DeviceState, HouseholdAccess, JoinOffer, Ownership},
+    household::{Device, DeviceId, JoinRequest, RecoveryRequest, RecoveryWrap, SheetId},
+    log_identifiers::LogIdentifiers,
     recovery_request_codec::RecoveryRequestCodec,
 };
-use mentalibra_store::{joining_ids::derive_joining_ids, key_wrapper::KeyWrapper};
+use mentalibra_store::{key_wrapper::KeyWrapper, message_signer::MessageSigner};
+use serde::Serialize;
 
 use crate::{
     household_invitation_rules::HouseholdInvitationPurpose,
@@ -15,6 +18,19 @@ use crate::{
 /// The private area has to be opened first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PrivateAreaLocked;
+
+/// The offer does not belong to an invitation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InvalidOffer;
+
+/// What the person at the new device agrees to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum JoiningAs {
+    /// Another device of the person who invites.
+    OwnDevice,
+    /// The first device of somebody new.
+    NewPerson,
+}
 
 /// The request is not signed for this call, or cannot be used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,6 +53,31 @@ pub enum HouseholdFit {
 pub struct JoinRules;
 
 impl JoinRules {
+    /// Who this device joins as. An invitation offers nothing else.
+    pub const fn check_offer(offer: &JoinOffer) -> Result<JoiningAs, InvalidOffer> {
+        match offer.ownership {
+            Ownership::OwnDevice => Ok(JoiningAs::OwnDevice),
+            Ownership::NewPerson => Ok(JoiningAs::NewPerson),
+            Ownership::WithSheet(_) => Err(InvalidOffer),
+        }
+    }
+
+    /// Whether the new device agreed to exactly this offer and can be let in.
+    pub fn check_join_request(
+        request: &JoinRequest,
+        offer: &JoinOffer,
+    ) -> Result<(), InvalidRequest> {
+        let has_consent =
+            MessageSigner::verify_consent(offer, &request.public_keys, &request.consent);
+        let has_name = !request.device_name.trim().is_empty();
+        if has_consent && has_name && KeyWrapper::accepts_sealing_key(&request.public_keys.sealing)
+        {
+            Ok(())
+        } else {
+            Err(InvalidRequest)
+        }
+    }
+
     /// Another device of the same member also gets the private area, so that
     /// one has to be open. Somebody new does not.
     pub fn check_shared_areas(
@@ -52,24 +93,57 @@ impl JoinRules {
     }
 
     /// Whether the device that holds the sheet signed the request for this
-    /// caller and this sheet, with the endpoint key it asks to join with.
+    /// caller and this sheet, with the endpoint key it asks to join with, and
+    /// agreed to the offer.
     /// Both names must be given, and keys wrapped for it must stay secret.
     pub fn check_recovery_request(
         request: &RecoveryRequest,
         caller_endpoint: &[u8; 32],
         proof_public_key: &[u8; 32],
+        offer: &JoinOffer,
     ) -> Result<(), InvalidRequest> {
         let signed =
             RecoveryRequestCodec::encode_signed_part(request, caller_endpoint, proof_public_key);
         let is_signed = VerifyingKey::from_bytes(&request.public_keys.endpoint)
             .and_then(|key| key.verify_strict(&signed, &Signature::from_bytes(&request.signature)))
             .is_ok();
+        let has_consent =
+            MessageSigner::verify_consent(offer, &request.public_keys, &request.consent);
         let has_names =
             !request.person_name.trim().is_empty() && !request.device_name.trim().is_empty();
-        if is_signed && has_names && KeyWrapper::accepts_sealing_key(&request.public_keys.sealing) {
+        if is_signed
+            && has_consent
+            && has_names
+            && KeyWrapper::accepts_sealing_key(&request.public_keys.sealing)
+        {
             Ok(())
         } else {
             Err(InvalidRequest)
+        }
+    }
+
+    /// The same decision by the device log, which nobody can alter.
+    pub fn check_against_device_log(
+        request: &RecoveryRequest,
+        proof_public_key: &[u8; 32],
+        access: &HouseholdAccess,
+    ) -> HouseholdFit {
+        let device_id = LogIdentifiers::device_id(&request.public_keys.endpoint);
+        let mut devices = access.devices.iter();
+        match devices.find(|device| device.device_id == device_id) {
+            Some(known)
+                if known.state == DeviceState::Active
+                    && known.public_keys == request.public_keys =>
+            {
+                HouseholdFit::Known(device_id)
+            }
+            Some(_) => HouseholdFit::Conflict,
+            None => access
+                .valid_sheet
+                .filter(|sheet| sheet.proof_public_key == *proof_public_key)
+                .map_or(HouseholdFit::Conflict, |sheet| {
+                    HouseholdFit::New(sheet.sheet_id)
+                }),
         }
     }
 
@@ -96,7 +170,7 @@ impl JoinRules {
             return HouseholdFit::Conflict;
         }
         let keys = request.public_keys;
-        let device_id = derive_joining_ids(&keys.endpoint).device_id;
+        let device_id = LogIdentifiers::device_id(&keys.endpoint);
         let mut clashes = devices.iter().filter(|device| {
             device.public_keys.endpoint == keys.endpoint
                 || device.public_keys.sealing == keys.sealing
@@ -119,15 +193,28 @@ impl JoinRules {
 #[cfg(test)]
 mod tests {
     use ed25519_dalek::{Signer, SigningKey};
-    use mentalibra_core::household::{
-        AreaId, DevicePublicKeys, DeviceRemoval, MemberId, Timestamp,
+    use mentalibra_core::{
+        device_log::{EntryId, LogSheet},
+        household::{AreaId, DevicePublicKeys, DeviceRemoval, MemberId, Timestamp},
     };
     use mentalibra_store::secret_provider::SecretProvider;
 
     use super::*;
+    use crate::{
+        join_request_factory::JoinRequestFactory,
+        setup_interactors::test_data::{consent_with, known_devices},
+    };
 
     const CALLER: [u8; 32] = [7; 32];
     const PROOF: [u8; 32] = [8; 32];
+
+    fn offer() -> JoinOffer {
+        JoinOffer {
+            household_anchor: EntryId([1; 32]),
+            added_by: [2; 32],
+            ownership: Ownership::WithSheet(SheetId::from_bytes([3; 16])),
+        }
+    }
 
     struct Joiner {
         signing: SigningKey,
@@ -143,6 +230,7 @@ mod tests {
                 device_name: "Phone".into(),
                 public_keys: secrets.public_keys(),
                 requested_at: Timestamp { unix_millis: 5 },
+                consent: MessageSigner::sign_consent(&offer(), &secrets),
                 signature: [0; 64],
             };
             let mut joiner = Self { signing, request };
@@ -156,12 +244,12 @@ mod tests {
         }
 
         fn check(&self) -> Result<(), InvalidRequest> {
-            JoinRules::check_recovery_request(&self.request, &CALLER, &PROOF)
+            JoinRules::check_recovery_request(&self.request, &CALLER, &PROOF, &offer())
         }
 
         fn as_device(&self) -> Device {
             Device {
-                device_id: derive_joining_ids(&self.request.public_keys.endpoint).device_id,
+                device_id: LogIdentifiers::device_id(&self.request.public_keys.endpoint),
                 member_id: MemberId::from_bytes([3; 16]),
                 name: "Phone".into(),
                 public_keys: self.request.public_keys,
@@ -354,5 +442,85 @@ mod tests {
             fit(&joiner, Some(&sheet(2)), &[device(2)]),
             HouseholdFit::Conflict
         );
+    }
+
+    #[test]
+    fn an_invitation_offers_no_place_by_the_sheet() {
+        let check = |ownership| {
+            JoinRules::check_offer(&JoinOffer {
+                ownership,
+                ..offer()
+            })
+        };
+        assert_eq!(check(Ownership::OwnDevice), Ok(JoiningAs::OwnDevice));
+        assert_eq!(check(Ownership::NewPerson), Ok(JoiningAs::NewPerson));
+        assert_eq!(check(offer().ownership), Err(InvalidOffer));
+    }
+
+    #[test]
+    fn a_join_request_needs_a_name_a_consent_and_a_usable_key() {
+        let secrets = SecretProvider::draw_device_secrets();
+        let device = JoinRequestFactory::create_device(secrets.clone(), "Laptop");
+        let offer = JoinOffer {
+            ownership: Ownership::OwnDevice,
+            ..offer()
+        };
+        let request = JoinRequestFactory::create(&device, &offer);
+        let check = |request: &JoinRequest| JoinRules::check_join_request(request, &offer);
+        assert_eq!(check(&request), Ok(()));
+
+        let as_somebody_new = JoinOffer {
+            ownership: Ownership::NewPerson,
+            ..offer
+        };
+        let other_offer = JoinRequestFactory::create(&device, &as_somebody_new);
+        assert_eq!(check(&other_offer), Err(InvalidRequest));
+        let mut nameless = request.clone();
+        nameless.device_name = "  ".into();
+        assert_eq!(check(&nameless), Err(InvalidRequest));
+        let mut weak_key = request;
+        weak_key.public_keys.sealing = [0; 32];
+        weak_key.consent = consent_with(&offer, &secrets.endpoint, [0; 32]);
+        assert_eq!(check(&weak_key), Err(InvalidRequest));
+    }
+
+    #[test]
+    fn a_recovery_request_needs_the_consent_to_this_offer() {
+        let mut joiner = Joiner::new();
+        joiner.request.consent[0] ^= 1;
+        joiner.sign_for(&CALLER, &PROOF);
+        assert_eq!(joiner.check(), Err(InvalidRequest));
+    }
+
+    #[test]
+    fn the_device_log_decides_who_may_use_the_sheet() {
+        let mut access = known_devices().access;
+        let joiner = Joiner::new();
+        let fit = |access: &HouseholdAccess, proof: &[u8; 32]| {
+            JoinRules::check_against_device_log(&joiner.request, proof, access)
+        };
+        assert_eq!(fit(&access, &PROOF), HouseholdFit::Conflict, "no sheet");
+        let sheet_id = SheetId::from_bytes([4; 16]);
+        access.valid_sheet = Some(LogSheet {
+            sheet_id,
+            salt: [0; 32],
+            proof_public_key: PROOF,
+            sealing_public_key: [0; 32],
+        });
+        assert_eq!(fit(&access, &PROOF), HouseholdFit::New(sheet_id));
+        assert_eq!(fit(&access, &[9; 32]), HouseholdFit::Conflict);
+
+        let mut known = access.devices[0].clone();
+        known.public_keys = joiner.request.public_keys;
+        known.device_id = LogIdentifiers::device_id(&known.public_keys.endpoint);
+        access.devices.push(known.clone());
+        assert_eq!(fit(&access, &PROOF), HouseholdFit::Known(known.device_id));
+        for state in [DeviceState::Suspended, DeviceState::Removed] {
+            access.devices[1].state = state;
+            assert_eq!(fit(&access, &PROOF), HouseholdFit::Conflict);
+        }
+        access.devices[1].state = DeviceState::Active;
+        access.devices[1].public_keys.sealing = [5; 32];
+        assert_eq!(fit(&access, &PROOF), HouseholdFit::Conflict, "another key");
     }
 }

@@ -202,6 +202,7 @@ impl KeyRotationRules {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mentalibra_core::device_log::EntryId;
     use mentalibra_core::{
         household::{Device, DeviceRemoval, HouseholdDraft, SheetId, Timestamp},
         household_factory::HouseholdFactory,
@@ -227,6 +228,7 @@ mod tests {
                 device_name: "Phone".into(),
             },
             &keys.ids,
+            EntryId([1; 32]),
             now,
         );
         let other_id = DeviceId::from_bytes([32; 16]);
@@ -300,7 +302,7 @@ mod tests {
             member_name: "Owner".into(),
             device_name: "Phone".into(),
         };
-        let mut household = HouseholdFactory::create(&draft, &ids, now);
+        let mut household = HouseholdFactory::create(&draft, &ids, EntryId([1; 32]), now);
         let template = household.devices.remove(0);
         household.devices = (1..=9)
             .map(|number| Device {

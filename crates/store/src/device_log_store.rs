@@ -1,12 +1,9 @@
 //! Keeps the device log and the answers about disputed removals on this
 //! device.
 
-use std::collections::BTreeMap;
-
 use mentalibra_core::{
     device_log::{DeviceLog, RemovalDecisions},
     device_log_codec::DeviceLogCodec,
-    device_log_merge::DeviceLogMerge,
     household::StoreProblem,
 };
 use zeroize::Zeroizing;
@@ -42,20 +39,8 @@ impl DeviceLogStore {
         let bytes = self.unprotect(&blob)?;
         let (household_anchor, entries) =
             DeviceLogCodec::decode_log(&bytes).ok_or(StoreProblem::DeviceLogDamaged)?;
-        let count = entries.len();
-        let verified = entries
-            .into_iter()
-            .filter_map(|entry| MessageSigner::verify_entry(entry).ok());
-        let empty = DeviceLog {
-            household_anchor,
-            entries: BTreeMap::new(),
-        };
-        let log = DeviceLogMerge::add(empty, verified);
-        if count > 0 && log.entries.len() == count {
-            Ok(log)
-        } else {
-            Err(StoreProblem::DeviceLogDamaged)
-        }
+        MessageSigner::verify_log(household_anchor, entries)
+            .map_err(|_| StoreProblem::DeviceLogDamaged)
     }
 
     pub fn save_decisions(&self, decisions: &RemovalDecisions) -> Result<(), SaveError> {
@@ -86,10 +71,11 @@ impl DeviceLogStore {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
+    use std::{collections::BTreeMap, fs};
 
     use mentalibra_core::{
         device_log::{EntryId, LogChange, LogEntry},
+        device_log_merge::DeviceLogMerge,
         household::{DeviceId, Timestamp},
     };
     use tempfile::{TempDir, tempdir};

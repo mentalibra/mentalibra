@@ -3,14 +3,15 @@
 use std::{fmt, path::Path, sync::Arc};
 
 use mentalibra_core::{
+    device_log::Ownership,
     household::{AreaDocument, DeviceId, DevicePublicKeys, JoinRequest},
     household_document_mapper::HouseholdDocumentMapper,
 };
 use mentalibra_store::{
-    area_store::AreaStore, household_file_provider::HouseholdFileProvider,
-    household_store::HouseholdStore, keyring_protector::KeyringProtector,
-    keyring_store::KeyringStore, keys::JoinApproval, keystore_provider::KeystoreProvider,
-    save_error::SaveError, secret_provider::SecretProvider,
+    area_store::AreaStore, device_log_store::DeviceLogStore,
+    household_file_provider::HouseholdFileProvider, household_store::HouseholdStore,
+    keyring_protector::KeyringProtector, keyring_store::KeyringStore, keys::JoinApproval,
+    keystore_provider::KeystoreProvider, save_error::SaveError, secret_provider::SecretProvider,
 };
 use mentalibra_sync::rendezvous_provider::{Reception, RendezvousProvider, RequestListener};
 use serde::Serialize;
@@ -18,6 +19,7 @@ use serde::Serialize;
 use crate::{
     area_changes::AreaChanges,
     clock_provider::ClockProvider,
+    device_log_changes::{DeviceLogChanges, LogProblem},
     dialog::{
         DeviceSummary, HouseholdSummary, InputProblem, JoinRequestSummary,
         ShareableHouseholdInvitation,
@@ -30,7 +32,8 @@ use crate::{
     household_invitations::HouseholdInvitations,
     join_approval_envelope::JoinApprovalEnvelope,
     join_request_factory::JoinRequestFactory,
-    join_rules::JoinRules,
+    join_rules::{JoinRules, JoiningAs},
+    log_entry_factory::LogEntryFactory,
     open_household_invitations::OpenHouseholdInvitations,
     pending_join_approval::{ApprovedDevice, PendingJoinApproval},
     private_area::PrivateArea,
@@ -46,11 +49,21 @@ use crate::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", content = "value")]
 pub enum JoinOutcome {
-    /// Somebody decides on the other device now.
-    RequestSent,
+    /// The other device was found. Nothing is sent before somebody agrees.
+    Offered(JoiningAs),
     /// A typing error, or no invitation code at all.
     InvalidCode,
     /// The other device was not found, or the invitation has ended.
+    NotReachable,
+}
+
+/// What became of agreeing to an offer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", content = "value")]
+pub enum AgreeOutcome {
+    /// Somebody decides on the other device now.
+    RequestSent,
+    /// The invitation has ended, or the connection broke.
     NotReachable,
 }
 
@@ -62,6 +75,8 @@ pub enum ConfirmOutcome {
     /// An own device also gets the private area. Open it first, the request
     /// keeps waiting.
     PrivateAreaLocked,
+    /// This device may not let anybody in now. The other one was turned away.
+    Unavailable,
 }
 
 /// What the other device decided about this one.
@@ -139,6 +154,7 @@ pub struct PairingInteractors {
     pending_join_approval: PendingJoinApproval,
     rendezvous: Arc<RendezvousProvider>,
     area_changes: AreaChanges,
+    device_log_changes: DeviceLogChanges,
     family_key_rotation: FamilyKeyRotation,
     households: HouseholdStore,
     session: Session,
@@ -160,7 +176,9 @@ impl PairingInteractors {
         let open_household_invitations = OpenHouseholdInvitations::default();
         let files = HouseholdFileProvider::new(folder);
         let areas = AreaStore::new(files.clone());
-        let keyrings = KeyringStore::new(files, KeyringProtector::new(keystore.clone()));
+        let protector = KeyringProtector::new(keystore.clone());
+        let device_log = DeviceLogStore::new(files.clone(), protector.clone());
+        let keyrings = KeyringStore::new(files, protector);
         Self {
             household_invitations: HouseholdInvitations::new(
                 session.clone(),
@@ -171,7 +189,8 @@ impl PairingInteractors {
             waiting_request: WaitingRequest::default(),
             pending_join_approval: PendingJoinApproval::default(),
             rendezvous,
-            households: HouseholdStore::new(areas.clone(), keyrings),
+            households: HouseholdStore::new(areas.clone(), device_log.clone(), keyrings),
+            device_log_changes: DeviceLogChanges::new(session.clone(), device_log),
             area_changes: AreaChanges::new(
                 session.clone(),
                 areas,
@@ -238,32 +257,51 @@ impl PairingInteractors {
         self.invite(HouseholdInvitationFactory::create_for_person(name))
     }
 
-    /// Asks the inviting device to let this one in. Takes up to half a minute
-    /// if that device cannot be found.
+    /// Looks for the inviting device and shows what it offers. Takes up to
+    /// half a minute if that device cannot be found.
     pub fn join_with_code(&self, invitation_code: &str, device_name: &str) -> JoinOutcome {
         let Ok(secret) = HouseholdInvitationCodec::decode_invitation_code(invitation_code) else {
             return JoinOutcome::InvalidCode;
         };
         let device_secrets = SecretProvider::draw_device_secrets();
-        let device = JoinRequestFactory::create(device_secrets, device_name);
+        let device = JoinRequestFactory::create_device(device_secrets, device_name);
         self.pending_join_approval
             .hold_joining_device(device.clone());
+        let called = self
+            .rendezvous
+            .call_inviting_device(&secret, &device.device_secrets);
+        let Ok(call) = called else {
+            return JoinOutcome::NotReachable;
+        };
+        let Ok(joining_as) = JoinRules::check_offer(&call.offer) else {
+            return JoinOutcome::NotReachable;
+        };
+        self.pending_join_approval.hold_call(call);
+        JoinOutcome::Offered(joining_as)
+    }
+
+    /// Agrees to the offer shown last and asks the inviting device to let
+    /// this one in.
+    pub fn agree_to_offer(&self) -> AgreeOutcome {
+        let call = self.pending_join_approval.take_call();
+        let device = self.pending_join_approval.read_joining_device();
+        let (Some(call), Some(device)) = (call, device) else {
+            return AgreeOutcome::NotReachable;
+        };
+        let request = JoinRequestFactory::create(&device, &call.offer);
         let pending = self.pending_join_approval.clone();
         let on_join_answer = self.listeners.on_join_answer.clone();
-        let asked_as = device.request.public_keys;
+        let asked_as = device.public_keys;
         let on_answer = move |approval: JoinApproval| {
             let current = pending.read_joining_device();
             // An answer to an earlier attempt concerns nobody any more.
-            if current.is_some_and(|device| device.request.public_keys == asked_as) {
+            if current.is_some_and(|device| device.public_keys == asked_as) {
                 on_join_answer(receive_join_approval(&pending, &approval, &asked_as));
             }
         };
-        match self
-            .rendezvous
-            .send_join_request(&secret, &device, on_answer)
-        {
-            Ok(()) => JoinOutcome::RequestSent,
-            Err(_) => JoinOutcome::NotReachable,
+        match call.send_request(&request, on_answer) {
+            Ok(()) => AgreeOutcome::RequestSent,
+            Err(_) => AgreeOutcome::NotReachable,
         }
     }
 
@@ -282,16 +320,35 @@ impl PairingInteractors {
         if JoinRules::check_shared_areas(&waiting, is_open).is_err() {
             return Ok(ConfirmOutcome::PrivateAreaLocked);
         }
-        let ids = SecretProvider::draw_joining_ids();
+        // The device log first: it decides whether this device may do that.
+        let request = &waiting.request;
+        let addition = LogEntryFactory::create_addition(
+            &request.device_name,
+            request.public_keys,
+            Ownership::from(&waiting.purpose),
+            request.consent,
+        );
+        match self.device_log_changes.write(vec![addition]) {
+            Ok(()) => {}
+            Err(LogProblem::Unavailable) => {
+                self.reject_join(request_id);
+                return Ok(ConfirmOutcome::Unavailable);
+            }
+            Err(LogProblem::Save(error)) => {
+                self.reject_join(request_id);
+                return Err(error);
+            }
+        }
         let open = self.session.read_open_household();
-        let (area, device) = HouseholdDevices::add(open, &waiting, &ids);
+        let (area, device) = HouseholdDevices::add(open, &waiting);
         if let Err(error) = self.area_changes.commit(area) {
             self.reject_join(request_id);
             return Err(error);
         }
         // Read again: the new device must find itself in the family area.
         let open = self.session.read_open_household();
-        let approval = JoinApprovalEnvelope::seal(open, &device, &waiting.purpose);
+        let approval =
+            JoinApprovalEnvelope::seal(open, &device, &self.session.read_known_devices());
         self.rendezvous.send_join_approval(&approval);
         self.close_invitation();
         Ok(ConfirmOutcome::Confirmed(self.show_devices()))
@@ -324,13 +381,19 @@ impl PairingInteractors {
             return Ok(FinishOutcome::Outdated);
         };
         let names = self.pending_join_approval.read_chosen_names();
+        let known_devices = approved.known_devices.clone();
         let (keys, mut documents) = PrivateArea::complete(approved, ClockProvider::read_clock());
         if let Some(names) = names {
             documents = PrivateArea::give_chosen_names(documents, &keys, &names);
         }
-        let keyring = self
-            .households
-            .persist_household(pin, &keys, documents.clone())?;
+        let keyring = self.households.persist_household(
+            pin,
+            &keys,
+            documents.clone(),
+            &known_devices.log,
+            &known_devices.decisions,
+        )?;
+        self.session.install_known_devices(known_devices);
         let summary = summarize(&documents);
         self.session.open_session(OpenHousehold {
             keyring,
@@ -380,6 +443,7 @@ fn receive_join_request(
     let invitation = open_invitations.read_open_invitation()?;
     let now = ClockProvider::read_clock();
     let valid = HouseholdInvitationRules::check_invitation(&invitation, now).ok()?;
+    JoinRules::check_join_request(&request, &valid.offer).ok()?;
     let waiting = waiting_request.hold(request, valid.purpose.clone()).ok()?;
     Some(JoinRequestSummary::from(&waiting))
 }
@@ -418,7 +482,11 @@ mod tests {
         time::Duration,
     };
 
-    use mentalibra_core::household::{DevicePublicKeys, Household, RecoveryCode, Timestamp};
+    use mentalibra_core::{
+        device_log::{EntryId, JoinOffer},
+        device_log_codec::DeviceLogCodec,
+        household::{Household, RecoveryCode, SheetId, Timestamp},
+    };
     use mentalibra_store::keys::SealedJoinApproval;
     use mentalibra_sync::rendezvous_provider::test_data::loopback_devices;
 
@@ -427,7 +495,7 @@ mod tests {
         household_invitation_rules::Expired,
         pending_join_approval::ApprovedDevice,
         qr_code::QrCode,
-        setup_interactors::test_data::{PIN, TestDevice, draft},
+        setup_interactors::test_data::{PIN, TestDevice, draft, offer, suspend},
     };
 
     /// The pairing page of one device with everything the network brought.
@@ -466,6 +534,14 @@ mod tests {
             test
         }
 
+        /// Enters a code and agrees to whatever is offered.
+        fn ask(&self, code: &str, device_name: &str) -> Option<AgreeOutcome> {
+            match self.page.join_with_code(code, device_name) {
+                JoinOutcome::Offered(_) => Some(self.page.agree_to_offer()),
+                _ => None,
+            }
+        }
+
         /// The household as it lies on disk.
         fn saved_household(&self) -> Household {
             let session = Session::default();
@@ -493,13 +569,18 @@ mod tests {
         }
     }
 
+    /// A device that agrees to an offer of a made-up household.
     fn join_request() -> JoinRequest {
-        JoinRequest {
-            device_name: "Laptop".into(),
-            public_keys: DevicePublicKeys {
-                endpoint: [1; 32],
-                sealing: [2; 32],
-            },
+        let device =
+            JoinRequestFactory::create_device(SecretProvider::draw_device_secrets(), "Laptop");
+        JoinRequestFactory::create(&device, &made_up_offer())
+    }
+
+    fn made_up_offer() -> JoinOffer {
+        JoinOffer {
+            household_anchor: EntryId([1; 32]),
+            added_by: [2; 32],
+            ownership: Ownership::OwnDevice,
         }
     }
 
@@ -565,7 +646,19 @@ mod tests {
         let (host, guest) = pages();
         let code = host.page.invite_own_device().invitation_code;
         let outcome = guest.page.join_with_code(&code, " Laptop ");
-        assert_eq!(outcome, JoinOutcome::RequestSent);
+        assert_eq!(outcome, JoinOutcome::Offered(JoiningAs::OwnDevice));
+        assert!(
+            host.requests
+                .recv_timeout(Duration::from_millis(300))
+                .is_err()
+        );
+        assert_eq!(guest.page.agree_to_offer(), AgreeOutcome::RequestSent);
+        let again = guest.page.agree_to_offer();
+        assert_eq!(
+            again,
+            AgreeOutcome::NotReachable,
+            "an offer is answered once"
+        );
         let asked = next(&host.requests);
         assert_eq!(asked.device_name, "Laptop");
         assert_eq!(asked.person_name, None);
@@ -599,10 +692,7 @@ mod tests {
     fn removing_another_members_device_keeps_the_member_and_saves_who_removed_it() {
         let (host, guest) = pages();
         let code = host.page.invite_person("Robin").invitation_code;
-        assert_eq!(
-            guest.page.join_with_code(&code, "Laptop"),
-            JoinOutcome::RequestSent
-        );
+        assert_eq!(guest.ask(&code, "Laptop"), Some(AgreeOutcome::RequestSent));
         let asked = next(&host.requests);
         host.page.confirm_join(asked.request_id).unwrap();
         let guest = guest.approved();
@@ -645,7 +735,7 @@ mod tests {
         let (host, guest) = pages();
         let join = |guest: &TestPage| {
             let code = host.page.invite_person("Robin").invitation_code;
-            guest.page.join_with_code(&code, "Laptop");
+            guest.ask(&code, "Laptop");
             host.page
                 .confirm_join(next(&host.requests).request_id)
                 .unwrap();
@@ -730,7 +820,7 @@ mod tests {
     fn a_failed_removal_can_be_retried() {
         let (host, guest) = pages();
         let code = host.page.invite_person("Robin").invitation_code;
-        guest.page.join_with_code(&code, "Laptop");
+        guest.ask(&code, "Laptop");
         host.page
             .confirm_join(next(&host.requests).request_id)
             .unwrap();
@@ -768,7 +858,7 @@ mod tests {
         let code = host.page.invite_person("Robin").invitation_code;
         // Not needed for somebody new.
         host.page.session.forget_private_area();
-        guest.page.join_with_code(&code, "Robin phone");
+        guest.ask(&code, "Robin phone");
         let asked = next(&host.requests);
         assert_eq!(asked.person_name.as_deref(), Some("Robin"));
         host.page.confirm_join(asked.request_id).unwrap();
@@ -788,7 +878,7 @@ mod tests {
     fn own_device_waits_until_the_private_area_is_open() {
         let (host, guest) = pages();
         let code = host.page.invite_own_device().invitation_code;
-        guest.page.join_with_code(&code, "Laptop");
+        guest.ask(&code, "Laptop");
         let asked = next(&host.requests);
         host.page.session.forget_private_area();
         assert_eq!(
@@ -810,7 +900,7 @@ mod tests {
     fn rejected_device_leaves_no_trace_and_the_code_is_worthless() {
         let (host, guest) = pages();
         let code = host.page.invite_person("Robin").invitation_code;
-        guest.page.join_with_code(&code, "Robin phone");
+        guest.ask(&code, "Robin phone");
         let asked = next(&host.requests);
         host.page.reject_join(asked.request_id + 1);
         assert!(guest.answers.try_recv().is_err(), "another request");
@@ -827,7 +917,7 @@ mod tests {
     fn device_that_cannot_be_saved_is_turned_away() {
         let (host, guest) = pages();
         let code = host.page.invite_own_device().invitation_code;
-        guest.page.join_with_code(&code, "Laptop");
+        guest.ask(&code, "Laptop");
         let asked = next(&host.requests);
         let areas = host.device.folder.path().join("areas");
         std::fs::remove_dir_all(&areas).unwrap();
@@ -858,6 +948,8 @@ mod tests {
         let invite = |created_at| {
             open.remember_invitation(HouseholdInvitationFactory::create(
                 HouseholdInvitationFactory::create_for_own_device(),
+                made_up_offer().household_anchor,
+                made_up_offer().added_by,
                 SecretProvider::draw_invitation_secret(),
                 created_at,
             ));
@@ -874,12 +966,12 @@ mod tests {
     fn new_invitation_forgets_a_waiting_request() {
         let (host, guest) = pages();
         let first = host.page.invite_own_device().invitation_code;
-        guest.page.join_with_code(&first, "Laptop");
+        guest.ask(&first, "Laptop");
         next(&host.requests);
 
         let second = host.page.invite_own_device().invitation_code;
         assert!(matches!(next(&guest.answers), JoinAnswer::Rejected));
-        guest.page.join_with_code(&second, "Laptop");
+        guest.ask(&second, "Laptop");
         next(&host.requests);
     }
 
@@ -890,9 +982,7 @@ mod tests {
             Some(name) => host.page.invite_person(name),
             None => host.page.invite_own_device(),
         };
-        guest
-            .page
-            .join_with_code(&invitation.invitation_code, "Laptop");
+        guest.ask(&invitation.invitation_code, "Laptop");
         host.page
             .confirm_join(next(&host.requests).request_id)
             .unwrap();
@@ -977,19 +1067,25 @@ mod tests {
     fn altered_or_foreign_approval_counts_as_a_rejection() {
         let (host, _) = pages();
         let secrets = SecretProvider::draw_device_secrets();
-        let joining = JoinRequestFactory::create(secrets, "Laptop");
-        let asked_as = joining.request.public_keys;
+        let joining = JoinRequestFactory::create_device(secrets, "Laptop");
+        let asked_as = joining.public_keys;
+        let session = &host.page.session;
+        let request = JoinRequestFactory::create(&joining, &offer(session, Ownership::OwnDevice));
         let waiting = WaitingRequest::default()
-            .hold(
-                joining.request.clone(),
-                HouseholdInvitationPurpose::OwnDevice,
-            )
+            .hold(request.clone(), HouseholdInvitationPurpose::OwnDevice)
             .unwrap();
         let open = || host.page.session.read_open_household();
-        let ids = SecretProvider::draw_joining_ids();
-        let (_, device) = HouseholdDevices::add(open(), &waiting, &ids);
-        let JoinApproval::Approved(sealed) =
-            JoinApprovalEnvelope::seal(open(), &device, &waiting.purpose)
+        let (_, device) = HouseholdDevices::add(open(), &waiting);
+        let before = session.read_known_devices();
+        let addition = LogEntryFactory::create_addition(
+            &request.device_name,
+            request.public_keys,
+            Ownership::OwnDevice,
+            request.consent,
+        );
+        host.page.device_log_changes.write(vec![addition]).unwrap();
+        let known = session.read_known_devices();
+        let JoinApproval::Approved(sealed) = JoinApprovalEnvelope::seal(open(), &device, &known)
         else {
             panic!("rejected");
         };
@@ -1018,10 +1114,19 @@ mod tests {
             ("extra key", altered(|s| s.keys.push(s.keys[1].clone()))),
             ("no family area", altered(|s| drop(s.areas.remove(0)))),
             ("nothing", altered(|s| s.areas.clear())),
+            (
+                "log entry",
+                altered(|s| *s.device_log.last_mut().unwrap() ^= 1),
+            ),
+            ("no log", altered(|s| s.device_log.clear())),
+            ("decisions", altered(|s| s.decisions.clear())),
         ] {
             assert!(!receive(&altered), "{what}");
         }
-        pending.hold_joining_device(JoinRequestFactory::create(
+        let mut without_this_device = sealed.clone();
+        without_this_device.device_log = DeviceLogCodec::encode_log(&before.log);
+        assert!(!receive(&without_this_device), "not in the log");
+        pending.hold_joining_device(JoinRequestFactory::create_device(
             SecretProvider::draw_device_secrets(),
             "Tablet",
         ));
@@ -1033,13 +1138,13 @@ mod tests {
     fn answer_to_an_earlier_attempt_is_ignored() {
         let (host, guest) = pages();
         let first = host.page.invite_own_device().invitation_code;
-        guest.page.join_with_code(&first, "Laptop");
+        guest.ask(&first, "Laptop");
         next(&host.requests);
         // Typing a new code starts over, then the first invitation ends.
         guest
             .page
             .pending_join_approval
-            .hold_joining_device(JoinRequestFactory::create(
+            .hold_joining_device(JoinRequestFactory::create_device(
                 SecretProvider::draw_device_secrets(),
                 "Laptop",
             ));
@@ -1050,8 +1155,93 @@ mod tests {
                 .recv_timeout(Duration::from_millis(500))
                 .is_err()
         );
-        guest.page.join_with_code(&second, "Laptop");
+        guest.ask(&second, "Laptop");
         host.page.reject_join(next(&host.requests).request_id);
         assert_eq!(next(&guest.answers), JoinAnswer::Rejected);
+    }
+
+    #[test]
+    fn a_new_device_starts_with_the_device_log_of_the_other() {
+        for person in [None, Some("Robin")] {
+            let (host, guest) = approved_pages(person);
+            let JoinAnswer::Approved(approved) = next(&guest.answers) else {
+                panic!("rejected");
+            };
+            let id = &approved.approval_id;
+            guest.page.finish_joining(PIN, id).unwrap();
+            let known = guest.page.session.read_known_devices();
+            assert_eq!(known, host.page.session.read_known_devices());
+            assert_eq!(known.access.devices.len(), 2);
+            let members: std::collections::BTreeSet<_> = known
+                .access
+                .devices
+                .iter()
+                .map(|device| device.member_id)
+                .collect();
+            assert_eq!(members.len(), if person.is_some() { 2 } else { 1 });
+
+            let restarted = Session::default();
+            guest.device.launch_app(&restarted).start();
+            assert_eq!(restarted.read_known_devices(), known);
+        }
+    }
+
+    #[test]
+    fn a_suspended_device_lets_nobody_in() {
+        let (host, guest) = pages();
+        let code = host.page.invite_person("Robin").invitation_code;
+        guest.ask(&code, "Laptop");
+        let asked = next(&host.requests);
+        suspend(&host.page.session);
+        assert_eq!(
+            host.page.confirm_join(asked.request_id).unwrap(),
+            ConfirmOutcome::Unavailable
+        );
+        assert!(matches!(next(&guest.answers), JoinAnswer::Rejected));
+        assert_eq!(host.saved_household().devices.len(), 1);
+    }
+
+    #[test]
+    fn a_device_that_cannot_be_logged_is_turned_away() {
+        let (host, guest) = pages();
+        let code = host.page.invite_person("Robin").invitation_code;
+        guest.ask(&code, "Laptop");
+        let asked = next(&host.requests);
+        let file = host.device.folder.path().join("devices");
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert!(host.page.confirm_join(asked.request_id).is_err());
+        assert!(matches!(next(&guest.answers), JoinAnswer::Rejected));
+        assert_eq!(host.page.show_devices().len(), 1);
+    }
+
+    #[test]
+    fn a_request_without_consent_is_refused() {
+        let open = OpenHouseholdInvitations::default();
+        open.remember_invitation(HouseholdInvitationFactory::create(
+            HouseholdInvitationFactory::create_for_own_device(),
+            made_up_offer().household_anchor,
+            made_up_offer().added_by,
+            SecretProvider::draw_invitation_secret(),
+            ClockProvider::read_clock(),
+        ));
+        let mut request = join_request();
+        request.consent[0] ^= 1;
+        let received = receive_join_request(&open, &WaitingRequest::default(), request);
+        assert_eq!(received, None);
+    }
+
+    #[test]
+    fn an_offer_by_the_sheet_is_no_invitation() {
+        let (host, guest) = loopback_devices();
+        let guest = TestPage::new(guest);
+        let secret = SecretProvider::draw_invitation_secret();
+        let mut offer = made_up_offer();
+        offer.ownership = Ownership::WithSheet(SheetId::from_bytes([4; 16]));
+        host.open_rendezvous(&secret, &[], offer, Arc::new(|_| Reception::Held));
+        let code = HouseholdInvitationCodec::encode_invitation_code(&secret);
+        let outcome = guest.page.join_with_code(&code, "Laptop");
+        assert_eq!(outcome, JoinOutcome::NotReachable);
+        assert_eq!(guest.page.agree_to_offer(), AgreeOutcome::NotReachable);
     }
 }

@@ -9,17 +9,22 @@ use std::{
 };
 
 use mentalibra_core::{
+    device_log::Ownership,
     household::{Device, RecoveryRequest},
     household_document_mapper::HouseholdDocumentMapper,
 };
 use mentalibra_store::{
-    area_store::AreaStore, household_file_provider::HouseholdFileProvider, keys::KeyedArea,
+    area_store::AreaStore, device_log_store::DeviceLogStore,
+    household_file_provider::HouseholdFileProvider, keyring_protector::KeyringProtector,
+    keys::KeyedArea, keystore_provider::KeystoreProvider,
 };
 
 use crate::{
     area_changes::AreaChanges,
     device_factory::DeviceFactory,
+    device_log_changes::DeviceLogChanges,
     join_rules::{HouseholdFit, JoinRules},
+    log_entry_factory::LogEntryFactory,
     session::Session,
     sync_notices::SyncNotices,
     sync_queue::SyncQueue,
@@ -40,17 +45,21 @@ pub enum Admission {
 pub struct RecoveredDevice {
     session: Session,
     area_changes: Arc<AreaChanges>,
+    device_log_changes: DeviceLogChanges,
     unclear: Arc<AtomicBool>,
 }
 
 impl RecoveredDevice {
     pub fn new(
         folder: &Path,
+        keystore: KeystoreProvider,
         session: Session,
         sync_queue: SyncQueue,
         notices: SyncNotices,
     ) -> Self {
-        let areas = AreaStore::new(HouseholdFileProvider::new(folder));
+        let files = HouseholdFileProvider::new(folder);
+        let device_log = DeviceLogStore::new(files.clone(), KeyringProtector::new(keystore));
+        let areas = AreaStore::new(files);
         Self {
             area_changes: Arc::new(AreaChanges::new(
                 session.clone(),
@@ -58,6 +67,7 @@ impl RecoveredDevice {
                 sync_queue,
                 notices,
             )),
+            device_log_changes: DeviceLogChanges::new(session.clone(), device_log),
             session,
             unclear: Arc::default(),
         }
@@ -71,6 +81,9 @@ impl RecoveredDevice {
     /// area was read again from disk, nobody is let in.
     pub fn admit(&self, request: &RecoveryRequest, proof_public_key: &[u8; 32]) -> Admission {
         if self.unclear.load(Ordering::SeqCst) && !self.reload_family_area() {
+            return Admission::Refused;
+        }
+        if !self.add_to_device_log(request, proof_public_key) {
             return Admission::Refused;
         }
         let mut admission = Admission::Refused;
@@ -113,6 +126,29 @@ impl RecoveredDevice {
         admission
     }
 
+    /// Writes the device into the device log, unless it is there already.
+    /// Whether it belongs to the household now.
+    fn add_to_device_log(&self, request: &RecoveryRequest, proof_public_key: &[u8; 32]) -> bool {
+        let known = self.session.read_known_devices();
+        match JoinRules::check_against_device_log(request, proof_public_key, &known.access) {
+            HouseholdFit::Conflict => false,
+            HouseholdFit::Known(_) => true,
+            HouseholdFit::New(sheet_id) => {
+                let addition = LogEntryFactory::create_addition(
+                    &request.device_name,
+                    request.public_keys,
+                    Ownership::WithSheet(sheet_id),
+                    request.consent,
+                );
+                let written = self.device_log_changes.write(vec![addition]);
+                if let Err(problem) = &written {
+                    tracing::warn!("could not log a recovered device: {problem:?}");
+                }
+                written.is_ok()
+            }
+        }
+    }
+
     fn reload_family_area(&self) -> bool {
         let key = self.session.read_locked_keyring().family_key;
         let reloaded = self.area_changes.reload_area(&key).is_ok();
@@ -145,6 +181,7 @@ pub(crate) mod test_data {
             .unwrap();
         let mut sheets = RecoveryInteractors::new(
             device.folder.path(),
+            device.keystore.clone(),
             session,
             unheard_queue(),
             SyncNotices::default(),
@@ -178,7 +215,9 @@ mod tests {
     use std::fs;
 
     use mentalibra_core::household::{RecoveryWrap, Timestamp};
-    use mentalibra_store::secret_provider::SecretProvider;
+    use mentalibra_store::{
+        keys::DeviceSecrets, message_signer::MessageSigner, secret_provider::SecretProvider,
+    };
 
     use super::{test_data::*, *};
     use crate::setup_interactors::test_data::*;
@@ -193,12 +232,17 @@ mod tests {
         HouseholdDocumentMapper::read_household(&household.documents)
     }
 
-    fn request() -> RecoveryRequest {
+    fn request(session: &Session) -> RecoveryRequest {
+        request_of(session, &SecretProvider::draw_device_secrets())
+    }
+
+    fn request_of(session: &Session, secrets: &DeviceSecrets) -> RecoveryRequest {
         RecoveryRequest {
             person_name: "Alex".into(),
             device_name: "Old phone".into(),
-            public_keys: SecretProvider::draw_device_secrets().public_keys(),
+            public_keys: secrets.public_keys(),
             requested_at: Timestamp { unix_millis: 7 },
+            consent: MessageSigner::sign_consent(&sheet_offer(session), secrets),
             signature: [0; 64],
         }
     }
@@ -206,6 +250,7 @@ mod tests {
     fn admitter(device: &TestDevice, session: &Session) -> RecoveredDevice {
         RecoveredDevice::new(
             device.folder.path(),
+            device.keystore.clone(),
             session.clone(),
             unheard_queue(),
             SyncNotices::default(),
@@ -215,7 +260,7 @@ mod tests {
     #[test]
     fn a_locked_household_saves_the_new_person_before_answering() {
         let (device, session, sheet) = locked_household();
-        let request = request();
+        let request = request(&session);
         let Admission::Admitted(area, admitted) =
             admitter(&device, &session).admit(&request, &sheet.proof_public_key)
         else {
@@ -245,7 +290,7 @@ mod tests {
     #[test]
     fn the_same_device_again_gets_the_same_entry() {
         let (device, session, sheet) = locked_household();
-        let request = request();
+        let request = request(&session);
         let admitter = admitter(&device, &session);
         let Admission::Admitted(_, first) = admitter.admit(&request, &sheet.proof_public_key)
         else {
@@ -264,7 +309,7 @@ mod tests {
     #[test]
     fn another_sheet_lets_nobody_in() {
         let (device, session, _) = locked_household();
-        let admission = admitter(&device, &session).admit(&request(), &[9; 32]);
+        let admission = admitter(&device, &session).admit(&request(&session), &[9; 32]);
         assert!(matches!(admission, Admission::Refused));
         assert_eq!(read(&session).devices.len(), 1);
     }
@@ -277,15 +322,15 @@ mod tests {
         let moved = device.folder.path().join("moved");
         fs::rename(&areas, &moved).unwrap();
         fs::write(&areas, b"in the way").unwrap();
-        let admission = admitter.admit(&request(), &sheet.proof_public_key);
+        let admission = admitter.admit(&request(&session), &sheet.proof_public_key);
         assert!(matches!(admission, Admission::Refused));
-        let admission = admitter.admit(&request(), &sheet.proof_public_key);
+        let admission = admitter.admit(&request(&session), &sheet.proof_public_key);
         assert!(matches!(admission, Admission::Refused), "still unclear");
         assert_eq!(read(&session).devices.len(), 1);
 
         fs::remove_file(&areas).unwrap();
         fs::rename(&moved, &areas).unwrap();
-        let admission = admitter.admit(&request(), &sheet.proof_public_key);
+        let admission = admitter.admit(&request(&session), &sheet.proof_public_key);
         assert!(matches!(admission, Admission::Admitted(..)));
     }
 
@@ -303,7 +348,7 @@ mod tests {
         let (device, session, sheet) = locked_household();
         let admitter = admitter(&device, &session);
         fs::write(family_area_file(&device, &session), b"damaged").unwrap();
-        let admission = admitter.admit(&request(), &sheet.proof_public_key);
+        let admission = admitter.admit(&request(&session), &sheet.proof_public_key);
         assert!(matches!(admission, Admission::Admitted(..)), "saved anew");
     }
 
@@ -315,13 +360,13 @@ mod tests {
         let moved = device.folder.path().join("moved");
         fs::rename(&areas, &moved).unwrap();
         fs::write(&areas, b"in the way").unwrap();
-        let admission = admitter.admit(&request(), &sheet.proof_public_key);
+        let admission = admitter.admit(&request(&session), &sheet.proof_public_key);
         assert!(matches!(admission, Admission::Refused));
 
         fs::remove_file(&areas).unwrap();
         fs::rename(&moved, &areas).unwrap();
         fs::write(family_area_file(&device, &session), b"damaged").unwrap();
-        let admission = admitter.admit(&request(), &sheet.proof_public_key);
+        let admission = admitter.admit(&request(&session), &sheet.proof_public_key);
         assert!(
             matches!(admission, Admission::Refused),
             "the disk is not clear yet"
@@ -336,16 +381,14 @@ mod tests {
 
         let (device, session, sheet) = locked_household();
         let secrets = SecretProvider::draw_device_secrets();
-        let request = RecoveryRequest {
-            public_keys: secrets.public_keys(),
-            ..request()
-        };
+        let request = request_of(&session, &secrets);
         let Admission::Admitted(area, admitted) =
             admitter(&device, &session).admit(&request, &sheet.proof_public_key)
         else {
             panic!("refused");
         };
-        let JoinApproval::Approved(sealed) = JoinApprovalEnvelope::seal_family(&area, &admitted)
+        let JoinApproval::Approved(sealed) =
+            JoinApprovalEnvelope::seal_family(&area, &admitted, &session.read_known_devices())
         else {
             panic!("rejected");
         };

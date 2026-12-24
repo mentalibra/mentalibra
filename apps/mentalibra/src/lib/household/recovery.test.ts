@@ -2,9 +2,19 @@ import { describe, expect, it } from "vitest";
 import {
   canPrint,
   inGroups,
+  problemAfterLine,
   problemAfterRestore,
   shortSheetId,
 } from "./recovery";
+
+describe("problemAfterLine", () => {
+  it("says why a line was not accepted", () => {
+    expect(problemAfterLine({ kind: "Verified" })).toBeNull();
+    expect(problemAfterLine({ kind: "Typo", value: 2 })).toBe("lineTypo");
+    expect(problemAfterLine({ kind: "Mismatch" })).toBe("lineMismatch");
+    expect(problemAfterLine({ kind: "Unavailable" })).toBe("sheetNotAllowed");
+  });
+});
 
 describe("inGroups", () => {
   it("splits a line into groups of four", () => {

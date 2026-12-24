@@ -49,6 +49,7 @@ pub fn run() {
             ai_spike::ai_spike_download,
             ai_spike::ai_spike_llm,
             ai_spike::ai_spike_stt,
+            pairing::agree_to_offer,
             pairing::confirm_join,
             pairing::finish_joining,
             pairing::invite_own_device,

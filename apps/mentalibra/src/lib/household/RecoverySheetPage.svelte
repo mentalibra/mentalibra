@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { pickLocale, t } from "#lib/i18n.ts";
+  import { pickLocale, t, type MessageKey } from "#lib/i18n.ts";
   import { current } from "./current-page.svelte.ts";
   import Field from "./Field.svelte";
   import PageFrame from "./PageFrame.svelte";
@@ -7,6 +7,7 @@
     canPrint,
     createRecoverySheet,
     inGroups,
+    problemAfterLine,
     shortSheetId,
     verifyTestLine,
     type RecoverySheet,
@@ -20,7 +21,7 @@
   let copied = $state(false);
   let lineNumber = $state(1);
   let digits = $state("");
-  let problem = $state<"lineTypo" | "lineMismatch" | null>(null);
+  let problem = $state<MessageKey | null>(null);
   let notSaved = $state(false);
   let busy = $state(false);
 
@@ -47,7 +48,7 @@
       if (outcome.kind === "Verified") {
         current.page = { name: "today", household };
       } else {
-        problem = outcome.kind === "Typo" ? "lineTypo" : "lineMismatch";
+        problem = problemAfterLine(outcome);
       }
     } catch {
       notSaved = true;

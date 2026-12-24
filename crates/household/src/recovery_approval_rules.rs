@@ -3,8 +3,9 @@
 use mentalibra_core::{
     household::{DevicePublicKeys, RecoveryCode, RecoveryWrap},
     household_document_mapper::HouseholdDocumentMapper,
+    log_identifiers::LogIdentifiers,
 };
-use mentalibra_store::{joining_ids::derive_joining_ids, key_wrapper::KeyWrapper};
+use mentalibra_store::key_wrapper::KeyWrapper;
 
 use crate::{key_rotation_rules::KeyRotationRules, pending_join_approval::ApprovedDevice};
 
@@ -22,14 +23,15 @@ impl RecoveryApprovalRules {
         public_keys: &DevicePublicKeys,
         code: &RecoveryCode,
     ) -> bool {
-        let ids = derive_joining_ids(&public_keys.endpoint);
+        let device_id = LogIdentifiers::device_id(&public_keys.endpoint);
+        let member_id = LogIdentifiers::member_id(&public_keys.endpoint);
         let [family] = approved.documents.as_slice() else {
             return false;
         };
         let household = HouseholdDocumentMapper::read_household(std::slice::from_ref(family));
         let is_this_device = household.devices.iter().any(|device| {
-            device.device_id == ids.device_id
-                && device.member_id == ids.member_id
+            device.device_id == device_id
+                && device.member_id == member_id
                 && device.public_keys == *public_keys
                 && device.removal.is_none()
         });
@@ -50,8 +52,8 @@ impl RecoveryApprovalRules {
             })
         });
         approved.personal_key.is_none()
-            && approved.device_id == ids.device_id
-            && approved.member_id == ids.member_id
+            && approved.device_id == device_id
+            && approved.member_id == member_id
             && is_this_device
             && opens_the_family_key
     }
@@ -60,10 +62,11 @@ impl RecoveryApprovalRules {
 #[cfg(test)]
 mod tests {
     use mentalibra_core::household::{
-        DeviceId, FamilyKeyUpdate, Household, RecoveryRequest, Timestamp,
+        DeviceId, FamilyKeyUpdate, Household, MemberId, RecoveryRequest, Timestamp,
     };
     use mentalibra_store::{
         keys::{AreaKey, DeviceSecrets, JoinApproval},
+        message_signer::MessageSigner,
         secret_provider::SecretProvider,
     };
 
@@ -72,7 +75,7 @@ mod tests {
         family_key_update_factory::FamilyKeyUpdateFactory,
         join_approval_envelope::JoinApprovalEnvelope,
         recovered_device::{Admission, RecoveredDevice, test_data::locked_household_with_code},
-        setup_interactors::test_data::unheard_queue,
+        setup_interactors::test_data::{sheet_offer, unheard_queue},
         sync_notices::SyncNotices,
     };
 
@@ -96,11 +99,13 @@ mod tests {
             device_name: "Old phone".into(),
             public_keys: secrets.public_keys(),
             requested_at: Timestamp { unix_millis: 7 },
+            consent: MessageSigner::sign_consent(&sheet_offer(&session), &secrets),
             signature: [0; 64],
         };
         let admitter = RecoveredDevice::new(
             device.folder.path(),
-            session,
+            device.keystore.clone(),
+            session.clone(),
             unheard_queue(),
             SyncNotices::default(),
         );
@@ -108,7 +113,8 @@ mod tests {
         else {
             panic!("refused");
         };
-        let JoinApproval::Approved(sealed) = JoinApprovalEnvelope::seal_family(&area, &admitted)
+        let JoinApproval::Approved(sealed) =
+            JoinApprovalEnvelope::seal_family(&area, &admitted, &session.read_known_devices())
         else {
             panic!("rejected");
         };
@@ -164,12 +170,12 @@ mod tests {
             &approved, &other, &code
         ));
         let mut wrong_ids = approved.clone();
-        wrong_ids.device_id = SecretProvider::draw_joining_ids().device_id;
+        wrong_ids.device_id = DeviceId::from_bytes([1; 16]);
         assert!(!RecoveryApprovalRules::check_approval(
             &wrong_ids, &keys, &code
         ));
         let mut wrong_member = approved;
-        wrong_member.member_id = SecretProvider::draw_joining_ids().member_id;
+        wrong_member.member_id = MemberId::from_bytes([1; 16]);
         assert!(!RecoveryApprovalRules::check_approval(
             &wrong_member,
             &keys,
@@ -199,7 +205,7 @@ mod tests {
     fn an_entry_that_differs_from_the_device_is_refused() {
         let (approved, keys, code, _) = approval();
         let other_member = with_entry(&approved, |entry| {
-            entry.member_id = SecretProvider::draw_joining_ids().member_id;
+            entry.member_id = MemberId::from_bytes([1; 16]);
         });
         let other_keys = with_entry(&approved, |entry| entry.public_keys.sealing = [9; 32]);
         let removed = with_entry(&approved, |entry| {

@@ -159,7 +159,7 @@
           finishInvitation("deviceAdded");
         }}
         onreject={() => finishInvitation("deviceTurnedAway")}
-        onfail={() => finishInvitation("deviceNotSaved")}
+        onfail={finishInvitation}
       />
     {/key}
   {:else if invitation}

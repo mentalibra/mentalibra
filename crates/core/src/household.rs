@@ -5,6 +5,8 @@ use std::fmt;
 use automerge::AutoCommit;
 use serde::{Deserialize, Serialize};
 
+use crate::device_log::Signature;
+
 /// Defines a random 128-bit identifier, written as 32 lowercase hex digits.
 macro_rules! id_type {
     ($(#[$doc:meta])* $name:ident) => {
@@ -81,20 +83,11 @@ pub struct HouseholdDraft {
 /// The identifiers drawn when a household is founded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewHouseholdIds {
-    pub household_id: HouseholdId,
     pub member_id: MemberId,
     pub device_id: DeviceId,
     pub family_area_id: AreaId,
     pub private_area_id: AreaId,
     pub device_public_keys: DevicePublicKeys,
-}
-
-/// The identifiers drawn when a device joins.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct JoiningIds {
-    /// Only used if a new person joins.
-    pub member_id: MemberId,
-    pub device_id: DeviceId,
 }
 
 /// The public halves of a device's two key pairs.
@@ -111,6 +104,8 @@ pub struct DevicePublicKeys {
 pub struct JoinRequest {
     pub device_name: String,
     pub public_keys: DevicePublicKeys,
+    /// Agrees to the offer, see `JoinConsent`.
+    pub consent: Signature,
 }
 
 /// What a device that holds the recovery sheet sends to a device of the
@@ -121,6 +116,9 @@ pub struct RecoveryRequest {
     pub device_name: String,
     pub public_keys: DevicePublicKeys,
     pub requested_at: Timestamp,
+    /// Agrees to the offer, see `JoinConsent`. Every device of the household
+    /// can check it, unlike the signature.
+    pub consent: Signature,
     /// Ed25519 with the future endpoint key, over the caller and the sheet
     /// (see `RecoveryRequestCodec`).
     pub signature: [u8; 64],

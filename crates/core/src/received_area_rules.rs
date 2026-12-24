@@ -55,6 +55,7 @@ mod tests {
         },
         household::StoreProblem,
         household_document_mapper::{HouseholdDocumentMapper, test_data::*},
+        log_identifiers::LogIdentifiers,
     };
 
     fn family() -> AreaDocument {
@@ -245,7 +246,7 @@ mod tests {
             let loaded = AreaCodec::decode_area(&saved).unwrap();
             let household = HouseholdDocumentMapper::read_household(&[loaded]);
             assert_eq!(household.name, "");
-            assert_eq!(household.household_id, ids().household_id);
+            assert_eq!(household.household_id, LogIdentifiers::household_id(ANCHOR));
         }
     }
 

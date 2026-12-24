@@ -30,6 +30,7 @@ impl FamilyKeyUpdateFactory {
 
 #[cfg(test)]
 mod tests {
+    use mentalibra_core::device_log::EntryId;
     use mentalibra_core::{
         household::{DeviceRemoval, Household, HouseholdDraft, Timestamp},
         household_factory::HouseholdFactory,
@@ -48,7 +49,7 @@ mod tests {
             member_name: "Owner".into(),
             device_name: "Phone".into(),
         };
-        let mut household = HouseholdFactory::create(&draft, &keys.ids, now);
+        let mut household = HouseholdFactory::create(&draft, &keys.ids, EntryId([1; 32]), now);
         let code = RecoveryCodeFactory::create(&SecretProvider::draw_recovery_digits());
         let mut sheet = KeyWrapper::wrap_with_recovery_code(&code, &keys.family_key, now);
         sheet.created_by = Some(keys.ids.device_id);

@@ -1,12 +1,19 @@
 //! Signs what other devices must be able to check, and checks it.
 
+use std::collections::BTreeMap;
+
 use ed25519_dalek::{Signer, SigningKey, VerifyingKey};
 use mentalibra_core::{
-    device_log::{JoinConsent, LogChange, LogEntry, Signature, SignedEntry, VerifiedEntry},
+    device_log::{
+        DeviceLog, EntryId, JoinConsent, JoinOffer, LogChange, LogEntry, Signature, SignedEntry,
+        VerifiedEntry,
+    },
     device_log_codec::DeviceLogCodec,
+    device_log_merge::DeviceLogMerge,
+    household::DevicePublicKeys,
 };
 
-use crate::keys::Secret;
+use crate::keys::{DeviceSecrets, Secret};
 
 /// Each kind of message starts differently, so that a signature is worth
 /// nothing anywhere else.
@@ -54,10 +61,52 @@ impl MessageSigner {
     }
 
     /// The new device agrees to be added in exactly this way.
-    pub fn sign_consent(consent: &JoinConsent, endpoint_secret: &Secret) -> Signature {
-        let bytes = DeviceLogCodec::encode_consent(consent);
-        sign(CONSENT_CONTEXT, &bytes, endpoint_secret)
+    pub fn sign_consent(offer: &JoinOffer, new_device: &DeviceSecrets) -> Signature {
+        let bytes = encode_consent(offer, &new_device.public_keys());
+        sign(CONSENT_CONTEXT, &bytes, &new_device.endpoint)
     }
+
+    /// Whether the device with these keys agreed to the offer.
+    pub fn verify_consent(
+        offer: &JoinOffer,
+        public_keys: &DevicePublicKeys,
+        consent: &Signature,
+    ) -> bool {
+        let bytes = encode_consent(offer, public_keys);
+        is_signed_by(&public_keys.endpoint, CONSENT_CONTEXT, &bytes, consent)
+    }
+
+    /// Checks every entry of a whole log. One that lacks an entry is refused:
+    /// it could be the one that removed a device.
+    pub fn verify_log(
+        household_anchor: EntryId,
+        entries: Vec<SignedEntry>,
+    ) -> Result<DeviceLog, InvalidEntry> {
+        let count = entries.len();
+        let verified = entries
+            .into_iter()
+            .map(Self::verify_entry)
+            .collect::<Result<Vec<_>, _>>()?;
+        let empty = DeviceLog {
+            household_anchor,
+            entries: BTreeMap::new(),
+        };
+        let log = DeviceLogMerge::add(empty, verified);
+        if count > 0 && log.entries.len() == count {
+            Ok(log)
+        } else {
+            Err(InvalidEntry)
+        }
+    }
+}
+
+fn encode_consent(offer: &JoinOffer, public_keys: &DevicePublicKeys) -> Vec<u8> {
+    DeviceLogCodec::encode_consent(&JoinConsent {
+        household_anchor: offer.household_anchor,
+        added_by: offer.added_by,
+        sealing_public_key: public_keys.sealing,
+        ownership: offer.ownership,
+    })
 }
 
 /// Only the addition of a device needs one.
@@ -74,14 +123,12 @@ fn has_consent(entry: &LogEntry) -> bool {
     let Some(household_anchor) = entry.household_anchor else {
         return false;
     };
-    let expected = JoinConsent {
+    let offer = JoinOffer {
         household_anchor,
         added_by: entry.author,
-        sealing_public_key: public_keys.sealing,
         ownership: *ownership,
     };
-    let bytes = DeviceLogCodec::encode_consent(&expected);
-    is_signed_by(&public_keys.endpoint, CONSENT_CONTEXT, &bytes, consent)
+    MessageSigner::verify_consent(&offer, public_keys, consent)
 }
 
 fn sign(context: &[u8], bytes: &[u8], secret: &Secret) -> Signature {
@@ -141,11 +188,10 @@ mod tests {
         })
     }
 
-    fn consent() -> JoinConsent {
-        JoinConsent {
+    fn offer() -> JoinOffer {
+        JoinOffer {
             household_anchor: HOUSEHOLD,
             added_by: public_keys(1).endpoint,
-            sealing_public_key: public_keys(2).sealing,
             ownership: Ownership::OwnDevice,
         }
     }
@@ -176,7 +222,7 @@ mod tests {
 
     #[test]
     fn every_changed_byte_is_noticed() {
-        let consent = MessageSigner::sign_consent(&consent(), &secrets(2).endpoint);
+        let consent = MessageSigner::sign_consent(&offer(), &secrets(2));
         for entry in [removal(), addition(consent)] {
             let signed = sign_entry(&entry).expect("it is valid").signed;
             for at in 0..signed.bytes.len() {
@@ -223,40 +269,44 @@ mod tests {
             };
             assert_eq!(MessageSigner::verify_entry(signed), Err(InvalidEntry));
         }
-        let bytes = DeviceLogCodec::encode_consent(&consent());
+        let bytes = DeviceLogCodec::encode_consent(&JoinConsent {
+            household_anchor: HOUSEHOLD,
+            added_by: public_keys(1).endpoint,
+            sealing_public_key: public_keys(2).sealing,
+            ownership: Ownership::OwnDevice,
+        });
         let consent = sign(ENTRY_CONTEXT, &bytes, &secrets(2).endpoint);
         assert_eq!(sign_entry(&addition(consent)), Err(InvalidEntry));
     }
 
     #[test]
     fn new_device_must_agree_to_exactly_this() {
-        let sign = |consent: &JoinConsent, device| {
-            let consent = MessageSigner::sign_consent(consent, &secrets(device).endpoint);
+        let sign = |offer: &JoinOffer, new_device: &DeviceSecrets| {
+            let consent = MessageSigner::sign_consent(offer, new_device);
             sign_entry(&addition(consent))
         };
-        assert!(sign(&consent(), 2).is_ok());
+        assert!(sign(&offer(), &secrets(2)).is_ok());
         // Somebody else agreed for it.
-        assert_eq!(sign(&consent(), 1), Err(InvalidEntry));
+        assert_eq!(sign(&offer(), &secrets(1)), Err(InvalidEntry));
+        let mut other_sealing_key = secrets(2);
+        other_sealing_key.sealing = secrets(3).sealing;
+        assert_eq!(sign(&offer(), &other_sealing_key), Err(InvalidEntry));
         let others = [
-            JoinConsent {
+            JoinOffer {
                 household_anchor: EntryId([9; 32]),
-                ..consent()
+                ..offer()
             },
-            JoinConsent {
+            JoinOffer {
                 added_by: public_keys(3).endpoint,
-                ..consent()
+                ..offer()
             },
-            JoinConsent {
-                sealing_public_key: public_keys(3).sealing,
-                ..consent()
-            },
-            JoinConsent {
+            JoinOffer {
                 ownership: Ownership::NewPerson,
-                ..consent()
+                ..offer()
             },
         ];
         for other in others {
-            assert_eq!(sign(&other, 2), Err(InvalidEntry));
+            assert_eq!(sign(&other, &secrets(2)), Err(InvalidEntry));
         }
     }
 

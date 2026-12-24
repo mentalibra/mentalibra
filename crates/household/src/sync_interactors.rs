@@ -171,11 +171,14 @@ mod tests {
     };
 
     use automerge::{ActorId, AutoCommit, ROOT, ReadDoc, transaction::Transactable};
-    use mentalibra_core::household::{
-        AreaDocument, Device, DeviceId, DevicePublicKeys, FamilyKeyUpdate, Household, JoinRequest,
+    use mentalibra_core::{
+        device_log::Ownership,
+        household::{AreaDocument, Device, DeviceId, DevicePublicKeys, FamilyKeyUpdate, Household},
     };
     use mentalibra_store::{
+        device_log_store::DeviceLogStore,
         key_wrapper::KeyWrapper,
+        keyring_protector::KeyringProtector,
         keys::{JoinApproval, KeyedArea},
         secret_provider::SecretProvider,
     };
@@ -184,17 +187,20 @@ mod tests {
     use super::*;
     use crate::{
         clock_provider::ClockProvider,
+        device_log_changes::DeviceLogChanges,
         dialog::SyncNoticeKind,
         family_key_update_factory::FamilyKeyUpdateFactory,
         household_devices::HouseholdDevices,
         household_invitation_rules::HouseholdInvitationPurpose,
         join_approval_envelope::JoinApprovalEnvelope,
+        join_request_factory::JoinRequestFactory,
         key_rotation_rules::KeyRotationRules,
+        log_entry_factory::LogEntryFactory,
         private_area::PrivateArea,
         session::OpenHousehold,
         setup_interactors::{
             UnlockOutcome,
-            test_data::{PIN, TestDevice, draft},
+            test_data::{PIN, TestDevice, draft, offer},
         },
         sync_notices::SyncNotice,
         sync_queue::{SyncPauses, SyncRequests},
@@ -260,31 +266,49 @@ mod tests {
             let secrets = SecretProvider::draw_device_secrets();
             let waiting = WaitingJoin {
                 request_id: 1,
-                request: JoinRequest {
-                    device_name: "Another device".into(),
-                    public_keys: secrets.public_keys(),
-                },
+                request: JoinRequestFactory::create(
+                    &JoinRequestFactory::create_device(secrets.clone(), "Another device"),
+                    &offer(&self.session, Ownership::from(&purpose)),
+                ),
                 purpose,
             };
-            let ids = SecretProvider::draw_joining_ids();
+            let addition = LogEntryFactory::create_addition(
+                &waiting.request.device_name,
+                waiting.request.public_keys,
+                Ownership::from(&waiting.purpose),
+                waiting.request.consent,
+            );
+            self.log_changes().write(vec![addition]).unwrap();
             let open = self.session.read_open_household();
-            let (area, device) = HouseholdDevices::add(open, &waiting, &ids);
+            let (area, device) = HouseholdDevices::add(open, &waiting);
             self.changes().commit(area).unwrap();
             let open = self.session.read_open_household();
-            let approval = JoinApprovalEnvelope::seal(open, &device, &waiting.purpose);
+            let approval =
+                JoinApprovalEnvelope::seal(open, &device, &self.session.read_known_devices());
             let JoinApproval::Approved(sealed) = approval else {
                 panic!("the device was approved");
             };
             let approved = JoinApprovalEnvelope::open(&sealed, secrets).unwrap();
+            let known = approved.known_devices.clone();
             let (keys, documents) = PrivateArea::complete(approved, ClockProvider::read_clock());
             let joined = Self::new(peers);
-            let keyring = joined.device.save_household(&keys, documents.clone());
+            let keyring = joined
+                .device
+                .save_household(&keys, documents.clone(), &known);
+            joined.session.install_known_devices(known);
             joined.session.open_session(OpenHousehold {
                 keyring,
                 area_keys: vec![keys.family_key, keys.personal_key],
                 documents,
             });
             joined
+        }
+
+        fn log_changes(&self) -> DeviceLogChanges {
+            let files = HouseholdFileProvider::new(self.device.folder.path());
+            let protector = KeyringProtector::new(self.device.keystore.clone());
+            let store = DeviceLogStore::new(files, protector);
+            DeviceLogChanges::new(self.session.clone(), store)
         }
 
         fn changes(&self) -> AreaChanges {
@@ -396,6 +420,7 @@ mod tests {
         let (phone_network, tablet_network) = loopback_devices();
         let mut phone_recovery = RecoveryInteractors::new(
             phone.device.folder.path(),
+            phone.device.keystore.clone(),
             phone.session.clone(),
             phone.queue.clone(),
             phone.notices.clone(),
@@ -425,6 +450,7 @@ mod tests {
         );
         let tablet_recovery = RecoveryInteractors::new(
             tablet.device.folder.path(),
+            tablet.device.keystore.clone(),
             tablet.session.clone(),
             tablet.queue.clone(),
             tablet.notices.clone(),

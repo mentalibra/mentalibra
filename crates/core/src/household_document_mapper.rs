@@ -628,6 +628,7 @@ fn entries<T>(
 pub(crate) mod test_data {
     use super::*;
     use crate::{
+        device_log::EntryId,
         household::{HouseholdDraft, NewHouseholdIds},
         household_factory::HouseholdFactory,
     };
@@ -644,9 +645,10 @@ pub(crate) mod test_data {
         }
     }
 
+    pub const ANCHOR: EntryId = EntryId([1; 32]);
+
     pub fn ids() -> NewHouseholdIds {
         NewHouseholdIds {
-            household_id: HouseholdId::from_bytes([1; 16]),
             member_id: MemberId::from_bytes([2; 16]),
             device_id: DeviceId::from_bytes([3; 16]),
             family_area_id: AreaId::from_bytes([4; 16]),
@@ -659,7 +661,7 @@ pub(crate) mod test_data {
     }
 
     pub fn founding_documents() -> Vec<AreaDocument> {
-        let household = HouseholdFactory::create(&draft(), &ids(), NOW);
+        let household = HouseholdFactory::create(&draft(), &ids(), ANCHOR, NOW);
         HouseholdDocumentMapper::write_household(ids().family_area_id, &household)
     }
 
@@ -1011,7 +1013,7 @@ mod tests {
 
     #[test]
     fn written_household_reads_back_complete() {
-        let household = HouseholdFactory::create(&draft(), &ids(), NOW);
+        let household = HouseholdFactory::create(&draft(), &ids(), ANCHOR, NOW);
         let mut areas = founding_documents();
         areas.reverse();
         assert_eq!(Mapper::read_household(&areas), household);

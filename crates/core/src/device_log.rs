@@ -96,6 +96,15 @@ pub struct LogSheet {
     pub sealing_public_key: [u8; 32],
 }
 
+/// What a device of the household offers a new one before that agrees.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JoinOffer {
+    pub household_anchor: EntryId,
+    /// The endpoint key of the device that adds the new one.
+    pub added_by: [u8; 32],
+    pub ownership: Ownership,
+}
+
 /// What a new device signs before it is added.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JoinConsent {

@@ -179,6 +179,12 @@ export const messages = {
     joinIntro:
       "On a device of the household, open “Devices” and create an invitation. Then type its code here.",
     invitationCode: "Invitation code",
+    findInviter: "Find the other device",
+    offerOwnDevice:
+      "Found. The other device invites this one as another device of the same person. That person’s private area will be on both.",
+    offerNewPerson:
+      "Found. The other device invites you as a new person, with a private area of your own.",
+    agreeOnlyIfExpected: "Only go on if that is what you expect.",
     askToJoin: "Ask to join",
     searchingInviter:
       "Looking for the other device … This can take half a minute.",
@@ -224,6 +230,8 @@ export const messages = {
       "The device was turned away. Its invitation is no longer valid.",
     deviceNotSaved:
       "The device could not be saved, so it was turned away. Check the free storage and create a new invitation.",
+    deviceNotAllowed:
+      "This device cannot let the other one in right now, so it was turned away. Use another device of your household.",
     storageProblemTitle: "Your household cannot be opened",
     keystoreUnavailable:
       "The key that protects your household is not available from this device’s system. Restart the device and try again.",
@@ -257,6 +265,8 @@ export const messages = {
       "This line has a typo. Compare it with your paper digit by digit.",
     lineMismatch:
       "This line is from another sheet. Check the sheet number on your paper.",
+    sheetNotAllowed:
+      "This device cannot replace the recovery sheet right now. Use another device of your household.",
     sheetNotConfirmed:
       "The confirmation could not be saved on this device. Check the free storage and try again.",
     confirmSheet: "Confirm",
@@ -470,6 +480,12 @@ export const messages = {
     joinIntro:
       "Öffne auf einem Gerät des Haushalts „Geräte“ und erstelle eine Einladung. Tippe dann ihren Code hier ein.",
     invitationCode: "Einladungscode",
+    findInviter: "Anderes Gerät suchen",
+    offerOwnDevice:
+      "Gefunden. Das andere Gerät lädt dieses als weiteres Gerät derselben Person ein. Der private Bereich dieser Person liegt dann auf beiden.",
+    offerNewPerson:
+      "Gefunden. Das andere Gerät lädt dich als neue Person ein, mit einem eigenen privaten Bereich.",
+    agreeOnlyIfExpected: "Mach nur weiter, wenn du genau das erwartest.",
     askToJoin: "Beitritt anfragen",
     searchingInviter:
       "Das andere Gerät wird gesucht … Das kann eine halbe Minute dauern.",
@@ -517,6 +533,8 @@ export const messages = {
       "Das Gerät wurde abgelehnt. Seine Einladung gilt nicht mehr.",
     deviceNotSaved:
       "Das Gerät ließ sich nicht speichern und wurde deshalb abgelehnt. Prüfe den freien Speicherplatz und erstelle eine neue Einladung.",
+    deviceNotAllowed:
+      "Dieses Gerät kann das andere gerade nicht aufnehmen und hat es deshalb abgelehnt. Nimm ein anderes Gerät eures Haushalts.",
     storageProblemTitle: "Dein Haushalt lässt sich nicht öffnen",
     keystoreUnavailable:
       "Das System gibt den Schlüssel nicht heraus, der deinen Haushalt schützt. Starte das Gerät neu und versuche es noch einmal.",
@@ -551,6 +569,8 @@ export const messages = {
       "In dieser Zeile steckt ein Tippfehler. Vergleiche sie Ziffer für Ziffer mit deinem Papier.",
     lineMismatch:
       "Diese Zeile gehört zu einem anderen Blatt. Prüfe die Blattnummer auf deinem Papier.",
+    sheetNotAllowed:
+      "Dieses Gerät kann das Notfallblatt gerade nicht ersetzen. Nimm ein anderes Gerät eures Haushalts.",
     sheetNotConfirmed:
       "Die Bestätigung konnte auf diesem Gerät nicht gespeichert werden. Prüfe den freien Speicherplatz und versuche es noch einmal.",
     confirmSheet: "Bestätigen",

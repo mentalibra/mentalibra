@@ -1,7 +1,7 @@
 //! Which devices belong to the household, and whose they are.
 
 use mentalibra_core::{
-    household::{Device, DeviceId, DeviceRemoval, Household, JoiningIds, Timestamp},
+    household::{Device, DeviceId, DeviceRemoval, Household, Timestamp},
     household_document_mapper::HouseholdDocumentMapper,
 };
 use mentalibra_store::keys::KeyedArea;
@@ -40,11 +40,7 @@ impl HouseholdDevices {
 
     /// Adds a device to the family area, with its member if that one is new.
     /// Returns the changed area and the device.
-    pub fn add(
-        open: OpenHousehold,
-        waiting: &WaitingJoin,
-        ids: &JoiningIds,
-    ) -> (KeyedArea, Device) {
+    pub fn add(open: OpenHousehold, waiting: &WaitingJoin) -> (KeyedArea, Device) {
         let household = HouseholdDocumentMapper::read_household(&open.documents);
         let inviting_member = household
             .devices
@@ -52,7 +48,7 @@ impl HouseholdDevices {
             .find(|device| device.device_id == open.keyring.device_id)
             .expect("this device belongs to its household")
             .member_id;
-        let (member, device) = DeviceFactory::create(waiting, ids, inviting_member);
+        let (member, device) = DeviceFactory::create(waiting, inviting_member);
         let mut area = open.into_family_area();
         if let Some(member) = member {
             area.document = HouseholdDocumentMapper::write_member(area.document, &member);

@@ -23,6 +23,7 @@ impl PrivateArea {
             family_key,
             personal_key,
             mut documents,
+            known_devices: _,
         } = approved;
         let personal_key = personal_key.unwrap_or_else(|| {
             let key = SecretProvider::draw_personal_key();

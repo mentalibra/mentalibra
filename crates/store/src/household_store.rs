@@ -1,9 +1,13 @@
 //! Saves a household that is new on this device.
 
-use mentalibra_core::household::AreaDocument;
+use mentalibra_core::{
+    device_log::{DeviceLog, RemovalDecisions},
+    household::AreaDocument,
+};
 
 use crate::{
     area_store::AreaStore,
+    device_log_store::DeviceLogStore,
     key_matcher::KeyMatcher,
     keyring_store::{KeyringStore, LoadedKeyring},
     keys::{DeviceKeys, Keyring},
@@ -14,15 +18,20 @@ use crate::{
 #[derive(Debug, Clone)]
 pub struct HouseholdStore {
     areas: AreaStore,
+    device_log: DeviceLogStore,
     keyring: KeyringStore,
 }
 
 impl HouseholdStore {
-    pub const fn new(areas: AreaStore, keyring: KeyringStore) -> Self {
-        Self { areas, keyring }
+    pub const fn new(areas: AreaStore, device_log: DeviceLogStore, keyring: KeyringStore) -> Self {
+        Self {
+            areas,
+            device_log,
+            keyring,
+        }
     }
 
-    /// Saves the areas first and the keyring last. If this is interrupted,
+    /// Saves the areas and the device log first and the keyring last. If this is interrupted,
     /// there is no keyring yet, and the app correctly finds no household.
     /// A household that is already there, readable or not, is never replaced.
     pub fn persist_household(
@@ -30,6 +39,8 @@ impl HouseholdStore {
         pin: &str,
         keys: &DeviceKeys,
         documents: Vec<AreaDocument>,
+        log: &DeviceLog,
+        decisions: &RemovalDecisions,
     ) -> Result<Keyring, SaveError> {
         if !matches!(self.keyring.load_keyring(), LoadedKeyring::Missing) {
             return Err(SaveError::HouseholdExists);
@@ -37,6 +48,8 @@ impl HouseholdStore {
         let area_keys = [keys.family_key.clone(), keys.personal_key.clone()];
         let mut areas = KeyMatcher::match_keys_to_areas(documents, &area_keys);
         self.areas.save_areas(&mut areas)?;
+        self.device_log.save_log(log)?;
+        self.device_log.save_decisions(decisions)?;
         self.keyring.save_keyring(pin, keys)
     }
 }
@@ -44,6 +57,7 @@ impl HouseholdStore {
 #[cfg(test)]
 pub(crate) mod test_data {
     use mentalibra_core::{
+        device_log::EntryId,
         household::{AreaDocument, HouseholdDraft, Timestamp},
         household_document_mapper::HouseholdDocumentMapper,
         household_factory::HouseholdFactory,
@@ -62,6 +76,7 @@ pub(crate) mod test_data {
                 device_name: "Test phone".into(),
             },
             &keys.ids,
+            EntryId([1; 32]),
             Timestamp {
                 unix_millis: 1_800_000_000_000,
             },
@@ -76,7 +91,9 @@ mod tests {
     use std::{fs, path::Path};
 
     use mentalibra_core::{
-        household::StoreProblem, household_document_mapper::HouseholdDocumentMapper,
+        device_log::{LogChange, LogEntry},
+        household::{StoreProblem, Timestamp},
+        household_document_mapper::HouseholdDocumentMapper,
     };
     use tempfile::{TempDir, tempdir};
 
@@ -93,6 +110,7 @@ mod tests {
             KeystoreProvider,
             test_data::{memory_keystore, no_keystore},
         },
+        message_signer::MessageSigner,
         pin_key_deriver::PinKeyDeriver,
         secret_provider::SecretProvider,
     };
@@ -124,14 +142,24 @@ mod tests {
             )
         }
 
+        fn device_log(&self) -> DeviceLogStore {
+            DeviceLogStore::new(
+                HouseholdFileProvider::new(self.folder.path()),
+                KeyringProtector::new(self.keystore.clone()),
+            )
+        }
+
         fn found_household(&self) -> Result<NewHouseholdKeys, SaveError> {
             let keys = SecretProvider::draw_new_household_keys();
             let documents = founding_documents(&keys);
-            let keyring = HouseholdStore::new(self.areas(), self.keyring()).persist_household(
-                PIN,
-                &keys.device_keys(),
-                documents,
-            )?;
+            let keyring = HouseholdStore::new(self.areas(), self.device_log(), self.keyring())
+                .persist_household(
+                    PIN,
+                    &keys.device_keys(),
+                    documents,
+                    &founding_log(&keys),
+                    &RemovalDecisions::default(),
+                )?;
             assert_eq!(keyring.device_id, keys.ids.device_id);
             Ok(keys)
         }
@@ -143,6 +171,23 @@ mod tests {
             let pin_key = PinKeyDeriver::derive(pin, &keyring.pin_parameters);
             KeyWrapper::unlock_area_keys(&keyring, &pin_key)
         }
+    }
+
+    fn founding_log(keys: &NewHouseholdKeys) -> DeviceLog {
+        let entry = LogEntry {
+            household_anchor: None,
+            author: keys.ids.device_public_keys.endpoint,
+            parents: Vec::new(),
+            affects_access: true,
+            change: LogChange::Founded {
+                device_name: "Test phone".into(),
+                public_keys: keys.ids.device_public_keys,
+                nonce: keys.founding_nonce,
+            },
+            written_at: Timestamp { unix_millis: 1 },
+        };
+        let entry = MessageSigner::sign_entry(&entry, &keys.device_secrets.endpoint).unwrap();
+        MessageSigner::verify_log(entry.entry_id, vec![entry.signed]).unwrap()
     }
 
     fn all_files(folder: &Path) -> Vec<Vec<u8>> {
@@ -171,7 +216,9 @@ mod tests {
         );
         let household = HouseholdDocumentMapper::read_household(&areas);
         assert_eq!(household.name, HOUSEHOLD_NAME);
-        assert_eq!(household.household_id, keys.ids.household_id);
+        assert_eq!(device.device_log().load_log(), Ok(founding_log(&keys)));
+        let decisions = device.device_log().load_decisions();
+        assert_eq!(decisions, Ok(RemovalDecisions::default()));
     }
 
     #[test]
@@ -223,7 +270,7 @@ mod tests {
         let device = Device::new(memory_keystore());
         let keys = device.found_household().unwrap();
         let files = all_files(device.folder.path());
-        assert_eq!(files.len(), 3);
+        assert_eq!(files.len(), 5);
 
         let searched: [(&str, &[u8]); 6] = [
             ("household name", HOUSEHOLD_NAME.as_bytes()),

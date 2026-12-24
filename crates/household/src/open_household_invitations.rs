@@ -38,6 +38,7 @@ impl OpenHouseholdInvitations {
 
 #[cfg(test)]
 mod tests {
+    use mentalibra_core::device_log::EntryId;
     use mentalibra_core::household::Timestamp;
     use mentalibra_store::secret_provider::SecretProvider;
 
@@ -49,6 +50,8 @@ mod tests {
         let invitation = || {
             HouseholdInvitationFactory::create(
                 HouseholdInvitationFactory::create_for_own_device(),
+                EntryId([1; 32]),
+                [2; 32],
                 SecretProvider::draw_invitation_secret(),
                 Timestamp { unix_millis: 0 },
             )

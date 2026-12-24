@@ -3,9 +3,9 @@
 use std::collections::BTreeSet;
 
 use mentalibra_core::{
-    device_log::{DeviceLog, EntryId, LogChange, LogEntry},
+    device_log::{DeviceLog, EntryId, LogChange, LogEntry, LogSheet, Ownership, Signature},
     device_log_codec::{DeviceLogCodec, MAX_PARENTS, MAX_REMOVED_DEVICES},
-    household::{DeviceId, DevicePublicKeys, Timestamp},
+    household::{DeviceId, DevicePublicKeys, RecoveryWrap, Timestamp},
 };
 
 /// Creates entries. Whether they are allowed is decided elsewhere.
@@ -75,6 +75,32 @@ impl LogEntryFactory {
         entries
     }
 
+    /// Adds a device that agreed to it.
+    pub fn create_addition(
+        device_name: &str,
+        public_keys: DevicePublicKeys,
+        ownership: Ownership,
+        consent: Signature,
+    ) -> LogChange {
+        LogChange::DeviceAdded {
+            device_name: device_name.to_owned(),
+            public_keys,
+            ownership,
+            consent,
+        }
+    }
+
+    /// Makes a sheet the valid one. `None` for a sheet from before it had a
+    /// sealing key.
+    pub fn create_sheet(sheet: &RecoveryWrap) -> Option<LogChange> {
+        Some(LogChange::SheetReplaced(LogSheet {
+            sheet_id: sheet.sheet_id,
+            salt: sheet.salt,
+            proof_public_key: sheet.proof_public_key,
+            sealing_public_key: sheet.sealing_public_key?,
+        }))
+    }
+
     /// Removes the devices, in as few entries as possible.
     pub fn create_removal(device_ids: &[DeviceId]) -> Vec<LogChange> {
         let device_ids: BTreeSet<DeviceId> = device_ids.iter().copied().collect();
@@ -108,16 +134,18 @@ fn identify(entry: &LogEntry) -> EntryId {
 #[cfg(test)]
 mod tests {
     use mentalibra_core::{
-        device_log::{DeviceState, JoinConsent, Ownership, RemovalDecisions},
+        device_log::{DeviceState, JoinOffer, RemovalDecisions},
         device_log_merge::DeviceLogMerge,
         device_log_rules::DeviceLogRules,
         log_identifiers::LogIdentifiers,
     };
     use mentalibra_store::{
-        keys::DeviceSecrets, message_signer::MessageSigner, secret_provider::SecretProvider,
+        key_wrapper::KeyWrapper, keys::DeviceSecrets, message_signer::MessageSigner,
+        secret_provider::SecretProvider,
     };
 
     use super::*;
+    use crate::recovery_code_factory::RecoveryCodeFactory;
 
     const NOW: Timestamp = Timestamp { unix_millis: 5 };
 
@@ -144,19 +172,13 @@ mod tests {
     }
 
     fn adding(log: &DeviceLog, inviting: &DeviceSecrets, new: &DeviceSecrets) -> LogChange {
-        let public_keys = new.public_keys();
-        let consent = JoinConsent {
+        let offer = JoinOffer {
             household_anchor: log.household_anchor,
             added_by: inviting.public_keys().endpoint,
-            sealing_public_key: public_keys.sealing,
             ownership: Ownership::OwnDevice,
         };
-        LogChange::DeviceAdded {
-            device_name: "Tablet".into(),
-            public_keys,
-            ownership: Ownership::OwnDevice,
-            consent: MessageSigner::sign_consent(&consent, &new.endpoint),
-        }
+        let consent = MessageSigner::sign_consent(&offer, new);
+        LogEntryFactory::create_addition("Tablet", new.public_keys(), offer.ownership, consent)
     }
 
     fn id_of(secrets: &DeviceSecrets) -> DeviceId {
@@ -225,5 +247,23 @@ mod tests {
             assert_eq!(log.entries.len(), known + combined + 1);
             assert_eq!(find_last_entries(&log).len(), 1);
         }
+    }
+
+    #[test]
+    fn a_sheet_is_logged_with_its_public_part() {
+        let household = SecretProvider::draw_new_household_keys();
+        let digits = SecretProvider::draw_recovery_digits();
+        let code = RecoveryCodeFactory::create(&digits);
+        let mut sheet = KeyWrapper::wrap_with_recovery_code(&code, &household.family_key, NOW);
+        let expected = LogSheet {
+            sheet_id: sheet.sheet_id,
+            salt: sheet.salt,
+            proof_public_key: sheet.proof_public_key,
+            sealing_public_key: sheet.sealing_public_key.unwrap(),
+        };
+        let logged = LogEntryFactory::create_sheet(&sheet);
+        assert_eq!(logged, Some(LogChange::SheetReplaced(expected)));
+        sheet.sealing_public_key = None;
+        assert_eq!(LogEntryFactory::create_sheet(&sheet), None);
     }
 }

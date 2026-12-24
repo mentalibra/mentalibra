@@ -53,6 +53,7 @@ impl From<(SyncNotice, &Household)> for SyncNoticeSummary {
 
 #[cfg(test)]
 mod tests {
+    use mentalibra_core::device_log::EntryId;
     use mentalibra_core::{
         household::{HouseholdDraft, Timestamp},
         household_factory::HouseholdFactory,
@@ -90,7 +91,8 @@ mod tests {
             member_name: "Alex".into(),
             device_name: "Test phone".into(),
         };
-        let household = HouseholdFactory::create(&draft, &ids, Timestamp { unix_millis: 0 });
+        let household =
+            HouseholdFactory::create(&draft, &ids, EntryId([1; 32]), Timestamp { unix_millis: 0 });
         let phone = ids.device_id;
         for (notice, kind) in [
             (

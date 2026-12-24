@@ -1,6 +1,6 @@
 //! What an invitation is for and how long it is valid.
 
-use mentalibra_core::household::Timestamp;
+use mentalibra_core::{device_log::JoinOffer, household::Timestamp};
 use mentalibra_store::keys::HouseholdInvitationSecret;
 
 /// Who joins with the invitation.
@@ -17,6 +17,8 @@ pub enum HouseholdInvitationPurpose {
 pub struct HouseholdInvitation {
     pub secret: HouseholdInvitationSecret,
     pub purpose: HouseholdInvitationPurpose,
+    /// What the new device hears and agrees to.
+    pub offer: JoinOffer,
     pub expires_at: Timestamp,
 }
 
@@ -44,6 +46,7 @@ impl HouseholdInvitationRules {
 
 #[cfg(test)]
 mod tests {
+    use mentalibra_core::device_log::EntryId;
     use mentalibra_store::secret_provider::SecretProvider;
 
     use super::*;
@@ -54,6 +57,8 @@ mod tests {
         let at = |unix_millis| Timestamp { unix_millis };
         let invitation = HouseholdInvitationFactory::create(
             HouseholdInvitationFactory::create_for_own_device(),
+            EntryId([1; 32]),
+            [2; 32],
             SecretProvider::draw_invitation_secret(),
             at(1_000),
         );
