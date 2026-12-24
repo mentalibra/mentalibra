@@ -5,7 +5,7 @@ use mentalibra_core::{
     household::{DeviceId, Household},
 };
 
-use crate::dialog::DeviceSummary;
+use crate::dialog::{DeviceSummary, DisputedRemovalSummary};
 
 /// Lists and finds the devices of a household.
 #[derive(Debug)]
@@ -19,25 +19,40 @@ impl HouseholdDevices {
         household: &Household,
         this_device: DeviceId,
     ) -> Vec<DeviceSummary> {
-        let find_member = |device: &DeviceAccess| {
-            let mut members = household.members.iter();
-            members
-                .find(|member| member.member_id == device.member_id)
-                .map(|member| member.name.clone())
-        };
         access
             .devices
             .iter()
             .filter(|device| device.state != DeviceState::Removed)
-            .map(|device| DeviceSummary {
-                device_id: device.device_id.to_string(),
-                device_name: choose_name(device, household),
-                member_id: device.member_id.to_string(),
-                member_name: find_member(device).unwrap_or_default(),
-                is_this_device: device.device_id == this_device,
-                added_by: device.added_by.map(|device_id| device_id.to_string()),
-                added_at: device.added_at,
-                joined_with_sheet_at: device.joined_with_sheet.map(|join| join.joined_at),
+            .map(|device| summarize(device, household, this_device))
+            .collect()
+    }
+
+    /// Every removal that contradicts another one, answered or not.
+    pub fn list_disputed(
+        access: &HouseholdAccess,
+        household: &Household,
+        this_device: DeviceId,
+    ) -> Vec<DisputedRemovalSummary> {
+        let find = |device_id: DeviceId| {
+            let mut devices = access.devices.iter();
+            devices
+                .find(|device| device.device_id == device_id)
+                .map(|device| summarize(device, household, this_device))
+        };
+        access
+            .disputed
+            .iter()
+            .filter_map(|removal| {
+                Some(DisputedRemovalSummary {
+                    entry_id: removal.entry_id.to_string(),
+                    removed_by: find(removal.removed_by_device)?,
+                    removed_devices: removal
+                        .removed_devices
+                        .iter()
+                        .filter_map(|device_id| find(*device_id))
+                        .collect(),
+                    counts: removal.counts,
+                })
             })
             .collect()
     }
@@ -62,6 +77,21 @@ impl HouseholdDevices {
     }
 }
 
+fn summarize(device: &DeviceAccess, household: &Household, this_device: DeviceId) -> DeviceSummary {
+    let mut members = household.members.iter();
+    let member = members.find(|member| member.member_id == device.member_id);
+    DeviceSummary {
+        device_id: device.device_id.to_string(),
+        device_name: choose_name(device, household),
+        member_id: device.member_id.to_string(),
+        member_name: member.map_or_else(String::new, |member| member.name.clone()),
+        is_this_device: device.device_id == this_device,
+        added_by: device.added_by.map(|device_id| device_id.to_string()),
+        added_at: device.added_at,
+        joined_with_sheet_at: device.joined_with_sheet.map(|join| join.joined_at),
+    }
+}
+
 /// The name in the device log. A device that joined with the recovery sheet
 /// chose its real name later, in the family area.
 fn choose_name(device: &DeviceAccess, household: &Household) -> String {
@@ -74,7 +104,14 @@ fn choose_name(device: &DeviceAccess, household: &Household) -> String {
 
 #[cfg(test)]
 mod tests {
-    use mentalibra_core::household::{HouseholdId, Member, MemberId, Timestamp};
+    use crate::session::KnownDevices;
+    use mentalibra_core::{
+        device_log::{DeviceLog, Ownership, RemovalDecisions},
+        device_log_merge::DeviceLogMerge,
+        device_log_rules::DeviceLogRules,
+        household::{HouseholdId, Member, MemberId, Timestamp},
+    };
+    use mentalibra_store::secret_provider::SecretProvider;
 
     use super::*;
     use crate::setup_interactors::test_data::*;
@@ -167,6 +204,54 @@ mod tests {
         let listed = HouseholdDevices::list(&access, &household, DeviceId::from_bytes([3; 16]));
         let names: Vec<_> = listed.iter().map(|device| &device.device_name).collect();
         assert_eq!(names, ["Phone", "Mine"]);
+    }
+
+    fn known_by(log: DeviceLog, decisions: RemovalDecisions) -> KnownDevices {
+        KnownDevices {
+            access: DeviceLogRules::decide_access(&log, &decisions),
+            log,
+            decisions,
+            is_saved: true,
+        }
+    }
+
+    fn ids(devices: &[DeviceSummary]) -> Vec<&str> {
+        let ids = devices.iter();
+        ids.map(|device| device.device_id.as_str()).collect()
+    }
+
+    #[test]
+    fn a_disputed_removal_names_everybody_and_the_answer() {
+        let (phone, log) = founding_log();
+        let tablet = SecretProvider::draw_device_secrets();
+        let log = add_to_log(&log, &phone, &tablet, Ownership::NewPerson);
+        let one = remove_from_log(&log, &phone, &[id_of(&tablet)]);
+        let two = remove_from_log(&log, &tablet, &[id_of(&phone)]);
+        let log = DeviceLogMerge::add(one, two.entries.into_values());
+        let known = known_by(log.clone(), RemovalDecisions::default());
+        let household = household(Vec::new());
+        let list = |known: &KnownDevices| {
+            HouseholdDevices::list_disputed(&known.access, &household, id_of(&tablet))
+        };
+        let disputed = list(&known);
+        assert_eq!(disputed.len(), 2);
+        let by_phone = disputed
+            .iter()
+            .find(|removal| !removal.removed_by.is_this_device)
+            .unwrap();
+        assert_eq!(by_phone.removed_by.device_id, id_of(&phone).to_string());
+        assert_eq!(ids(&by_phone.removed_devices), [id_of(&tablet).to_string()]);
+        assert!(disputed.iter().all(|removal| removal.counts.is_none()));
+
+        let entry_ids = known.access.disputed.iter().map(|removal| removal.entry_id);
+        let decisions = entry_ids
+            .map(|entry_id| (entry_id, entry_id.to_string() == by_phone.entry_id))
+            .collect();
+        let answered = known_by(log, RemovalDecisions { decisions });
+        for removal in list(&answered) {
+            let counts = removal.entry_id == by_phone.entry_id;
+            assert_eq!(removal.counts, Some(counts));
+        }
     }
 
     #[test]

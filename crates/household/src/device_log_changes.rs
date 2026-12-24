@@ -2,9 +2,10 @@
 //! one.
 
 use mentalibra_core::{
-    device_log::{LogChange, SignedEntry, VerifiedEntry},
+    device_log::{LogChange, RemovalDecisions, SignedEntry, VerifiedEntry},
     device_log_merge::DeviceLogMerge,
     device_log_rules::DeviceLogRules,
+    disputed_removals::DisputedRemovals,
 };
 use mentalibra_store::{
     device_log_store::DeviceLogStore, key_wrapper::KeyWrapper, message_signer::MessageSigner,
@@ -112,6 +113,21 @@ impl DeviceLogChanges {
             is_saved: saved.is_ok(),
         });
         saved
+    }
+
+    /// Takes the answers of the person about disputed removals. Answers about
+    /// anything else are dropped. They count once they are saved.
+    ///
+    /// # Panics
+    /// If no household is held yet.
+    pub fn save_decisions(&self, answers: &RemovalDecisions) -> Result<(), SaveError> {
+        let _saving = self.session.wait_for_saving();
+        let mut known = self.session.read_known_devices();
+        known.decisions = DisputedRemovals::decide(known.decisions, answers, &known.access);
+        known.access = DeviceLogRules::decide_access(&known.log, &known.decisions);
+        self.store.save_decisions(&known.decisions)?;
+        self.session.install_known_devices(known);
+        Ok(())
     }
 }
 
@@ -277,6 +293,49 @@ mod tests {
         changes.receive(Vec::new()).unwrap();
         assert!(session.read_known_devices().is_saved);
         assert_eq!(known_after_a_restart(&device), other.read_known_devices());
+    }
+
+    /// A household in which two other devices removed each other.
+    fn disputed(session: &Session, changes: &DeviceLogChanges) {
+        let phone = session.read_locked_keyring().device_secrets;
+        let [tablet, laptop] = [(); 2].map(|()| SecretProvider::draw_device_secrets());
+        let log = session.read_known_devices().log;
+        let log = add_to_log(&log, &phone, &tablet, Ownership::NewPerson);
+        let log = add_to_log(&log, &phone, &laptop, Ownership::NewPerson);
+        for (author, target) in [(&tablet, &laptop), (&laptop, &tablet)] {
+            let log = remove_from_log(&log, author, &[id_of(target)]);
+            let entries = log.entries.into_values().map(|entry| entry.signed);
+            changes.receive(entries.collect()).unwrap();
+        }
+    }
+
+    #[test]
+    fn an_answer_counts_once_it_is_saved() {
+        let (device, session, changes) = founded();
+        disputed(&session, &changes);
+        let before = session.read_known_devices();
+        assert_eq!(before.access.disputed.len(), 2);
+        let disputed = before.access.disputed.iter();
+        let mut answers = RemovalDecisions {
+            decisions: disputed.map(|removal| (removal.entry_id, false)).collect(),
+        };
+        let expected = answers.clone();
+        // Not disputed, so there is nothing to decide.
+        let founding = before.log.household_anchor;
+        answers.decisions.insert(founding, true);
+        let file = device.folder.path().join("decisions");
+        let _ = fs::remove_file(&file);
+        fs::create_dir(&file).unwrap();
+        assert!(changes.save_decisions(&answers).is_err());
+        assert_eq!(session.read_known_devices(), before);
+
+        fs::remove_dir(&file).unwrap();
+        changes.save_decisions(&answers).unwrap();
+        let known = session.read_known_devices();
+        assert_eq!(known.decisions, expected);
+        let mut devices = known.access.devices.iter();
+        assert!(devices.all(|device| device.state == DeviceState::Active));
+        assert_eq!(known_after_a_restart(&device), known);
     }
 
     #[test]

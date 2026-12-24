@@ -176,6 +176,16 @@ export const messages = {
     noticeUnusableSheet:
       "Your recovery sheet does not work any more. Please create a new one as soon as you can.",
     noticeUnknownDevice: "unknown device",
+    disputeTitle: "Which removal should count?",
+    disputeIntro:
+      "Devices of your household removed each other without knowing it. One of them may be lost or stolen. Until you answer, the devices named here take no part in the exchange, and a new recovery sheet does not work yet. Your answer is only for this device. The others ask too, so agree on one answer.",
+    hasRemoved: "removed:",
+    removalCounts: "This counts. The removed devices stay out.",
+    removalDoesNotCount: "This does not count.",
+    saveAnswer: "Save answer",
+    answerNotSaved:
+      "The answer could not be saved on this device. Check the free storage and try again.",
+    deviceSince: "since",
     devicesTitle: "Devices",
     thisDeviceMark: "this device",
     unknownMember: "unknown person",
@@ -489,6 +499,16 @@ export const messages = {
     noticeUnusableSheet:
       "Euer Notfallblatt funktioniert nicht mehr. Erstelle bitte bald ein neues.",
     noticeUnknownDevice: "unbekanntes Gerät",
+    disputeTitle: "Welches Entfernen soll gelten?",
+    disputeIntro:
+      "Geräte eures Haushalts haben sich gegenseitig entfernt, ohne voneinander zu wissen. Vielleicht ist eines davon verloren oder gestohlen. Bis du antwortest, nehmen die hier genannten Geräte nicht am Abgleich teil, und ein neues Notfallblatt funktioniert noch nicht. Deine Antwort gilt nur auf diesem Gerät. Die anderen fragen auch, einigt euch also auf eine Antwort.",
+    hasRemoved: "hat entfernt:",
+    removalCounts: "Das gilt. Die entfernten Geräte bleiben draußen.",
+    removalDoesNotCount: "Das gilt nicht.",
+    saveAnswer: "Antwort speichern",
+    answerNotSaved:
+      "Die Antwort konnte auf diesem Gerät nicht gespeichert werden. Prüfe den freien Speicherplatz und versuch es erneut.",
+    deviceSince: "seit",
     devicesTitle: "Geräte",
     thisDeviceMark: "dieses Gerät",
     unknownMember: "unbekannte Person",

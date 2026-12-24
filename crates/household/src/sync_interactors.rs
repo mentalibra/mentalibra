@@ -204,7 +204,7 @@ mod tests {
 
     use automerge::{ActorId, AutoCommit, ROOT, ReadDoc, transaction::Transactable};
     use mentalibra_core::{
-        device_log::{LogChange, Ownership, SignedEntry},
+        device_log::{LogChange, Ownership, RemovalDecisions, SignedEntry},
         household::{AreaDocument, DeviceId, DevicePublicKeys, FamilyKeyUpdate, SignedKeyUpdate},
         log_identifiers::LogIdentifiers,
     };
@@ -1380,6 +1380,40 @@ mod tests {
         assert_eq!(version_of(&laptop), 1);
         let unusable = SyncNotice::UnusableKey(laptop.device_id());
         assert!(laptop.notices.list().contains(&unusable));
+    }
+
+    #[test]
+    fn once_both_sides_answered_alike_they_sync_again() {
+        let (phone, laptop, robin) = trio();
+        phone.remove(robin.device_id());
+        robin.remove(phone.device_id());
+        phone.note_for_family("milk");
+        robin.note_for_family("bread");
+        let answer_for_phone = |home: &TestHome| {
+            home.hear_from(&phone);
+            home.hear_from(&robin);
+            let disputed = home.session.read_known_devices().access.disputed;
+            let answers = disputed.iter().map(|removal| {
+                let is_by_phone = removal.removed_by_device == phone.device_id();
+                (removal.entry_id, is_by_phone)
+            });
+            let decisions = answers.collect();
+            let answers = RemovalDecisions { decisions };
+            home.log_changes().save_decisions(&answers).unwrap();
+            home.rotation().run();
+        };
+        answer_for_phone(&laptop);
+        assert!(is_active(&laptop, phone.device_id()));
+        assert!(!is_active(&laptop, robin.device_id()));
+        // The phone hears that it was removed, and does not decide itself.
+        phone.hear_from(&laptop);
+        laptop.sync.sync_changes(SyncTrigger::Changed);
+        assert_eq!(laptop.has_note("milk"), NEITHER);
+
+        answer_for_phone(&phone);
+        laptop.sync_until(|| laptop.has_note("milk") == BOTH && uses_same_key(&laptop, &phone));
+        assert_eq!(laptop.has_note("bread"), NEITHER);
+        assert!(!uses_same_key(&laptop, &robin));
     }
 
     #[test]

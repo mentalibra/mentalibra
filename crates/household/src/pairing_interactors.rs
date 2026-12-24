@@ -3,7 +3,7 @@
 use std::{fmt, path::Path, sync::Arc};
 
 use mentalibra_core::{
-    device_log::Ownership,
+    device_log::{EntryId, Ownership, RemovalDecisions},
     household::{AreaDocument, DeviceId, DevicePublicKeys, JoinRequest},
     household_document_mapper::HouseholdDocumentMapper,
     log_identifiers::LogIdentifiers,
@@ -22,8 +22,8 @@ use crate::{
     clock_provider::ClockProvider,
     device_log_changes::{DeviceLogChanges, LogProblem},
     dialog::{
-        DeviceSummary, HouseholdSummary, InputProblem, JoinRequestSummary,
-        ShareableHouseholdInvitation,
+        DeviceSummary, DisputedRemovalSummary, HouseholdSummary, InputProblem, JoinRequestSummary,
+        RemovalDecision, ShareableHouseholdInvitation,
     },
     family_key_rotation::FamilyKeyRotation,
     household_devices::HouseholdDevices,
@@ -241,6 +241,38 @@ impl PairingInteractors {
         }
         self.family_key_rotation.run();
         Ok(RemoveOutcome::Removed(self.show_devices()))
+    }
+
+    /// Every removal that contradicts another one, with the answer given on
+    /// this device or taken over when it joined.
+    ///
+    /// # Panics
+    /// If the household is not open.
+    pub fn show_disputed_removals(&self) -> Vec<DisputedRemovalSummary> {
+        let open = self.session.read_open_household();
+        let household = HouseholdDocumentMapper::read_household(&open.documents);
+        let access = self.session.read_known_devices().access;
+        HouseholdDevices::list_disputed(&access, &household, open.keyring.device_id)
+    }
+
+    /// Takes the answers of the person, for this device only. Afterwards it
+    /// syncs with the devices that belong to the household again. Unknown
+    /// identifiers are skipped.
+    ///
+    /// # Panics
+    /// If the household is not open.
+    pub fn decide_removals(
+        &self,
+        decisions: &[RemovalDecision],
+    ) -> Result<Vec<DisputedRemovalSummary>, SaveError> {
+        let decisions = decisions
+            .iter()
+            .filter_map(|answer| Some((EntryId::parse(&answer.entry_id)?, answer.counts)))
+            .collect();
+        self.device_log_changes
+            .save_decisions(&RemovalDecisions { decisions })?;
+        self.family_key_rotation.run();
+        Ok(self.show_disputed_removals())
     }
 
     /// Invites another device of the member who uses this one.
@@ -494,7 +526,7 @@ mod tests {
     };
 
     use mentalibra_core::{
-        device_log::{EntryId, JoinOffer, LogChange},
+        device_log::{JoinOffer, LogChange},
         device_log_codec::DeviceLogCodec,
         household::{Household, SheetId, Timestamp},
     };
@@ -503,11 +535,9 @@ mod tests {
 
     use super::*;
     use crate::{
-        household_invitation_rules::Expired,
-        pending_join_approval::ApprovedDevice,
-        qr_code::QrCode,
-        recovery_code_factory::RecoveryCodeFactory,
-        setup_interactors::test_data::{PIN, TestDevice, draft, offer, suspend},
+        household_invitation_rules::Expired, pending_join_approval::ApprovedDevice,
+        qr_code::QrCode, recovery_code_factory::RecoveryCodeFactory,
+        setup_interactors::test_data::*,
     };
 
     /// The pairing page of one device with everything the network brought.
@@ -708,6 +738,59 @@ mod tests {
         let asked = next(&host.requests);
         host.page.confirm_join(asked.request_id).unwrap();
         guest.approved().device_id.to_string()
+    }
+
+    #[test]
+    fn the_person_decides_about_a_disputed_removal() {
+        let (host, _) = pages();
+        assert_eq!(host.page.show_disputed_removals(), []);
+        let phone = host.page.session.read_locked_keyring().device_secrets;
+        let [tablet, laptop] = [(); 2].map(|()| SecretProvider::draw_device_secrets());
+        let log = host.page.session.read_known_devices().log;
+        let log = add_to_log(&log, &phone, &tablet, Ownership::NewPerson);
+        let log = add_to_log(&log, &phone, &laptop, Ownership::NewPerson);
+        for (author, target) in [(&tablet, &laptop), (&laptop, &tablet)] {
+            let log = remove_from_log(&log, author, &[id_of(target)]);
+            let entries = log.entries.into_values().map(|entry| entry.signed);
+            host.page
+                .device_log_changes
+                .receive(entries.collect())
+                .unwrap();
+        }
+        let shown = host.page.show_disputed_removals();
+        assert_eq!(shown.len(), 2);
+        assert!(shown.iter().all(|removal| removal.counts.is_none()));
+        assert_eq!(key_version(&host), 1, "nobody knows for whom");
+
+        // Only the removal by the tablet counts.
+        let is_right = |removal: &DisputedRemovalSummary| {
+            removal.removed_by.device_id == id_of(&tablet).to_string()
+        };
+        let mut answers: Vec<RemovalDecision> = shown
+            .iter()
+            .map(|removal| RemovalDecision {
+                entry_id: removal.entry_id.clone(),
+                counts: is_right(removal),
+            })
+            .collect();
+        answers.push(RemovalDecision {
+            entry_id: "unknown".into(),
+            counts: true,
+        });
+        let decided = host.page.decide_removals(&answers).unwrap();
+        assert_eq!(decided, host.page.show_disputed_removals());
+        for removal in &decided {
+            assert_eq!(removal.counts, Some(is_right(removal)));
+        }
+        let left: Vec<String> = host
+            .page
+            .show_devices()
+            .into_iter()
+            .map(|device| device.device_id)
+            .collect();
+        assert_eq!(left.len(), 2);
+        assert!(!left.contains(&id_of(&laptop).to_string()));
+        assert_eq!(key_version(&host), 5);
     }
 
     #[test]

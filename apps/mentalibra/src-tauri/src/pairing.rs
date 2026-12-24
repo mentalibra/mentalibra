@@ -5,7 +5,9 @@
 use std::sync::Arc;
 
 use mentalibra_household::{
-    dialog::{DeviceSummary, ShareableHouseholdInvitation},
+    dialog::{
+        DeviceSummary, DisputedRemovalSummary, RemovalDecision, ShareableHouseholdInvitation,
+    },
     pairing_interactors::{
         AgreeOutcome, ConfirmOutcome, FinishOutcome, JoinOutcome, PairingListeners, RemoveOutcome,
     },
@@ -47,6 +49,29 @@ pub fn remove_devices(
     interactors
         .run(&app, |interactors| {
             interactors.pairing.remove_devices(&device_ids)
+        })
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(async)]
+pub fn show_disputed_removals(
+    app: AppHandle,
+    interactors: State<'_, SharedInteractors>,
+) -> Vec<DisputedRemovalSummary> {
+    interactors.run(&app, |interactors| {
+        interactors.pairing.show_disputed_removals()
+    })
+}
+
+#[tauri::command(async)]
+pub fn decide_removals(
+    app: AppHandle,
+    interactors: State<'_, SharedInteractors>,
+    decisions: Vec<RemovalDecision>,
+) -> Result<Vec<DisputedRemovalSummary>, String> {
+    interactors
+        .run(&app, |interactors| {
+            interactors.pairing.decide_removals(&decisions)
         })
         .map_err(|error| error.to_string())
 }

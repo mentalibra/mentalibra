@@ -19,6 +19,19 @@ use crate::household::{
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct EntryId(pub [u8; 32]);
 
+impl EntryId {
+    /// Reads what [`fmt::Display`] wrote, and nothing else.
+    pub fn parse(text: &str) -> Option<Self> {
+        let bytes: Option<Vec<u8>> = text
+            .as_bytes()
+            .chunks(2)
+            .map(|digits| u8::from_str_radix(str::from_utf8(digits).ok()?, 16).ok())
+            .collect();
+        let entry_id = Self(bytes?.try_into().ok()?);
+        (entry_id.to_string() == text).then_some(entry_id)
+    }
+}
+
 impl fmt::Display for EntryId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.iter().try_for_each(|byte| write!(f, "{byte:02x}"))
@@ -204,4 +217,20 @@ pub struct DisputedRemoval {
     pub removed_by_device: DeviceId,
     /// What the person decided, if they did.
     pub counts: Option<bool>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_entry_id_reads_only_its_own_text() {
+        let entry_id = EntryId([0xab; 32]);
+        let text = entry_id.to_string();
+        assert_eq!(EntryId::parse(&text), Some(entry_id));
+        let signed = format!("+f{}", &text[2..]);
+        for other in ["", "é", &text[1..], &text.to_uppercase(), &signed] {
+            assert_eq!(EntryId::parse(other), None, "{other}");
+        }
+    }
 }
