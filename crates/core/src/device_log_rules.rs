@@ -403,21 +403,20 @@ impl<'a> History<'a> {
     /// Additions that do not count.
     fn find_void(&self, added_by: &[Vec<usize>], removed_by: &[Vec<usize>]) -> BTreeSet<usize> {
         let mut void = BTreeSet::new();
-        loop {
-            let count = void.len();
-            for added in added_by.iter().flatten() {
-                if self.is_void(*added, added_by, removed_by, &void) {
-                    void.insert(*added);
-                }
-            }
-            if void.len() == count {
-                return void;
+        // In the order of the log, so that what an entry rests on comes first.
+        let additions: BTreeSet<usize> = added_by.iter().flatten().copied().collect();
+        for added in additions {
+            if self.is_void(added, added_by, removed_by, &void) {
+                void.insert(added);
             }
         }
+        void
     }
 
     /// An addition or a new sheet does not count if a removal of its author did
-    /// not know it, or if no addition of its author counts.
+    /// not know it, or if no addition of its author counts that the author knew
+    /// then. A later one does not help: otherwise two devices could keep each
+    /// other in.
     fn is_void(
         &self,
         index: usize,
@@ -430,7 +429,7 @@ impl<'a> History<'a> {
             return false;
         }
         let knows_entry = |removal: &usize| self.entries[*removal].before.contains(index);
-        let is_ground = |added: &usize| !void.contains(added);
+        let is_ground = |added: &usize| entry.before.contains(*added) && !void.contains(added);
         !removed_by[entry.author].iter().all(knows_entry)
             || !added_by[entry.author].iter().any(is_ground)
     }
@@ -587,6 +586,21 @@ mod tests {
 
     fn states(access: &HouseholdAccess, count: u8) -> Vec<Option<DeviceState>> {
         (0..count).map(|device| state_of(access, device)).collect()
+    }
+
+    #[test]
+    fn hidden_devices_cannot_keep_each_other_in() {
+        // Device 1 is stolen and removed. It hid that it had added device 2,
+        // which added device 3, which added device 2 once more.
+        let mut log = TestLog::with_devices(2);
+        let one = log.write(1, &[1], adding(2, Ownership::OwnDevice));
+        let two = log.write(2, &[one], adding(3, Ownership::OwnDevice));
+        log.write(3, &[two], adding(2, Ownership::OwnDevice));
+        log.write(0, &[1], removing(&[1]));
+        assert_eq!(
+            states(&log.access(), 4),
+            [ACTIVE, REMOVED, REMOVED, REMOVED]
+        );
     }
 
     #[test]
@@ -846,6 +860,19 @@ mod tests {
         }
         log.write(2, &[2], other_key);
         assert_eq!(state_of(&log.access(), 3), SUSPENDED);
+    }
+
+    #[test]
+    fn adding_a_device_again_does_not_revive_what_it_added() {
+        let mut log = TestLog::with_devices(3);
+        let one = log.write(1, &[2], adding(3, Ownership::NewPerson));
+        log.write(3, &[one], adding(4, Ownership::OwnDevice));
+        log.write(0, &[2], removing(&[1]));
+        assert_eq!(state_of(&log.access(), 4), REMOVED);
+        log.write(2, &[2], adding(3, Ownership::NewPerson));
+        let access = log.access();
+        assert_eq!(state_of(&access, 3), ACTIVE);
+        assert_eq!(state_of(&access, 4), REMOVED);
     }
 
     #[test]
