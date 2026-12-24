@@ -345,14 +345,13 @@ impl<'a> History<'a> {
             };
             let is_in = counts(&state.void, &state.removed_by[device]);
             let is_in_for_certain = counts(&void_for_certain, &certain[device]);
-            state.devices[device] =
-                Some(if is_in && !self.is_contradictory(added_by, &state.void) {
-                    DeviceState::Active
-                } else if is_in_for_certain {
-                    DeviceState::Suspended
-                } else {
-                    DeviceState::Removed
-                });
+            state.devices[device] = Some(if is_in && !self.is_contradictory(added_by) {
+                DeviceState::Active
+            } else if is_in_for_certain {
+                DeviceState::Suspended
+            } else {
+                DeviceState::Removed
+            });
         }
         // Whoever takes part in an open dispute waits for its end.
         for removal in state.disputed.iter().filter(|removal| is_open(removal)) {
@@ -435,16 +434,16 @@ impl<'a> History<'a> {
     }
 
     /// The device agreed to belong to different people, or with different keys.
-    fn is_contradictory(&self, added_by: &[usize], void: &BTreeSet<usize>) -> bool {
+    /// Additions that do not count matter too: otherwise a removal could make
+    /// the device active again.
+    fn is_contradictory(&self, added_by: &[usize]) -> bool {
         let agreed = |entry: &usize| {
             let entry = &self.entries[*entry];
             let member_id = entry.added.map(|(_, member_id)| member_id);
             (member_id, public_keys_in(entry.entry))
         };
-        let counts = |entry: &&usize| !void.contains(entry);
-        let mut counting = added_by.iter().filter(counts).map(agreed);
-        let first = counting.next();
-        counting.any(|other| Some(other) != first)
+        let first = added_by.first().map(agreed);
+        added_by.iter().any(|entry| Some(agreed(entry)) != first)
     }
 
     fn find_member(&self, device: usize, state: &State) -> Option<MemberId> {
@@ -846,10 +845,13 @@ mod tests {
     }
 
     #[test]
-    fn contradicting_additions_suspend() {
+    fn contradicting_additions_suspend_for_good() {
         let mut log = TestLog::with_devices(3);
         log.write(1, &[2], adding(3, Ownership::NewPerson));
         log.write(2, &[2], adding(3, Ownership::OwnDevice));
+        assert_eq!(state_of(&log.access(), 3), SUSPENDED);
+        // One addition drops out. That must not make the device active.
+        log.write(0, &[2], removing(&[1]));
         assert_eq!(state_of(&log.access(), 3), SUSPENDED);
 
         let mut log = TestLog::with_devices(3);
