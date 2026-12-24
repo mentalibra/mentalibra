@@ -3,9 +3,10 @@
 use std::collections::BTreeSet;
 
 use mentalibra_core::{
-    device_log::{DeviceLog, EntryId, LogChange, LogEntry, LogSheet, Ownership, Signature},
+    device_log::{DeviceLog, EntryId, LogChange, LogEntry, Ownership, Signature},
     device_log_codec::{DeviceLogCodec, MAX_PARENTS, MAX_REMOVED_DEVICES},
-    household::{DeviceId, DevicePublicKeys, RecoveryWrap, Timestamp},
+    device_log_order::DeviceLogOrder,
+    household::{DeviceId, DevicePublicKeys, Timestamp},
 };
 
 /// More than anybody types, and never too much for an entry.
@@ -60,7 +61,7 @@ impl LogEntryFactory {
         if changes.is_empty() {
             return entries;
         }
-        let mut last = find_last_entries(log);
+        let mut last = DeviceLogOrder::find_last(log);
         while last.len() > MAX_PARENTS {
             let mut combined = Vec::new();
             for parents in last.chunks(MAX_PARENTS) {
@@ -93,17 +94,6 @@ impl LogEntryFactory {
         }
     }
 
-    /// Makes a sheet the valid one. `None` for a sheet from before it had a
-    /// sealing key.
-    pub fn create_sheet(sheet: &RecoveryWrap) -> Option<LogChange> {
-        Some(LogChange::SheetReplaced(LogSheet {
-            sheet_id: sheet.sheet_id,
-            salt: sheet.salt,
-            proof_public_key: sheet.proof_public_key,
-            sealing_public_key: sheet.sealing_public_key?,
-        }))
-    }
-
     /// Removes the devices, in as few entries as possible.
     pub fn create_removal(device_ids: &[DeviceId]) -> Vec<LogChange> {
         let device_ids: BTreeSet<DeviceId> = device_ids.iter().copied().collect();
@@ -119,16 +109,6 @@ impl LogEntryFactory {
 
 fn shorten(name: &str) -> String {
     name.chars().take(MAX_NAME_CHARS).collect()
-}
-
-/// The entries nobody named as a parent yet.
-fn find_last_entries(log: &DeviceLog) -> Vec<EntryId> {
-    let entries = log.entries.values();
-    let parents: BTreeSet<EntryId> = entries
-        .flat_map(|entry| entry.entry.parents.iter().copied())
-        .collect();
-    let ids = log.entries.keys().copied();
-    ids.filter(|entry_id| !parents.contains(entry_id)).collect()
 }
 
 /// # Panics
@@ -147,12 +127,10 @@ mod tests {
         log_identifiers::LogIdentifiers,
     };
     use mentalibra_store::{
-        key_wrapper::KeyWrapper, keys::DeviceSecrets, message_signer::MessageSigner,
-        secret_provider::SecretProvider,
+        keys::DeviceSecrets, message_signer::MessageSigner, secret_provider::SecretProvider,
     };
 
     use super::*;
-    use crate::recovery_code_factory::RecoveryCodeFactory;
 
     const NOW: Timestamp = Timestamp { unix_millis: 5 };
 
@@ -252,26 +230,8 @@ mod tests {
             let removal = LogEntryFactory::create_removal(&[id_of(&tablet)]);
             log = write(log, &phone, removal);
             assert_eq!(log.entries.len(), known + combined + 1);
-            assert_eq!(find_last_entries(&log).len(), 1);
+            assert_eq!(DeviceLogOrder::find_last(&log).len(), 1);
         }
-    }
-
-    #[test]
-    fn a_sheet_is_logged_with_its_public_part() {
-        let household = SecretProvider::draw_new_household_keys();
-        let digits = SecretProvider::draw_recovery_digits();
-        let code = RecoveryCodeFactory::create(&digits);
-        let mut sheet = KeyWrapper::wrap_with_recovery_code(&code, &household.family_key, NOW);
-        let expected = LogSheet {
-            sheet_id: sheet.sheet_id,
-            salt: sheet.salt,
-            proof_public_key: sheet.proof_public_key,
-            sealing_public_key: sheet.sealing_public_key.unwrap(),
-        };
-        let logged = LogEntryFactory::create_sheet(&sheet);
-        assert_eq!(logged, Some(LogChange::SheetReplaced(expected)));
-        sheet.sealing_public_key = None;
-        assert_eq!(LogEntryFactory::create_sheet(&sheet), None);
     }
 
     #[test]

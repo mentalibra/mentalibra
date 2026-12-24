@@ -1,6 +1,9 @@
 //! What is printed on a recovery sheet.
 
-use mentalibra_core::household::{Household, RecoveryCode, RecoveryWrap};
+use mentalibra_core::{
+    device_log::LogSheet,
+    household::{Household, RecoveryCode, Timestamp},
+};
 
 use crate::dialog::RecoverySheet;
 
@@ -13,12 +16,13 @@ impl SheetLayout {
     pub fn compose(
         household: &Household,
         code: &RecoveryCode,
-        wrap: &RecoveryWrap,
+        sheet: &LogSheet,
+        created_at: Timestamp,
     ) -> RecoverySheet {
         RecoverySheet {
             household_name: household.name.clone(),
-            sheet_id: wrap.sheet_id.to_string(),
-            created_at: wrap.created_at,
+            sheet_id: sheet.sheet_id.to_string(),
+            created_at,
             lines: code.lines.clone(),
         }
     }

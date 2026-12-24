@@ -3,17 +3,14 @@
 use ed25519_dalek::{Signature, VerifyingKey};
 use mentalibra_core::{
     device_log::{DeviceState, HouseholdAccess, JoinOffer, Ownership},
-    household::{Device, DeviceId, JoinRequest, RecoveryRequest, RecoveryWrap, SheetId},
+    household::{DeviceId, JoinRequest, RecoveryRequest, SheetId},
     log_identifiers::LogIdentifiers,
     recovery_request_codec::RecoveryRequestCodec,
 };
 use mentalibra_store::{key_wrapper::KeyWrapper, message_signer::MessageSigner};
 use serde::Serialize;
 
-use crate::{
-    household_invitation_rules::HouseholdInvitationPurpose,
-    recovery_sheet_rules::RecoverySheetRules, waiting_request::WaitingJoin,
-};
+use crate::{household_invitation_rules::HouseholdInvitationPurpose, waiting_request::WaitingJoin};
 
 /// The private area has to be opened first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -122,7 +119,9 @@ impl JoinRules {
         }
     }
 
-    /// The same decision by the device log, which nobody can alter.
+    /// Whether the device may join by the device log, which nobody can alter.
+    /// The called sheet must still be the valid one, and the sealing key must
+    /// not belong to another device.
     pub fn check_against_device_log(
         request: &RecoveryRequest,
         proof_public_key: &[u8; 32],
@@ -140,69 +139,31 @@ impl JoinRules {
             Some(_) => HouseholdFit::Conflict,
             None => access
                 .valid_sheet
+                .map(|valid| valid.sheet)
                 .filter(|sheet| sheet.proof_public_key == *proof_public_key)
+                .filter(|_| !is_sealing_key_known(access, &request.public_keys.sealing))
                 .map_or(HouseholdFit::Conflict, |sheet| {
                     HouseholdFit::New(sheet.sheet_id)
                 }),
         }
     }
+}
 
-    /// Decides on the current state, right before saving. The called sheet
-    /// must still be the valid one, and this device must still be active.
-    pub fn check_against_household(
-        request: &RecoveryRequest,
-        proof_public_key: &[u8; 32],
-        this_device: DeviceId,
-        sheet: Option<&RecoveryWrap>,
-        devices: &[Device],
-    ) -> HouseholdFit {
-        let Some(sheet) = RecoverySheetRules::find_valid_sheet(sheet, devices)
-            .filter(|sheet| sheet.proof_public_key == *proof_public_key)
-        else {
-            return HouseholdFit::Conflict;
-        };
-        let is_active = |id| {
-            devices
-                .iter()
-                .any(|device| device.device_id == id && device.removal.is_none())
-        };
-        if !is_active(this_device) {
-            return HouseholdFit::Conflict;
-        }
-        let keys = request.public_keys;
-        let device_id = LogIdentifiers::device_id(&keys.endpoint);
-        let mut clashes = devices.iter().filter(|device| {
-            device.public_keys.endpoint == keys.endpoint
-                || device.public_keys.sealing == keys.sealing
-        });
-        match devices.iter().find(|device| device.device_id == device_id) {
-            Some(known) if known.removal.is_none() && known.public_keys == keys => {
-                if clashes.all(|device| device.device_id == device_id) {
-                    HouseholdFit::Known(device_id)
-                } else {
-                    HouseholdFit::Conflict
-                }
-            }
-            Some(_) => HouseholdFit::Conflict,
-            None if clashes.next().is_some() => HouseholdFit::Conflict,
-            None => HouseholdFit::New(sheet.sheet_id),
-        }
-    }
+fn is_sealing_key_known(access: &HouseholdAccess, sealing: &[u8; 32]) -> bool {
+    let mut devices = access.devices.iter();
+    devices.any(|device| device.public_keys.sealing == *sealing)
 }
 
 #[cfg(test)]
 mod tests {
     use ed25519_dalek::{Signer, SigningKey};
-    use mentalibra_core::{
-        device_log::{EntryId, LogSheet},
-        household::{AreaId, DevicePublicKeys, DeviceRemoval, MemberId, Timestamp},
-    };
+    use mentalibra_core::{device_log::EntryId, household::Timestamp};
     use mentalibra_store::secret_provider::SecretProvider;
 
     use super::*;
     use crate::{
         join_request_factory::JoinRequestFactory,
-        setup_interactors::test_data::{consent_with, known_devices},
+        setup_interactors::test_data::{consent_with, known_devices, valid_sheet},
     };
 
     const CALLER: [u8; 32] = [7; 32];
@@ -245,17 +206,6 @@ mod tests {
 
         fn check(&self) -> Result<(), InvalidRequest> {
             JoinRules::check_recovery_request(&self.request, &CALLER, &PROOF, &offer())
-        }
-
-        fn as_device(&self) -> Device {
-            Device {
-                device_id: LogIdentifiers::device_id(&self.request.public_keys.endpoint),
-                member_id: MemberId::from_bytes([3; 16]),
-                name: "Phone".into(),
-                public_keys: self.request.public_keys,
-                removal: None,
-                joined_with_sheet: None,
-            }
         }
     }
 
@@ -305,143 +255,6 @@ mod tests {
         // Not the encoding of any point on the curve.
         joiner.request.public_keys.endpoint = [0xff; 32];
         assert_eq!(joiner.check(), Err(InvalidRequest));
-    }
-
-    fn device(number: u8) -> Device {
-        Device {
-            device_id: DeviceId::from_bytes([number; 16]),
-            member_id: MemberId::from_bytes([1; 16]),
-            name: format!("Device {number}"),
-            public_keys: DevicePublicKeys {
-                endpoint: [number; 32],
-                sealing: [number + 100; 32],
-            },
-            removal: None,
-            joined_with_sheet: None,
-        }
-    }
-
-    fn removed(mut device: Device) -> Device {
-        device.removal = Some(DeviceRemoval {
-            removed_at: Timestamp { unix_millis: 1 },
-            removed_by: MemberId::from_bytes([1; 16]),
-        });
-        device
-    }
-
-    fn sheet(created_by: u8) -> RecoveryWrap {
-        RecoveryWrap {
-            sheet_id: SheetId::from_bytes([4; 16]),
-            area_id: AreaId::from_bytes([5; 16]),
-            key_version: 1,
-            salt: [0; 32],
-            nonce: [0; 24],
-            wrapped_key: Vec::new(),
-            proof_public_key: PROOF,
-            sealing_public_key: None,
-            rotated_key: None,
-            created_at: Timestamp { unix_millis: 0 },
-            created_by: Some(DeviceId::from_bytes([created_by; 16])),
-        }
-    }
-
-    const THIS: u8 = 1;
-
-    fn fit(joiner: &Joiner, sheet: Option<&RecoveryWrap>, devices: &[Device]) -> HouseholdFit {
-        let this = DeviceId::from_bytes([THIS; 16]);
-        JoinRules::check_against_household(&joiner.request, &PROOF, this, sheet, devices)
-    }
-
-    #[test]
-    fn a_device_not_in_the_household_is_new() {
-        let joiner = Joiner::new();
-        let sheet = sheet(2);
-        let devices = [device(THIS), device(2)];
-        assert_eq!(
-            fit(&joiner, Some(&sheet), &devices),
-            HouseholdFit::New(sheet.sheet_id)
-        );
-    }
-
-    #[test]
-    fn the_same_device_again_is_known() {
-        let joiner = Joiner::new();
-        let devices = [device(THIS), joiner.as_device()];
-        let id = joiner.as_device().device_id;
-        assert_eq!(
-            fit(&joiner, Some(&sheet(THIS)), &devices),
-            HouseholdFit::Known(id)
-        );
-    }
-
-    #[test]
-    fn keys_of_another_device_conflict() {
-        let joiner = Joiner::new();
-        let mut same_endpoint = device(3);
-        same_endpoint.public_keys.endpoint = joiner.request.public_keys.endpoint;
-        let mut same_sealing = device(3);
-        same_sealing.public_keys.sealing = joiner.request.public_keys.sealing;
-        for other in [same_endpoint, same_sealing] {
-            let devices = [device(THIS), other.clone()];
-            assert_eq!(
-                fit(&joiner, Some(&sheet(THIS)), &devices),
-                HouseholdFit::Conflict
-            );
-            // Also if the device itself is there already.
-            let devices = [device(THIS), joiner.as_device(), other];
-            assert_eq!(
-                fit(&joiner, Some(&sheet(THIS)), &devices),
-                HouseholdFit::Conflict
-            );
-        }
-    }
-
-    #[test]
-    fn a_removed_or_changed_entry_of_the_device_conflicts() {
-        let joiner = Joiner::new();
-        let devices = [device(THIS), removed(joiner.as_device())];
-        assert_eq!(
-            fit(&joiner, Some(&sheet(THIS)), &devices),
-            HouseholdFit::Conflict
-        );
-        let mut changed = joiner.as_device();
-        changed.public_keys.sealing = [1; 32];
-        let devices = [device(THIS), changed];
-        assert_eq!(
-            fit(&joiner, Some(&sheet(THIS)), &devices),
-            HouseholdFit::Conflict
-        );
-    }
-
-    #[test]
-    fn another_or_invalid_or_missing_sheet_conflicts() {
-        let joiner = Joiner::new();
-        let devices = [device(THIS), removed(device(2))];
-        let mut replaced = sheet(THIS);
-        replaced.proof_public_key = [9; 32];
-        assert_eq!(
-            fit(&joiner, Some(&replaced), &devices),
-            HouseholdFit::Conflict
-        );
-        assert_eq!(
-            fit(&joiner, Some(&sheet(2)), &devices),
-            HouseholdFit::Conflict
-        );
-        assert_eq!(fit(&joiner, None, &devices), HouseholdFit::Conflict);
-    }
-
-    #[test]
-    fn a_removed_caller_lets_nobody_in() {
-        let joiner = Joiner::new();
-        let devices = [removed(device(THIS)), device(2)];
-        assert_eq!(
-            fit(&joiner, Some(&sheet(2)), &devices),
-            HouseholdFit::Conflict
-        );
-        assert_eq!(
-            fit(&joiner, Some(&sheet(2)), &[device(2)]),
-            HouseholdFit::Conflict
-        );
     }
 
     #[test]
@@ -501,14 +314,12 @@ mod tests {
         };
         assert_eq!(fit(&access, &PROOF), HouseholdFit::Conflict, "no sheet");
         let sheet_id = SheetId::from_bytes([4; 16]);
-        access.valid_sheet = Some(LogSheet {
-            sheet_id,
-            salt: [0; 32],
-            proof_public_key: PROOF,
-            sealing_public_key: [0; 32],
-        });
+        access.valid_sheet = Some(valid_sheet(4, access.devices[0].device_id));
         assert_eq!(fit(&access, &PROOF), HouseholdFit::New(sheet_id));
         assert_eq!(fit(&access, &[9; 32]), HouseholdFit::Conflict);
+        let mut same_sealing = access.clone();
+        same_sealing.devices[0].public_keys.sealing = joiner.request.public_keys.sealing;
+        assert_eq!(fit(&same_sealing, &PROOF), HouseholdFit::Conflict);
 
         let mut known = access.devices[0].clone();
         known.public_keys = joiner.request.public_keys;

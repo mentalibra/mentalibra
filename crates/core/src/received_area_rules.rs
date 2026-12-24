@@ -103,7 +103,11 @@ mod tests {
             Ok(())
         );
         let mut own = family();
-        let other = HouseholdDocumentMapper::write_device(copy(&mut own), &device(9));
+        let other = HouseholdDocumentMapper::write_device_name(
+            copy(&mut own),
+            crate::household::DeviceId::from_bytes([9; 16]),
+            "Tablet",
+        );
         let merged = AreaMerge::run(own.clone(), other).unwrap();
         assert_eq!(ReceivedAreaRules::check_merged_area(&own, &merged), Ok(()));
     }

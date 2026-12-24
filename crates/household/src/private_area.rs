@@ -1,8 +1,9 @@
 //! The private area of a device that joins.
 
 use mentalibra_core::{
-    household::{Area, AreaDocument, AreaId, Device, Member, Timestamp},
+    household::{Area, AreaDocument, AreaId, Member, Timestamp},
     household_document_mapper::HouseholdDocumentMapper,
+    log_identifiers::LogIdentifiers,
 };
 use mentalibra_store::{keys::DeviceKeys, secret_provider::SecretProvider};
 
@@ -55,37 +56,19 @@ impl PrivateArea {
         keys: &DeviceKeys,
         names: &ChosenNames,
     ) -> Vec<AreaDocument> {
-        let household = HouseholdDocumentMapper::read_household(&documents);
-        let Some(device) = household
-            .devices
-            .iter()
-            .find(|device| device.device_id == keys.device_id)
-        else {
-            return documents;
+        let member = Member {
+            member_id: LogIdentifiers::member_id(&keys.device_secrets.public_keys().endpoint),
+            name: names.person_name.clone(),
         };
-        let device = Device {
-            name: names.device_name.clone(),
-            ..device.clone()
-        };
-        let member = household
-            .members
-            .iter()
-            .find(|member| member.member_id == device.member_id)
-            .map(|member| Member {
-                name: names.person_name.clone(),
-                ..member.clone()
-            });
         documents
             .into_iter()
             .map(|document| {
                 if document.area_id != keys.family_key.area_id {
                     return document;
                 }
-                let document = HouseholdDocumentMapper::write_device(document, &device);
-                match &member {
-                    Some(member) => HouseholdDocumentMapper::write_member(document, member),
-                    None => document,
-                }
+                let document = HouseholdDocumentMapper::write_member(document, &member);
+                let (device_id, name) = (keys.device_id, &names.device_name);
+                HouseholdDocumentMapper::write_device_name(document, device_id, name)
             })
             .collect()
     }

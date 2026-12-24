@@ -192,7 +192,8 @@ impl SetupInteractors {
             area_keys,
             documents,
         });
-        Ok(match SetupRules::determine_setup_state(&household) {
+        let log = self.session.read_known_devices().log;
+        Ok(match SetupRules::determine_setup_state(&household, &log) {
             SetupState::Ready(summary) => UnlockOutcome::Ready(summary),
             SetupState::SheetMissing(summary) => UnlockOutcome::SheetMissing(summary),
         })
@@ -237,20 +238,25 @@ fn found_device_log(
 /// A device with made-up data, also for the tests of other interactors.
 #[cfg(test)]
 pub(crate) mod test_data {
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeMap, BTreeSet};
 
     use ed25519_dalek::{Signer, SigningKey};
     use mentalibra_core::{
         device_log::{
-            DeviceAccess, DeviceState, HouseholdAccess, JoinConsent, JoinOffer, LogChange,
-            Ownership, Signature, SignedEntry,
+            DeviceAccess, DeviceLog, DeviceState, HouseholdAccess, JoinConsent, JoinOffer,
+            LogChange, LogSheet, Ownership, Signature, SignedEntry, ValidSheet,
         },
         device_log_codec::DeviceLogCodec,
-        household::{AreaDocument, Device, DeviceId},
+        device_log_merge::DeviceLogMerge,
+        household::{
+            AreaDocument, DeviceId, DevicePublicKeys, DeviceRemoval, MemberId, SheetId, SheetJoin,
+        },
+        log_identifiers::LogIdentifiers,
     };
     use mentalibra_store::{
         keys::{DeviceKeys, DeviceSecrets, Keyring, Secret},
         keystore_provider::test_data::memory_keystore,
+        message_signer::MessageSigner,
     };
     use mentalibra_sync::rendezvous_provider::RendezvousProvider;
     use tempfile::{TempDir, tempdir};
@@ -388,28 +394,118 @@ pub(crate) mod test_data {
         found_device_log(&draft(), &keys, Timestamp { unix_millis: 1 })
     }
 
-    /// A device log that says exactly this. Nobody added anybody.
-    pub fn access_of(devices: &[Device]) -> HouseholdAccess {
-        let devices = devices.iter().map(|device| DeviceAccess {
-            device_id: device.device_id,
-            member_id: device.member_id,
-            name: device.name.clone(),
-            public_keys: device.public_keys,
+    /// An active device. Nobody added it.
+    pub fn device_access(number: u8, member_id: MemberId, name: &str) -> DeviceAccess {
+        DeviceAccess {
+            device_id: DeviceId::from_bytes([number; 16]),
+            member_id,
+            name: name.into(),
+            public_keys: DevicePublicKeys {
+                endpoint: [number; 32],
+                sealing: [number; 32],
+            },
             added_by: None,
             added_at: Timestamp { unix_millis: 0 },
-            joined_with_sheet: device.joined_with_sheet,
-            state: match device.removal {
-                None => DeviceState::Active,
-                Some(_) => DeviceState::Removed,
-            },
-            removal: device.removal,
+            joined_with_sheet: None,
+            state: DeviceState::Active,
+            removal: None,
+        }
+    }
+
+    pub fn joined_with_sheet(mut device: DeviceAccess) -> DeviceAccess {
+        device.joined_with_sheet = Some(SheetJoin {
+            sheet_id: SheetId::from_bytes([9; 16]),
+            joined_at: Timestamp { unix_millis: 5 },
         });
+        device
+    }
+
+    pub fn removed(mut device: DeviceAccess) -> DeviceAccess {
+        device.state = DeviceState::Removed;
+        device.removal = Some(DeviceRemoval {
+            removed_at: Timestamp { unix_millis: 7 },
+            removed_by: MemberId::from_bytes([1; 16]),
+        });
+        device
+    }
+
+    /// A sheet whose keys belong to no code.
+    pub fn valid_sheet(number: u8, created_by: DeviceId) -> ValidSheet {
+        ValidSheet {
+            sheet: LogSheet {
+                sheet_id: SheetId::from_bytes([number; 16]),
+                salt: [0; 32],
+                proof_public_key: [8; 32],
+                sealing_public_key: [number; 32],
+            },
+            created_by,
+            created_at: Timestamp { unix_millis: 1 },
+        }
+    }
+
+    /// A device log that says exactly this.
+    pub fn access_of(devices: &[DeviceAccess]) -> HouseholdAccess {
         HouseholdAccess {
-            devices: devices.collect(),
+            devices: devices.to_vec(),
             valid_sheet: None,
             disputed: Vec::new(),
             blocked_by: BTreeSet::new(),
         }
+    }
+
+    pub fn id_of(secrets: &DeviceSecrets) -> DeviceId {
+        LogIdentifiers::device_id(&secrets.public_keys().endpoint)
+    }
+
+    /// The first device of a household and what it wrote.
+    pub fn founding_log() -> (DeviceSecrets, DeviceLog) {
+        let secrets = SecretProvider::draw_device_secrets();
+        let now = Timestamp { unix_millis: 1 };
+        let keys = secrets.public_keys();
+        let entry = LogEntryFactory::create_founding("Phone", keys, [4; 32], now);
+        let entry = MessageSigner::sign_entry(&entry, &secrets.endpoint).unwrap();
+        let log = DeviceLog {
+            household_anchor: entry.entry_id,
+            entries: BTreeMap::new(),
+        };
+        (secrets, DeviceLogMerge::add(log, [entry]))
+    }
+
+    /// The log after `author` wrote the change, knowing all of `log`.
+    pub fn write_log(log: &DeviceLog, author: &DeviceSecrets, change: LogChange) -> DeviceLog {
+        let endpoint = author.public_keys().endpoint;
+        let now = Timestamp { unix_millis: 9 };
+        let entries = LogEntryFactory::create(log, vec![change], endpoint, now);
+        let signed = entries
+            .iter()
+            .map(|entry| MessageSigner::sign_entry(entry, &author.endpoint).unwrap());
+        DeviceLogMerge::add(log.clone(), signed)
+    }
+
+    pub fn add_to_log(
+        log: &DeviceLog,
+        author: &DeviceSecrets,
+        new: &DeviceSecrets,
+        ownership: Ownership,
+    ) -> DeviceLog {
+        let offer = JoinOffer {
+            household_anchor: log.household_anchor,
+            added_by: author.public_keys().endpoint,
+            ownership,
+        };
+        let consent = MessageSigner::sign_consent(&offer, new);
+        let change =
+            LogEntryFactory::create_addition("Tablet", new.public_keys(), ownership, consent);
+        write_log(log, author, change)
+    }
+
+    pub fn remove_from_log(
+        log: &DeviceLog,
+        author: &DeviceSecrets,
+        targets: &[DeviceId],
+    ) -> DeviceLog {
+        let changes = LogEntryFactory::create_removal(targets);
+        write_log(log, author, changes[0].clone())
     }
 
     /// The offer of the device in `session`.
@@ -449,7 +545,7 @@ pub(crate) mod test_data {
     /// The offer to a device that holds the valid sheet.
     pub fn sheet_offer(session: &Session) -> JoinOffer {
         let sheet = session.read_known_devices().access.valid_sheet.unwrap();
-        offer(session, Ownership::WithSheet(sheet.sheet_id))
+        offer(session, Ownership::WithSheet(sheet.sheet.sheet_id))
     }
 
     pub fn draft() -> HouseholdDraft {
@@ -629,7 +725,6 @@ mod tests {
         let household = HouseholdDocumentMapper::read_household(&open.documents);
         let anchor = known.log.household_anchor;
         assert_eq!(household.household_id, LogIdentifiers::household_id(anchor));
-        assert_eq!(household.devices[0].device_id, own.device_id);
         assert_eq!(household.members[0].member_id, own.member_id);
 
         let restarted = Session::default();

@@ -2,17 +2,12 @@
 
 use mentalibra_core::{
     device_log::{DeviceAccess, DeviceState, HouseholdAccess},
-    household::{Device, DeviceId, Household},
-    household_document_mapper::HouseholdDocumentMapper,
-};
-use mentalibra_store::keys::KeyedArea;
-
-use crate::{
-    device_factory::DeviceFactory, dialog::DeviceSummary, session::OpenHousehold,
-    waiting_request::WaitingJoin,
+    household::{DeviceId, Household},
 };
 
-/// Lists, finds and adds the devices of a household.
+use crate::dialog::DeviceSummary;
+
+/// Lists and finds the devices of a household.
 #[derive(Debug)]
 pub struct HouseholdDevices;
 
@@ -47,36 +42,16 @@ impl HouseholdDevices {
             .collect()
     }
 
-    /// The household with the devices of the device log. Whatever the family
-    /// area says about devices does not count.
-    pub fn replace(mut household: Household, access: &HouseholdAccess) -> Household {
-        let devices = access.devices.iter();
-        household.devices = devices
-            .map(|device| Device {
-                name: choose_name(device, &household),
-                ..Device::from(device)
-            })
-            .collect();
-        household
-    }
-
-    /// Adds a device to the family area, with its member if that one is new.
-    /// Returns the changed area and the device.
-    pub fn add(open: OpenHousehold, waiting: &WaitingJoin) -> (KeyedArea, Device) {
-        let household = HouseholdDocumentMapper::read_household(&open.documents);
-        let inviting_member = household
-            .devices
-            .iter()
-            .find(|device| device.device_id == open.keyring.device_id)
-            .expect("this device belongs to its household")
-            .member_id;
-        let (member, device) = DeviceFactory::create(waiting, inviting_member);
-        let mut area = open.into_family_area();
-        if let Some(member) = member {
-            area.document = HouseholdDocumentMapper::write_member(area.document, &member);
-        }
-        area.document = HouseholdDocumentMapper::write_device(area.document, &device);
-        (area, device)
+    /// The name to show for a device, if the household ever had it.
+    pub fn find_name(
+        access: &HouseholdAccess,
+        household: &Household,
+        device_id: DeviceId,
+    ) -> Option<String> {
+        let mut devices = access.devices.iter();
+        devices
+            .find(|device| device.device_id == device_id)
+            .map(|device| choose_name(device, household))
     }
 
     /// The device, if it belongs to the household and nothing is held against
@@ -88,60 +63,31 @@ impl HouseholdDevices {
 }
 
 /// The name in the device log. A device that joined with the recovery sheet
-/// has its real name only in the family area.
+/// chose its real name later, in the family area.
 fn choose_name(device: &DeviceAccess, household: &Household) -> String {
-    let mut devices = household.devices.iter();
-    devices
-        .find(|known| known.device_id == device.device_id)
+    let mut names = household.device_names.iter();
+    names
+        .find(|(device_id, _)| *device_id == device.device_id)
         .filter(|_| device.joined_with_sheet.is_some())
-        .map_or_else(|| device.name.clone(), |known| known.name.clone())
+        .map_or_else(|| device.name.clone(), |(_, name)| name.clone())
 }
 
 #[cfg(test)]
 mod tests {
-    use mentalibra_core::household::{
-        DevicePublicKeys, DeviceRemoval, HouseholdId, Member, MemberId, SheetId, SheetJoin,
-        Timestamp,
-    };
+    use mentalibra_core::household::{HouseholdId, Member, MemberId, Timestamp};
 
     use super::*;
-    use crate::setup_interactors::test_data::access_of;
+    use crate::setup_interactors::test_data::*;
 
     const ALEX: MemberId = MemberId::from_bytes([1; 16]);
     const ROBIN: MemberId = MemberId::from_bytes([2; 16]);
 
-    fn device(number: u8, member_id: MemberId, name: &str) -> Device {
-        Device {
-            device_id: DeviceId::from_bytes([number; 16]),
-            member_id,
-            removal: None,
-            joined_with_sheet: None,
-            name: name.into(),
-            public_keys: DevicePublicKeys {
-                endpoint: [number; 32],
-                sealing: [number; 32],
-            },
-        }
-    }
-
-    fn removed(mut device: Device) -> Device {
-        device.removal = Some(DeviceRemoval {
-            removed_at: Timestamp { unix_millis: 7 },
-            removed_by: ALEX,
-        });
-        device
-    }
-
-    fn with_sheet(mut device: Device) -> Device {
-        device.joined_with_sheet = Some(SheetJoin {
-            sheet_id: SheetId::from_bytes([8; 16]),
-            joined_at: Timestamp { unix_millis: 5 },
-        });
-        device
+    fn device(number: u8, member_id: MemberId, name: &str) -> DeviceAccess {
+        device_access(number, member_id, name)
     }
 
     /// What the family area says. Only Alex has a name there.
-    fn household(devices: Vec<Device>) -> Household {
+    fn household(device_names: Vec<(DeviceId, String)>) -> Household {
         Household {
             household_id: HouseholdId::from_bytes([9; 16]),
             name: "Sample household".into(),
@@ -150,23 +96,22 @@ mod tests {
                 member_id: ALEX,
                 name: "Alex".into(),
             }],
-            devices,
+            device_names,
             areas: Vec::new(),
             relay_urls: Vec::new(),
-            recovery: None,
         }
     }
 
     #[test]
     fn every_device_that_was_not_removed_is_listed_with_its_owner() {
         let phone = device(3, ALEX, "Phone");
-        let tablet = with_sheet(device(4, ROBIN, "New device"));
+        let tablet = joined_with_sheet(device(4, ROBIN, "New device"));
         let lost = removed(device(5, ALEX, "Lost"));
         let mut access = access_of(&[phone.clone(), tablet.clone(), lost]);
         access.devices[1].added_by = Some(phone.device_id);
         access.devices[1].added_at = Timestamp { unix_millis: 5 };
         let listed = HouseholdDevices::list(&access, &household(Vec::new()), phone.device_id);
-        let expected = |device: &Device, member_name: &str| DeviceSummary {
+        let expected = |device: &DeviceAccess, member_name: &str| DeviceSummary {
             device_id: device.device_id.to_string(),
             device_name: device.name.clone(),
             member_id: device.member_id.to_string(),
@@ -205,31 +150,23 @@ mod tests {
     }
 
     #[test]
-    fn the_device_log_replaces_what_the_family_area_says() {
+    fn only_a_device_that_joined_with_the_sheet_names_itself() {
         let phone = device(3, ALEX, "Phone");
-        let tablet = with_sheet(device(4, ROBIN, "New device"));
+        let tablet = joined_with_sheet(device(4, ROBIN, "New device"));
         let lost = removed(device(5, ALEX, "Lost"));
-        let mut lying = device(3, ROBIN, "Somebody else");
-        lying.public_keys.sealing = [9; 32];
-        let claimed = household(vec![
-            lying,
-            device(4, ROBIN, "Tablet"),
-            device(5, ALEX, "Lost"),
-            device(6, ROBIN, "Made up"),
-        ]);
-        let access = access_of(&[phone.clone(), tablet.clone(), lost.clone()]);
-        let replaced = HouseholdDevices::replace(claimed.clone(), &access);
-        let named = Device {
-            name: "Tablet".into(),
-            ..tablet
+        let names = [3, 4, 6].map(|number| (DeviceId::from_bytes([number; 16]), "Mine".into()));
+        let household = household(names.to_vec());
+        let find = |access: &HouseholdAccess, number| {
+            HouseholdDevices::find_name(access, &household, DeviceId::from_bytes([number; 16]))
         };
-        assert_eq!(
-            replaced,
-            Household {
-                devices: vec![phone, named, lost],
-                ..claimed
-            }
-        );
+        let access = access_of(&[phone, tablet, lost]);
+        assert_eq!(find(&access, 3), Some("Phone".into()));
+        assert_eq!(find(&access, 4), Some("Mine".into()));
+        assert_eq!(find(&access, 5), Some("Lost".into()));
+        assert_eq!(find(&access, 6), None, "never in the household");
+        let listed = HouseholdDevices::list(&access, &household, DeviceId::from_bytes([3; 16]));
+        let names: Vec<_> = listed.iter().map(|device| &device.device_name).collect();
+        assert_eq!(names, ["Phone", "Mine"]);
     }
 
     #[test]

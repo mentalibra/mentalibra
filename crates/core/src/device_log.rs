@@ -152,12 +152,22 @@ pub struct RemovalDecisions {
 pub struct HouseholdAccess {
     /// Every device that was ever added rightfully, in ascending order.
     pub devices: Vec<DeviceAccess>,
-    pub valid_sheet: Option<LogSheet>,
+    pub valid_sheet: Option<ValidSheet>,
     /// Every disputed removal, also those the person already decided on.
     pub disputed: Vec<DisputedRemoval>,
     /// Devices that wrote something about access this app does not know. While
     /// there is one, no area is shared.
     pub blocked_by: BTreeSet<DeviceId>,
+}
+
+/// The recovery sheet that counts, in [`HouseholdAccess`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ValidSheet {
+    pub sheet: LogSheet,
+    /// The device that confirmed it.
+    pub created_by: DeviceId,
+    /// The clock of that device. Only shown, never trusted.
+    pub created_at: Timestamp,
 }
 
 /// One device in [`HouseholdAccess`].

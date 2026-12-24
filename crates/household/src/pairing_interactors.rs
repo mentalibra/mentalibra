@@ -6,6 +6,7 @@ use mentalibra_core::{
     device_log::Ownership,
     household::{AreaDocument, DeviceId, DevicePublicKeys, JoinRequest},
     household_document_mapper::HouseholdDocumentMapper,
+    log_identifiers::LogIdentifiers,
 };
 use mentalibra_store::{
     area_store::AreaStore, device_log_store::DeviceLogStore,
@@ -34,6 +35,7 @@ use crate::{
     join_request_factory::JoinRequestFactory,
     join_rules::{JoinRules, JoiningAs},
     log_entry_factory::LogEntryFactory,
+    member_factory::MemberFactory,
     open_household_invitations::OpenHouseholdInvitations,
     pending_join_approval::{ApprovedDevice, PendingJoinApproval},
     private_area::PrivateArea,
@@ -339,18 +341,27 @@ impl PairingInteractors {
                 return Err(error);
             }
         }
-        let open = self.session.read_open_household();
-        let (area, device) = HouseholdDevices::add(open, &waiting);
-        if let Err(error) = self.area_changes.commit(area) {
-            self.reject_join(request_id);
-            return Err(error);
+        if let Some(member) = MemberFactory::create(&waiting) {
+            let mut area = self.session.read_open_household().into_family_area();
+            area.document = HouseholdDocumentMapper::write_member(area.document, &member);
+            if let Err(error) = self.area_changes.commit(area) {
+                self.reject_join(request_id);
+                return Err(error);
+            }
         }
-        // Read again: the new device must find itself in the family area.
+        let known = self.session.read_known_devices();
+        let device_id = LogIdentifiers::device_id(&request.public_keys.endpoint);
+        let Some(device) = HouseholdDevices::find_active(&known.access, device_id) else {
+            self.reject_join(request_id);
+            return Ok(ConfirmOutcome::Unavailable);
+        };
+        // Read again: the new person must find itself in the family area.
         let open = self.session.read_open_household();
-        let approval =
-            JoinApprovalEnvelope::seal(open, &device, &self.session.read_known_devices());
+        let approval = JoinApprovalEnvelope::seal(open, device, &known);
         self.rendezvous.send_join_approval(&approval);
         self.close_invitation();
+        // The next key is for the new device, too, and all others hear of it.
+        self.family_key_rotation.run();
         Ok(ConfirmOutcome::Confirmed(self.show_devices()))
     }
 
@@ -483,11 +494,11 @@ mod tests {
     };
 
     use mentalibra_core::{
-        device_log::{EntryId, JoinOffer},
+        device_log::{EntryId, JoinOffer, LogChange},
         device_log_codec::DeviceLogCodec,
         household::{Household, SheetId, Timestamp},
     };
-    use mentalibra_store::keys::SealedJoinApproval;
+    use mentalibra_store::{key_wrapper::KeyWrapper, keys::SealedJoinApproval};
     use mentalibra_sync::rendezvous_provider::test_data::loopback_devices;
 
     use super::*;
@@ -495,6 +506,7 @@ mod tests {
         household_invitation_rules::Expired,
         pending_join_approval::ApprovedDevice,
         qr_code::QrCode,
+        recovery_code_factory::RecoveryCodeFactory,
         setup_interactors::test_data::{PIN, TestDevice, draft, offer, suspend},
     };
 
@@ -674,11 +686,9 @@ mod tests {
         assert!(approved.personal_key.is_some());
         let household = HouseholdDocumentMapper::read_household(&approved.documents);
         let endpoint = approved.device_secrets.public_keys().endpoint;
-        let mut devices = household.devices.iter();
-        let found = devices
-            .find(|device| device.public_keys.endpoint == endpoint)
-            .unwrap();
-        assert_eq!(found.device_id, approved.device_id);
+        assert_eq!(approved.device_id, LogIdentifiers::device_id(&endpoint));
+        let access = &approved.known_devices.access;
+        let found = HouseholdDevices::find_active(access, approved.device_id).unwrap();
         assert_eq!(found.member_id, approved.member_id);
         assert_eq!(host.saved_household(), household);
 
@@ -698,6 +708,19 @@ mod tests {
         let asked = next(&host.requests);
         host.page.confirm_join(asked.request_id).unwrap();
         guest.approved().device_id.to_string()
+    }
+
+    #[test]
+    fn a_household_with_a_sheet_gets_a_new_key_with_every_device() {
+        let (host, guest) = pages();
+        let digits = SecretProvider::draw_recovery_digits();
+        let sheet = KeyWrapper::create_sheet(&RecoveryCodeFactory::create(&digits));
+        let change = LogChange::SheetReplaced(sheet);
+        host.page.device_log_changes.write(vec![change]).unwrap();
+        host.page.family_key_rotation.run();
+        assert_eq!(key_version(&host), 2);
+        join_as_robin(&host, &guest);
+        assert_eq!(key_version(&host), 3);
     }
 
     fn remove(host: &TestPage, device_ids: &[&str]) -> Result<RemoveOutcome, SaveError> {
@@ -720,7 +743,7 @@ mod tests {
         let RemoveOutcome::Removed(shown) = outcome else {
             panic!("{outcome:?}");
         };
-        assert_eq!(key_version(&host), 2, "one new key for both");
+        assert_eq!(key_version(&host), 5, "one new key for both");
         let left: Vec<&str> = shown.iter().map(|d| d.device_id.as_str()).collect();
         assert_eq!(left.len(), 2);
         assert!(left.contains(&second.as_str()));
@@ -753,7 +776,7 @@ mod tests {
             assert_eq!(remove(&host, &bad).unwrap(), RemoveOutcome::Unavailable);
         }
         assert_eq!(host.page.session.read_known_devices(), before);
-        assert_eq!(key_version(&host), 2);
+        assert_eq!(key_version(&host), 4);
     }
 
     #[test]
@@ -789,7 +812,7 @@ mod tests {
         std::fs::remove_file(&areas).unwrap();
         std::fs::rename(&backup, &areas).unwrap();
         host.page.family_key_rotation.catch_up();
-        assert_eq!(key_version(&host), 2);
+        assert_eq!(key_version(&host), 3);
     }
 
     #[test]
@@ -847,16 +870,16 @@ mod tests {
 
         host.page.reject_join(asked.request_id);
         assert!(matches!(next(&guest.answers), JoinAnswer::Rejected));
-        assert_eq!(host.saved_household().devices.len(), 1);
+        assert_eq!(host.page.show_devices().len(), 1);
         assert_eq!(host.saved_household().members.len(), 1);
         let again = guest.page.join_with_code(&code, "Robin phone");
         assert_eq!(again, JoinOutcome::NotReachable);
     }
 
     #[test]
-    fn device_that_cannot_be_saved_is_turned_away() {
+    fn a_person_that_cannot_be_saved_is_turned_away() {
         let (host, guest) = pages();
-        let code = host.page.invite_own_device().invitation_code;
+        let code = host.page.invite_person("Robin").invitation_code;
         guest.ask(&code, "Laptop");
         let asked = next(&host.requests);
         let areas = host.device.folder.path().join("areas");
@@ -1011,11 +1034,7 @@ mod tests {
         let asked_as = joining.public_keys;
         let session = &host.page.session;
         let request = JoinRequestFactory::create(&joining, &offer(session, Ownership::OwnDevice));
-        let waiting = WaitingRequest::default()
-            .hold(request.clone(), HouseholdInvitationPurpose::OwnDevice)
-            .unwrap();
         let open = || host.page.session.read_open_household();
-        let (_, device) = HouseholdDevices::add(open(), &waiting);
         let before = session.read_known_devices();
         let addition = LogEntryFactory::create_addition(
             &request.device_name,
@@ -1025,7 +1044,9 @@ mod tests {
         );
         host.page.device_log_changes.write(vec![addition]).unwrap();
         let known = session.read_known_devices();
-        let JoinApproval::Approved(sealed) = JoinApprovalEnvelope::seal(open(), &device, &known)
+        let device_id = LogIdentifiers::device_id(&asked_as.endpoint);
+        let device = HouseholdDevices::find_active(&known.access, device_id).unwrap();
+        let JoinApproval::Approved(sealed) = JoinApprovalEnvelope::seal(open(), device, &known)
         else {
             panic!("rejected");
         };
@@ -1138,7 +1159,7 @@ mod tests {
             ConfirmOutcome::Unavailable
         );
         assert!(matches!(next(&guest.answers), JoinAnswer::Rejected));
-        assert_eq!(host.saved_household().devices.len(), 1);
+        assert_eq!(host.page.show_devices().len(), 1);
     }
 
     #[test]

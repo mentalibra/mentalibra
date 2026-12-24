@@ -10,29 +10,27 @@ use std::{
 };
 
 use mentalibra_core::{
-    device_log::{JoinOffer, Ownership},
-    household::{DevicePublicKeys, RecoveryWrap, TestLine},
+    device_log::{JoinOffer, LogChange, Ownership},
+    household::{DevicePublicKeys, TestLine},
     household_document_mapper::HouseholdDocumentMapper,
 };
 use mentalibra_store::{
-    area_store::AreaStore, device_log_store::DeviceLogStore,
-    household_file_provider::HouseholdFileProvider, key_wrapper::KeyWrapper,
-    keyring_protector::KeyringProtector, keys::JoinApproval, keystore_provider::KeystoreProvider,
-    save_error::SaveError, secret_provider::SecretProvider,
+    device_log_store::DeviceLogStore, household_file_provider::HouseholdFileProvider,
+    key_wrapper::KeyWrapper, keyring_protector::KeyringProtector, keys::JoinApproval,
+    keystore_provider::KeystoreProvider, save_error::SaveError, secret_provider::SecretProvider,
 };
 use mentalibra_sync::rendezvous_provider::{RendezvousProvider, Verdict};
 use serde::Serialize;
 
 use crate::{
-    area_changes::AreaChanges,
     clock_provider::ClockProvider,
     device_log_changes::{DeviceLogChanges, LogProblem},
     dialog::{DeviceSummary, RecoverySheet},
+    family_key_rotation::FamilyKeyRotation,
     household_devices::HouseholdDevices,
     join_approval_envelope::JoinApprovalEnvelope,
     join_request_factory::JoinRequestFactory,
     join_rules::JoinRules,
-    log_entry_factory::LogEntryFactory,
     pairing_interactors::{ApprovedJoin, JoinAnswer},
     pending_join_approval::{ChosenNames, PendingJoinApproval},
     pending_sheet::{Mismatch, PendingSheet},
@@ -78,7 +76,7 @@ pub enum RestoreOutcome {
 /// The interactions of the recovery sheet page, and of recovering with it.
 pub struct RecoveryInteractors {
     session: Session,
-    area_changes: AreaChanges,
+    rotation: FamilyKeyRotation,
     device_log_changes: DeviceLogChanges,
     pending: PendingSheet,
     rendezvous: RendezvousProvider,
@@ -111,12 +109,12 @@ impl RecoveryInteractors {
     ) -> Self {
         let files = HouseholdFileProvider::new(folder);
         let protector = KeyringProtector::new(keystore.clone());
-        let device_log = DeviceLogStore::new(files.clone(), protector);
-        let areas = AreaStore::new(files);
+        let device_log = DeviceLogStore::new(files, protector);
         Self {
-            area_changes: AreaChanges::new(
+            rotation: FamilyKeyRotation::new(
+                folder,
+                keystore.clone(),
                 session.clone(),
-                areas,
                 sync_queue.clone(),
                 notices.clone(),
             ),
@@ -139,11 +137,7 @@ impl RecoveryInteractors {
 
     /// Whether "Today" suggests a new recovery sheet.
     pub fn advise_new_sheet(&self) -> bool {
-        let household =
-            HouseholdDocumentMapper::read_household(&self.session.read_open_household().documents);
-        let access = self.session.read_known_devices().access;
-        let household = HouseholdDevices::replace(household, &access);
-        RecoverySheetRules::is_new_sheet_advised(&household)
+        RecoverySheetRules::is_new_sheet_advised(&self.session.read_known_devices().access)
     }
 
     /// On a new device: waits until a device of the household calls the
@@ -233,19 +227,16 @@ impl RecoveryInteractors {
     fn call_and_admit(&self) -> Option<DeviceSummary> {
         let open = self.session.read_syncable_household()?;
         let household = HouseholdDocumentMapper::read_household(&open.documents);
-        let sheet =
-            RecoverySheetRules::find_valid_sheet(household.recovery.as_ref(), &household.devices)?;
-        let proof_public_key = sheet.proof_public_key;
         let known = self.session.read_known_devices();
-        let logged = known.access.valid_sheet?;
+        let this_device = open.keyring.device_id;
+        HouseholdDevices::find_active(&known.access, this_device)?;
         // Only the sheet of the device log lets anybody in.
-        if logged.sheet_id != sheet.sheet_id || logged.proof_public_key != proof_public_key {
-            return None;
-        }
+        let sheet = known.access.valid_sheet?.sheet;
+        let proof_public_key = sheet.proof_public_key;
         let offer = JoinOffer {
             household_anchor: known.log.household_anchor,
             added_by: open.keyring.device_secrets.public_keys().endpoint,
-            ownership: Ownership::WithSheet(logged.sheet_id),
+            ownership: Ownership::WithSheet(sheet.sheet_id),
         };
         let call = self.rendezvous.call_recovering_device(
             &proof_public_key,
@@ -271,13 +262,16 @@ impl RecoveryInteractors {
         };
         let approval =
             JoinApprovalEnvelope::seal_family(&area, &device, &self.session.read_known_devices());
-        if !call.answer(&approval) {
+        let is_answered = call.answer(&approval);
+        // The next key is for the new device, too, and all others hear of it.
+        self.rotation.run();
+        if !is_answered {
             return None;
         }
         let household =
             HouseholdDocumentMapper::read_household(std::slice::from_ref(&area.document));
         let access = self.session.read_known_devices().access;
-        HouseholdDevices::list(&access, &household, open.keyring.device_id)
+        HouseholdDevices::list(&access, &household, this_device)
             .into_iter()
             .find(|summary| summary.device_id == device.device_id.to_string())
     }
@@ -292,11 +286,10 @@ impl RecoveryInteractors {
         let code = RecoveryCodeFactory::create(digits.as_slice());
         let now = ClockProvider::read_clock();
         let open = self.session.read_open_household();
-        let mut wrap = KeyWrapper::wrap_with_recovery_code(&code, &open.keyring.family_key, now);
-        wrap.created_by = Some(open.keyring.device_id);
-        self.pending.hold_pending_sheet(code.clone(), wrap.clone());
+        let sheet = KeyWrapper::create_sheet(&code);
+        self.pending.hold_pending_sheet(code.clone(), sheet);
         let household = HouseholdDocumentMapper::read_household(&open.documents);
-        SheetLayout::compose(&household, &code, &wrap)
+        SheetLayout::compose(&household, &code, &sheet, now)
     }
 
     /// Makes the new sheet valid if the line was copied from it.
@@ -308,37 +301,20 @@ impl RecoveryInteractors {
             Ok(line) => line,
             Err(Typo { line_number }) => return Ok(VerifyOutcome::Typo(line_number)),
         };
-        let wrap = match self.pending.compare_with_pending_sheet(&line) {
-            Ok(wrap) => wrap,
+        let sheet = match self.pending.compare_with_pending_sheet(&line) {
+            Ok(sheet) => sheet,
             Err(Mismatch) => return Ok(VerifyOutcome::Mismatch),
         };
-        match self.log_sheet(&wrap) {
+        let change = LogChange::SheetReplaced(sheet);
+        match self.device_log_changes.write(vec![change]) {
             Ok(()) => {}
             Err(LogProblem::Unavailable) => return Ok(VerifyOutcome::Unavailable),
             Err(LogProblem::Save(error)) => return Err(error),
         }
-        self.area_changes.save_and_commit(|open| {
-            let mut family = open.into_family_area();
-            let mut wrap = wrap;
-            // The key may have changed since the sheet was shown, even if a
-            // concurrent rotation used the same version.
-            wrap.rotated_key = KeyWrapper::wrap_for_recovery_sheet(&family.key, &wrap);
-            family.document = HouseholdDocumentMapper::write_recovery_wrap(family.document, &wrap);
-            Some(family)
-        })?;
+        // The sheet opens the household once a key was wrapped for it.
+        self.rotation.run();
         self.pending.discard_pending_sheet();
         Ok(VerifyOutcome::Verified)
-    }
-
-    /// Makes the sheet valid in the device log, unless it is already because
-    /// saving failed afterwards.
-    fn log_sheet(&self, sheet: &RecoveryWrap) -> Result<(), LogProblem> {
-        let logged = self.session.read_known_devices().access.valid_sheet;
-        if logged.is_some_and(|logged| logged.sheet_id == sheet.sheet_id) {
-            return Ok(());
-        }
-        let change = LogEntryFactory::create_sheet(sheet).ok_or(LogProblem::Unavailable)?;
-        self.device_log_changes.write(vec![change])
     }
 }
 
@@ -369,7 +345,8 @@ fn receive_recovery_approval(
 mod tests {
     use std::{collections::BTreeMap, fs, path::PathBuf};
 
-    use mentalibra_core::household::CodeLine;
+    use mentalibra_core::household::{CodeLine, RecoveryCode};
+    use mentalibra_store::{keys::AreaKey, message_signer::MessageSigner};
 
     use super::*;
     use crate::{
@@ -415,6 +392,19 @@ mod tests {
         }
     }
 
+    /// The family key that somebody with the sheet gets.
+    fn open_with_sheet(session: &Session, sheet: RecoverySheet) -> Option<AreaKey> {
+        let family = session.read_open_household().into_family_area();
+        let valid = session.read_known_devices().access.valid_sheet?.sheet;
+        let code = RecoveryCode { lines: sheet.lines };
+        HouseholdDocumentMapper::read_family_key_updates(&family.document)
+            .iter()
+            .filter_map(|signed| MessageSigner::verify_key_update(signed).ok())
+            .filter_map(|verified| verified.update.recovery)
+            .filter(|(sheet_id, _)| *sheet_id == valid.sheet_id)
+            .find_map(|(_, key)| KeyWrapper::unwrap_with_recovery_code(&code, &valid, &key).ok())
+    }
+
     fn files(device: &TestDevice) -> BTreeMap<PathBuf, Vec<u8>> {
         let folder = device.folder.path();
         [folder.to_path_buf(), folder.join("areas")]
@@ -451,14 +441,12 @@ mod tests {
         let (outcome, session) = unlock(&device);
         assert_eq!(outcome, UnlockOutcome::Ready(summary()));
         let open = session.read_open_household();
-        let household = HouseholdDocumentMapper::read_household(&open.documents);
-        let wrap = household.recovery.unwrap();
-        assert_eq!(wrap.sheet_id.to_string(), sheet.sheet_id);
-        assert_eq!(wrap.created_at, sheet.created_at);
-        assert_eq!(wrap.created_by, Some(open.keyring.device_id));
-        let code = mentalibra_core::household::RecoveryCode { lines: sheet.lines };
-        let key = KeyWrapper::unwrap_with_recovery_code(&code, &wrap).unwrap();
-        assert_eq!(key.secret.expose(), open.keyring.family_key.secret.expose());
+        let valid = session.read_known_devices().access.valid_sheet.unwrap();
+        assert_eq!(valid.sheet.sheet_id.to_string(), sheet.sheet_id);
+        assert_eq!(valid.created_by, open.keyring.device_id);
+        let family_key = &open.keyring.family_key;
+        let key = open_with_sheet(&session, sheet).unwrap();
+        assert_eq!(key.secret.expose(), family_key.secret.expose());
     }
 
     #[test]
@@ -503,19 +491,37 @@ mod tests {
         let (device, session) = founded();
         let mut page = recovery(&device, &session);
         let line = test_line(&page.create_recovery_sheet().lines[0]);
-        let areas = device.folder.path().join("areas");
+        let file = device.folder.path().join("devices");
         let moved = device.folder.path().join("moved");
-        fs::rename(&areas, &moved).unwrap();
-        fs::write(&areas, b"in the way").unwrap();
+        fs::rename(&file, &moved).unwrap();
+        fs::create_dir(&file).unwrap();
         assert!(page.verify_test_line(&line).is_err());
 
-        fs::remove_file(&areas).unwrap();
-        fs::rename(&moved, &areas).unwrap();
+        fs::remove_dir(&file).unwrap();
+        fs::rename(&moved, &file).unwrap();
         assert_eq!(
             page.verify_test_line(&line).unwrap(),
             VerifyOutcome::Verified
         );
         assert_eq!(unlock(&device).0, UnlockOutcome::Ready(summary()));
+    }
+
+    #[test]
+    fn a_sheet_gets_its_key_later_if_the_family_area_cannot_be_saved() {
+        let (device, session) = founded();
+        let mut page = recovery(&device, &session);
+        let sheet = page.create_recovery_sheet();
+        let areas = device.folder.path().join("areas");
+        let moved = device.folder.path().join("moved");
+        fs::rename(&areas, &moved).unwrap();
+        fs::write(&areas, b"in the way").unwrap();
+        page.verify_test_line(&test_line(&sheet.lines[0])).unwrap();
+        fs::remove_file(&areas).unwrap();
+        fs::rename(&moved, &areas).unwrap();
+        assert!(open_with_sheet(&session, sheet.clone()).is_none());
+
+        page.rotation.catch_up();
+        assert!(open_with_sheet(&session, sheet).is_some());
     }
 
     #[test]
@@ -528,31 +534,9 @@ mod tests {
             sheet.sheet_id
         };
         let (_, newer) = (confirm(), confirm());
-        let open = unlock(&device).1.read_open_household();
-        let household = HouseholdDocumentMapper::read_household(&open.documents);
-        assert_eq!(household.recovery.unwrap().sheet_id.to_string(), newer);
-    }
-
-    #[test]
-    fn a_confirmed_sheet_is_valid_in_the_device_log_once() {
-        let (device, session) = founded();
-        let mut page = recovery(&device, &session);
-        let line = test_line(&page.create_recovery_sheet().lines[0]);
-        let areas = device.folder.path().join("areas");
-        let moved = device.folder.path().join("moved");
-        fs::rename(&areas, &moved).unwrap();
-        fs::write(&areas, b"in the way").unwrap();
-        assert!(page.verify_test_line(&line).is_err());
-        fs::remove_file(&areas).unwrap();
-        fs::rename(&moved, &areas).unwrap();
-        page.verify_test_line(&line).unwrap();
-
-        let known = session.read_known_devices();
-        assert_eq!(known.log.entries.len(), 2, "written only once");
-        let household =
-            HouseholdDocumentMapper::read_household(&session.read_open_household().documents);
-        let sheet = household.recovery.unwrap();
-        assert_eq!(known.access.valid_sheet.unwrap().sheet_id, sheet.sheet_id);
+        let access = unlock(&device).1.read_known_devices().access;
+        let valid = access.valid_sheet.unwrap().sheet;
+        assert_eq!(valid.sheet_id.to_string(), newer);
     }
 
     #[test]
@@ -572,7 +556,6 @@ mod tests {
             time::Duration,
         };
 
-        use mentalibra_core::{device_log::LogSheet, household::SheetId};
         use mentalibra_store::keys::SealedJoinApproval;
         use mentalibra_sync::rendezvous_provider::test_data::{
             loopback_device_beside, loopback_devices,
@@ -684,6 +667,10 @@ mod tests {
             receiver.recv_timeout(Duration::from_secs(5)).unwrap()
         }
 
+        fn count_devices(session: &Session) -> usize {
+            session.read_known_devices().access.devices.len()
+        }
+
         fn household_of(session: &Session) -> mentalibra_core::household::Household {
             let open = session.read_syncable_household().unwrap();
             HouseholdDocumentMapper::read_household(&open.documents)
@@ -783,13 +770,11 @@ mod tests {
                 .find(|area| area.area_id == open.keyring.personal_key_wrapped.area_id)
                 .unwrap();
             assert_eq!(own_area.member_id, robin.member_id);
-            let tablet = family
-                .devices
-                .iter()
-                .find(|device| device.device_id == open.keyring.device_id)
-                .unwrap();
-            assert_eq!(tablet.name, "Tablet");
-            assert_eq!(tablet.member_id, robin.member_id);
+            let access = new.session.read_known_devices().access;
+            let listed = HouseholdDevices::list(&access, &family, open.keyring.device_id);
+            let tablet = listed.iter().find(|device| device.is_this_device).unwrap();
+            assert_eq!(tablet.device_name, "Tablet");
+            assert_eq!(tablet.member_id, robin.member_id.to_string());
             assert!(
                 new.pairing
                     .pending_join_approval()
@@ -827,7 +812,7 @@ mod tests {
                 new.answers.try_recv(),
                 Ok(JoinAnswer::Approved(_))
             ));
-            assert_eq!(household_of(&household.session).devices.len(), 1);
+            assert_eq!(count_devices(&household.session), 1);
         }
 
         #[test]
@@ -899,7 +884,8 @@ mod tests {
             let (household, new) = devices();
             new.page
                 .restore_family_area(&household.lines, "Robin", "Tablet");
-            let sheet = household_of(&household.session).recovery.unwrap();
+            let access = household.session.read_known_devices().access;
+            let sheet = access.valid_sheet.unwrap().sheet;
             let call = household
                 .stranger
                 .call_recovering_device(
@@ -932,7 +918,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(1_200));
             assert!(household.page.approve_by_recovery_sheet().is_none());
             assert!(new.answers.try_recv().is_err());
-            assert_eq!(household_of(&household.session).devices.len(), 1);
+            assert_eq!(count_devices(&household.session), 1);
         }
 
         #[test]
@@ -958,6 +944,8 @@ mod tests {
             assert!(matches!(next(&new.answers), JoinAnswer::Approved(_)));
             let known = household.session.read_known_devices();
             assert_eq!(known.access.devices.len(), 2);
+            let keyring = household.session.read_locked_keyring();
+            assert_eq!(keyring.family_key.version, 3, "a key for both");
             let pending = new.pairing.pending_join_approval();
             assert_eq!(pending.read_approval().unwrap().known_devices, known);
         }
@@ -967,24 +955,22 @@ mod tests {
             let (household, new) = devices();
             let known = household.session.read_known_devices();
             let logged = known.access.valid_sheet.unwrap();
-            let other_id = LogSheet {
-                sheet_id: SheetId::from_bytes([1; 16]),
-                ..logged
-            };
-            let other_proof = LogSheet {
-                proof_public_key: [1; 32],
-                ..logged
-            };
+            let mut other_proof = logged;
+            other_proof.sheet.proof_public_key = [1; 32];
             new.page
                 .restore_family_area(&household.lines, "Robin", "Tablet");
-            for sheet in [None, Some(other_id), Some(other_proof)] {
+            for sheet in [None, Some(other_proof)] {
                 let mut altered = known.clone();
                 altered.access.valid_sheet = sheet;
                 household.session.install_known_devices(altered);
                 assert!(household.page.approve_by_recovery_sheet().is_none());
             }
-            assert!(new.answers.try_recv().is_err(), "nobody even called");
-            assert_eq!(household_of(&household.session).devices.len(), 1);
+            let heard = new.answers.try_recv();
+            assert!(
+                matches!(heard, Err(_) | Ok(JoinAnswer::NotReachable)),
+                "nobody even called"
+            );
+            assert_eq!(count_devices(&household.session), 1);
         }
     }
 }

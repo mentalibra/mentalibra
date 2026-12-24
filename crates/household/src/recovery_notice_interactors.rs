@@ -41,7 +41,7 @@ impl RecoveryNoticeInteractors {
         let access = self.session.read_known_devices().access;
         let Some(shown) = self.store.load_shown() else {
             self.store
-                .save_shown(&RecoveryNoticeRules::all_shown(&access, &household))?;
+                .save_shown(&RecoveryNoticeRules::all_shown(&access))?;
             return Ok(RecoveryNotices::default());
         };
         Ok(RecoveryNoticeRules::new_notices(

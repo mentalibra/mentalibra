@@ -5,7 +5,7 @@ use std::fmt;
 use automerge::AutoCommit;
 use serde::{Deserialize, Serialize};
 
-use crate::device_log::Signature;
+use crate::device_log::{EntryId, Signature};
 
 /// Defines a random 128-bit identifier, written as 32 lowercase hex digits.
 macro_rules! id_type {
@@ -131,14 +131,14 @@ pub struct Household {
     pub name: String,
     pub founded_at: Timestamp,
     pub members: Vec<Member>,
-    pub devices: Vec<Device>,
+    /// Names that devices chose after they joined with a recovery sheet. All
+    /// others have their name in the device log.
+    pub device_names: Vec<(DeviceId, String)>,
     /// The private area of each member. The family area is not listed.
     pub areas: Vec<Area>,
     /// Relays that help the devices reach each other. Empty means the
     /// default ones.
     pub relay_urls: Vec<String>,
-    /// Set once a recovery sheet was confirmed.
-    pub recovery: Option<RecoveryWrap>,
 }
 
 /// The secret printed on a recovery sheet.
@@ -173,26 +173,6 @@ impl fmt::Debug for TestLine {
     }
 }
 
-/// The family key, wrapped so that the code on the recovery sheet opens it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RecoveryWrap {
-    pub sheet_id: SheetId,
-    pub area_id: AreaId,
-    pub key_version: u32,
-    pub salt: [u8; 32],
-    pub nonce: [u8; 24],
-    pub wrapped_key: Vec<u8>,
-    /// Checks a proof that someone holds the sheet (Ed25519).
-    pub proof_public_key: [u8; 32],
-    /// The public encryption key derived separately from the same printed code.
-    pub sealing_public_key: Option<[u8; 32]>,
-    /// A more recent wrapping of the family key for this very sheet.
-    pub rotated_key: Option<WrappedKey>,
-    pub created_at: Timestamp,
-    /// The device that confirmed the sheet. Empty for sheets from before.
-    pub created_by: Option<DeviceId>,
-}
-
 /// An area key sealed for a recipient.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WrappedKey {
@@ -203,13 +183,34 @@ pub struct WrappedKey {
     pub ciphertext: Vec<u8>,
 }
 
-/// A change of family key distributed through the family document.
+/// A change of the family key, distributed through the family document.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FamilyKeyUpdate {
-    pub author: DeviceId,
+    pub household_anchor: EntryId,
+    /// The endpoint key of the device that issued the key.
+    pub author: [u8; 32],
+    /// The last entries of the device log the author knew.
+    pub parents: Vec<EntryId>,
+    /// How many entries the author knew. Counted, never chosen.
     pub version: u32,
     pub devices: Vec<(DeviceId, WrappedKey)>,
     pub recovery: Option<(SheetId, WrappedKey)>,
+}
+
+/// An update as it was signed, byte for byte.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignedKeyUpdate {
+    pub bytes: Vec<u8>,
+    pub signature: Signature,
+}
+
+/// An update whose signature was checked. Whether it counts is decided
+/// elsewhere.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedKeyUpdate {
+    /// The hash of the signed bytes.
+    pub update_id: [u8; 32],
+    pub update: FamilyKeyUpdate,
 }
 
 /// A person with access to the household.
@@ -224,18 +225,6 @@ pub struct Member {
 pub const RESTORED_PERSON_NAME: &str = "New person";
 /// The name a restoring device asks under, instead of its own.
 pub const RESTORED_DEVICE_NAME: &str = "New device";
-
-/// A device and the person it belongs to.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Device {
-    pub device_id: DeviceId,
-    pub member_id: MemberId,
-    pub name: String,
-    pub public_keys: DevicePublicKeys,
-    pub removal: Option<DeviceRemoval>,
-    /// Set if the device joined with a recovery sheet instead of an invitation.
-    pub joined_with_sheet: Option<SheetJoin>,
-}
 
 /// Which recovery sheet let a device in, and when.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

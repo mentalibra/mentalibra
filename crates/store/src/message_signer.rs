@@ -10,7 +10,8 @@ use mentalibra_core::{
     },
     device_log_codec::DeviceLogCodec,
     device_log_merge::DeviceLogMerge,
-    household::DevicePublicKeys,
+    family_key_update_codec::FamilyKeyUpdateCodec,
+    household::{DevicePublicKeys, FamilyKeyUpdate, SignedKeyUpdate, VerifiedKeyUpdate},
 };
 
 use crate::keys::{DeviceSecrets, Secret};
@@ -20,9 +21,15 @@ use crate::keys::{DeviceSecrets, Secret};
 const ENTRY_CONTEXT: &[u8] = b"mentalibra/device-log/1";
 const CONSENT_CONTEXT: &[u8] = b"mentalibra/join-consent/1";
 
+const KEY_UPDATE_CONTEXT: &[u8] = b"mentalibra/family-key/1";
+
 /// The entry is malformed, or a signature in it does not fit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InvalidEntry;
+
+/// The key update is malformed, or somebody else signed it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InvalidKeyUpdate;
 
 /// Signs with the key that also proves the device's identity when it connects.
 #[derive(Debug)]
@@ -57,6 +64,34 @@ impl MessageSigner {
             entry_id: DeviceLogCodec::identify(&signed.bytes),
             entry,
             signed,
+        })
+    }
+
+    /// Signs a change of the family key by this device.
+    pub fn sign_key_update(update: &FamilyKeyUpdate, endpoint_secret: &Secret) -> SignedKeyUpdate {
+        let bytes = FamilyKeyUpdateCodec::encode(update);
+        let signature = sign(KEY_UPDATE_CONTEXT, &bytes, endpoint_secret);
+        SignedKeyUpdate { bytes, signature }
+    }
+
+    /// Checks the form and the signature of the author. Whether the update
+    /// counts is not decided here.
+    pub fn verify_key_update(
+        signed: &SignedKeyUpdate,
+    ) -> Result<VerifiedKeyUpdate, InvalidKeyUpdate> {
+        let update = FamilyKeyUpdateCodec::decode(&signed.bytes).ok_or(InvalidKeyUpdate)?;
+        let is_signed = is_signed_by(
+            &update.author,
+            KEY_UPDATE_CONTEXT,
+            &signed.bytes,
+            &signed.signature,
+        );
+        if !is_signed {
+            return Err(InvalidKeyUpdate);
+        }
+        Ok(VerifiedKeyUpdate {
+            update_id: FamilyKeyUpdateCodec::identify(&signed.bytes),
+            update,
         })
     }
 
@@ -239,6 +274,32 @@ mod tests {
     }
 
     #[test]
+    fn a_key_update_counts_only_as_its_author_signed_it() {
+        let update = FamilyKeyUpdate {
+            household_anchor: HOUSEHOLD,
+            author: public_keys(1).endpoint,
+            parents: vec![HOUSEHOLD],
+            version: 1,
+            devices: Vec::new(),
+            recovery: None,
+        };
+        let signed = MessageSigner::sign_key_update(&update, &secrets(1).endpoint);
+        let verified = MessageSigner::verify_key_update(&signed).expect("it is valid");
+        assert_eq!(verified.update, update);
+        let by_another = MessageSigner::sign_key_update(&update, &secrets(2).endpoint);
+        let mut changed = signed.clone();
+        *changed.bytes.last_mut().expect("it has bytes") ^= 1;
+        let mut as_entry = signed;
+        as_entry.signature = sign(ENTRY_CONTEXT, &as_entry.bytes, &secrets(1).endpoint);
+        for wrong in [by_another, changed, as_entry] {
+            assert_eq!(
+                MessageSigner::verify_key_update(&wrong),
+                Err(InvalidKeyUpdate)
+            );
+        }
+    }
+
+    #[test]
     fn nobody_signs_for_another_device() {
         let signed = MessageSigner::sign_entry(&removal(), &secrets(2).endpoint);
         assert_eq!(signed, Err(InvalidEntry));
@@ -261,7 +322,7 @@ mod tests {
     #[test]
     fn signature_of_another_kind_of_message_is_refused() {
         let bytes = DeviceLogCodec::encode_entry(&removal()).expect("a known change");
-        for context in [CONSENT_CONTEXT, b"mentalibra/family-key/1", b""] {
+        for context in [CONSENT_CONTEXT, KEY_UPDATE_CONTEXT, b""] {
             let signature = sign(context, &bytes, &secrets(1).endpoint);
             let signed = SignedEntry {
                 bytes: bytes.clone(),

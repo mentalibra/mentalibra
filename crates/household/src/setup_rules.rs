@@ -1,6 +1,9 @@
 //! Rules for setting up a household.
 
-use mentalibra_core::household::{Household, HouseholdDraft};
+use mentalibra_core::{
+    device_log::{DeviceLog, LogChange},
+    household::{Household, HouseholdDraft},
+};
 
 use crate::dialog::{HouseholdSummary, InputProblem};
 
@@ -65,9 +68,10 @@ impl SetupRules {
     }
 
     /// Setup is finished once a recovery sheet was confirmed.
-    pub fn determine_setup_state(household: &Household) -> SetupState {
+    pub fn determine_setup_state(household: &Household, log: &DeviceLog) -> SetupState {
         let summary = HouseholdSummary::from(household);
-        if household.recovery.is_some() {
+        let mut entries = log.entries.values();
+        if entries.any(|entry| matches!(entry.entry.change, LogChange::SheetReplaced(_))) {
             SetupState::Ready(summary)
         } else {
             SetupState::SheetMissing(summary)
@@ -77,11 +81,10 @@ impl SetupRules {
 
 #[cfg(test)]
 mod tests {
-    use mentalibra_core::household::{
-        AreaId, HouseholdId, Member, MemberId, RecoveryWrap, SheetId, Timestamp,
-    };
+    use mentalibra_core::household::{HouseholdId, Member, MemberId, Timestamp};
 
     use super::*;
+    use crate::setup_interactors::test_data::{founding_log, id_of, valid_sheet, write_log};
 
     const PIN: &str = "123456";
 
@@ -93,7 +96,7 @@ mod tests {
         }
     }
 
-    fn household(recovery: Option<RecoveryWrap>) -> Household {
+    fn household() -> Household {
         let member = |number, name: &str| Member {
             member_id: MemberId::from_bytes([number; 16]),
             name: name.into(),
@@ -103,26 +106,9 @@ mod tests {
             name: "Sample household".into(),
             founded_at: Timestamp { unix_millis: 0 },
             members: vec![member(1, "Alex"), member(2, "Robin")],
-            devices: Vec::new(),
+            device_names: Vec::new(),
             areas: Vec::new(),
             relay_urls: Vec::new(),
-            recovery,
-        }
-    }
-
-    fn recovery() -> RecoveryWrap {
-        RecoveryWrap {
-            sheet_id: SheetId::from_bytes([1; 16]),
-            area_id: AreaId::from_bytes([2; 16]),
-            key_version: 1,
-            salt: [0; 32],
-            nonce: [0; 24],
-            wrapped_key: Vec::new(),
-            proof_public_key: [0; 32],
-            sealing_public_key: None,
-            rotated_key: None,
-            created_at: Timestamp { unix_millis: 0 },
-            created_by: None,
         }
     }
 
@@ -184,13 +170,11 @@ mod tests {
 
     #[test]
     fn setup_is_finished_with_a_recovery_sheet() {
-        assert_eq!(
-            SetupRules::determine_setup_state(&household(None)),
-            SetupState::SheetMissing(summary())
-        );
-        assert_eq!(
-            SetupRules::determine_setup_state(&household(Some(recovery()))),
-            SetupState::Ready(summary())
-        );
+        let (phone, log) = founding_log();
+        let state = |log| SetupRules::determine_setup_state(&household(), log);
+        assert_eq!(state(&log), SetupState::SheetMissing(summary()));
+        let sheet = valid_sheet(1, id_of(&phone)).sheet;
+        let log = write_log(&log, &phone, LogChange::SheetReplaced(sheet));
+        assert_eq!(state(&log), SetupState::Ready(summary()));
     }
 }

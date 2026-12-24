@@ -2,11 +2,11 @@
 
 use mentalibra_core::{
     area_codec::AreaCodec,
-    device_log::{DeviceState, RemovalDecisions},
+    device_log::{DeviceAccess, DeviceState, RemovalDecisions},
     device_log_codec::DeviceLogCodec,
     device_log_rules::DeviceLogRules,
     disputed_removals::DisputedRemovals,
-    household::{AreaDocument, Device, DeviceId, MemberId},
+    household::{AreaDocument, DeviceId, MemberId},
     household_document_mapper::HouseholdDocumentMapper,
 };
 use mentalibra_store::{
@@ -34,7 +34,7 @@ pub struct JoinApprovalEnvelope;
 impl JoinApprovalEnvelope {
     /// Another device of the same member gets every open area, somebody new
     /// only the family area. Whose it is follows from the device log alone.
-    pub fn seal(open: OpenHousehold, device: &Device, known: &KnownDevices) -> JoinApproval {
+    pub fn seal(open: OpenHousehold, device: &DeviceAccess, known: &KnownDevices) -> JoinApproval {
         let family = open.keyring.family_key.area_id;
         let own_member = find_member(known, open.keyring.device_id);
         let mut shared = open.documents;
@@ -61,7 +61,11 @@ impl JoinApprovalEnvelope {
 
     /// A device recovered with the sheet gets exactly the family area that
     /// was saved with its entry, and nothing else.
-    pub fn seal_family(family: &KeyedArea, device: &Device, known: &KnownDevices) -> JoinApproval {
+    pub fn seal_family(
+        family: &KeyedArea,
+        device: &DeviceAccess,
+        known: &KnownDevices,
+    ) -> JoinApproval {
         let mut document = family.document.clone();
         let bytes = AreaCodec::encode_area(&mut document);
         JoinApproval::Approved(SealedJoinApproval {
@@ -159,21 +163,14 @@ fn open_area(area: &EncryptedArea, keys: &[AreaKey]) -> Option<AreaDocument> {
 #[cfg(test)]
 mod tests {
     use mentalibra_core::{
-        device_log::{DeviceLog, EntryId, JoinOffer, LogChange, Ownership},
+        device_log::{DeviceLog, EntryId, Ownership},
         device_log_merge::DeviceLogMerge,
-        household::Timestamp,
         log_identifiers::LogIdentifiers,
     };
     use mentalibra_store::secret_provider::SecretProvider;
 
     use super::*;
-    use crate::{
-        log_entry_factory::LogEntryFactory,
-        session::Session,
-        setup_interactors::test_data::{PIN, TestDevice, draft},
-    };
-
-    const NOW: Timestamp = Timestamp { unix_millis: 9 };
+    use crate::{session::Session, setup_interactors::test_data::*};
 
     fn founded() -> Session {
         let session = Session::default();
@@ -182,42 +179,6 @@ mod tests {
             .create_household(&draft(), PIN)
             .unwrap();
         session
-    }
-
-    fn id_of(secrets: &DeviceSecrets) -> DeviceId {
-        LogIdentifiers::device_id(&secrets.public_keys().endpoint)
-    }
-
-    /// The log after `author` wrote the change, knowing all of `log`.
-    fn write(log: &DeviceLog, author: &DeviceSecrets, change: LogChange) -> DeviceLog {
-        let endpoint = author.public_keys().endpoint;
-        let entries = LogEntryFactory::create(log, vec![change], endpoint, NOW);
-        let signed = entries
-            .iter()
-            .map(|entry| MessageSigner::sign_entry(entry, &author.endpoint).unwrap());
-        DeviceLogMerge::add(log.clone(), signed)
-    }
-
-    fn add(
-        log: &DeviceLog,
-        author: &DeviceSecrets,
-        new: &DeviceSecrets,
-        ownership: Ownership,
-    ) -> DeviceLog {
-        let offer = JoinOffer {
-            household_anchor: log.household_anchor,
-            added_by: author.public_keys().endpoint,
-            ownership,
-        };
-        let consent = MessageSigner::sign_consent(&offer, new);
-        let change =
-            LogEntryFactory::create_addition("Tablet", new.public_keys(), ownership, consent);
-        write(log, author, change)
-    }
-
-    fn remove(log: &DeviceLog, author: &DeviceSecrets, target: &DeviceSecrets) -> DeviceLog {
-        let changes = LogEntryFactory::create_removal(&[id_of(target)]);
-        write(log, author, changes[0].clone())
     }
 
     fn seal(session: &Session, log: DeviceLog, new: &DeviceSecrets) -> SealedJoinApproval {
@@ -237,14 +198,11 @@ mod tests {
             access,
             is_saved: true,
         };
-        let device = Device {
+        let device = DeviceAccess {
             device_id: id_of(new),
-            // Whatever the family area claims: the log decides.
-            member_id: MemberId::from_bytes([1; 16]),
-            name: "Tablet".into(),
             public_keys: new.public_keys(),
-            removal: None,
-            joined_with_sheet: None,
+            // Whatever it claims: the log decides.
+            ..device_access(1, MemberId::from_bytes([1; 16]), "Tablet")
         };
         let open = session.read_open_household();
         let JoinApproval::Approved(sealed) = JoinApprovalEnvelope::seal(open, &device, &known)
@@ -261,11 +219,18 @@ mod tests {
         let log = session.read_known_devices().log;
         let new = SecretProvider::draw_device_secrets();
         let count = |log| seal(&session, log, &new).areas.len();
-        let own = add(&log, &phone, &new, Ownership::OwnDevice);
+        let own = add_to_log(&log, &phone, &new, Ownership::OwnDevice);
         assert_eq!(count(own.clone()), 2);
-        assert_eq!(count(add(&log, &phone, &new, Ownership::NewPerson)), 1);
+        assert_eq!(
+            count(add_to_log(&log, &phone, &new, Ownership::NewPerson)),
+            1
+        );
         assert_eq!(count(log), 1, "not in the log");
-        assert_eq!(count(remove(&own, &phone, &new)), 1, "removed");
+        assert_eq!(
+            count(remove_from_log(&own, &phone, &[id_of(&new)])),
+            1,
+            "removed"
+        );
     }
 
     #[test]
@@ -283,7 +248,7 @@ mod tests {
         let phone = session.read_locked_keyring().device_secrets;
         let log = session.read_known_devices().log;
         let new = SecretProvider::draw_device_secrets();
-        let own = add(&log, &phone, &new, Ownership::NewPerson);
+        let own = add_to_log(&log, &phone, &new, Ownership::NewPerson);
         let open = |log| JoinApprovalEnvelope::open(&seal(&session, log, &new), new.clone());
 
         let approved = open(own.clone()).unwrap();
@@ -292,10 +257,13 @@ mod tests {
         assert_eq!(approved.member_id, LogIdentifiers::member_id(&endpoint));
         assert_eq!(approved.known_devices.log, own);
         assert!(open(log.clone()).is_err(), "not in the log");
-        assert!(open(remove(&own, &phone, &new)).is_err(), "removed");
+        assert!(
+            open(remove_from_log(&own, &phone, &[id_of(&new)])).is_err(),
+            "removed"
+        );
         let mut other_sealing_key = new.clone();
         other_sealing_key.sealing = SecretProvider::draw_device_secrets().sealing;
-        let altered = add(&log, &phone, &other_sealing_key, Ownership::NewPerson);
+        let altered = add_to_log(&log, &phone, &other_sealing_key, Ownership::NewPerson);
         assert!(open(altered).is_err(), "another sealing key");
     }
 
@@ -305,13 +273,13 @@ mod tests {
         let phone = session.read_locked_keyring().device_secrets;
         let [robin, sam, new] = [(); 3].map(|()| SecretProvider::draw_device_secrets());
         let log = session.read_known_devices().log;
-        let log = add(&log, &phone, &robin, Ownership::NewPerson);
-        let log = add(&log, &phone, &sam, Ownership::NewPerson);
+        let log = add_to_log(&log, &phone, &robin, Ownership::NewPerson);
+        let log = add_to_log(&log, &phone, &sam, Ownership::NewPerson);
         // Both remove each other without knowing.
-        let one = remove(&log, &robin, &sam);
-        let two = remove(&log, &sam, &robin);
+        let one = remove_from_log(&log, &robin, &[id_of(&sam)]);
+        let two = remove_from_log(&log, &sam, &[id_of(&robin)]);
         let log = DeviceLogMerge::add(one, two.entries.into_values());
-        let log = add(&log, &phone, &new, Ownership::NewPerson);
+        let log = add_to_log(&log, &phone, &new, Ownership::NewPerson);
         let access = DeviceLogRules::decide_access(&log, &RemovalDecisions::default());
         assert_eq!(access.disputed.len(), 2);
 

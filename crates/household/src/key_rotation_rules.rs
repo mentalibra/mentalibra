@@ -1,23 +1,25 @@
 //! Decides which family key counts and who gets it.
 
-use std::cmp::Reverse;
+use std::{cmp::Reverse, collections::BTreeSet};
 
-use mentalibra_core::household::{
-    AreaId, Device, DeviceId, FamilyKeyUpdate, Household, RecoveryWrap, WrappedKey,
+use mentalibra_core::{
+    device_log::{DeviceAccess, DeviceState, HouseholdAccess, LogChange, LogSheet},
+    device_log_order::DeviceLogOrder,
+    household::{AreaId, DeviceId, FamilyKeyUpdate, VerifiedKeyUpdate, WrappedKey},
+    log_identifiers::LogIdentifiers,
 };
-use mentalibra_store::{key_wrapper::UsablePublicKeys, keys::Keyring};
+use mentalibra_store::{
+    key_wrapper::UsablePublicKeys,
+    keys::{AreaKey, Keyring},
+};
 
-use crate::recovery_sheet_rules::RecoverySheetRules;
-
-/// An update further ahead than this does not count, so that nobody drives the
-/// versions to their end in one step. Honest devices never get there.
-const MOST_VERSIONS_AHEAD: u32 = 1000;
+use crate::session::KnownDevices;
 
 /// Who gets the family key, and which devices should but cannot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeyRecipients {
-    pub devices: Vec<Device>,
-    pub sheet: Option<RecoveryWrap>,
+    pub devices: Vec<DeviceAccess>,
+    pub sheet: Option<LogSheet>,
     /// Active devices without a usable public key.
     pub left_out_devices: Vec<DeviceId>,
 }
@@ -26,14 +28,10 @@ pub struct KeyRecipients {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeyStep {
     Keep,
-    /// The newest key does not reach exactly the recipients of today.
+    /// No key fits the household of today.
     Reissue,
     /// Use the first of these keys that opens, the best one first.
-    Adopt {
-        /// Who wrote the newest update.
-        newest_author: DeviceId,
-        wrapped_keys: Vec<(DeviceId, WrappedKey)>,
-    },
+    Adopt(Vec<(DeviceId, WrappedKey)>),
 }
 
 #[derive(Debug)]
@@ -42,408 +40,256 @@ pub struct KeyRotationRules;
 impl KeyRotationRules {
     /// Every active device, and the recovery sheet while it counts, as far as
     /// their public keys are usable.
-    pub fn choose_recipients(household: &Household, usable: &UsablePublicKeys) -> KeyRecipients {
-        let (devices, left_out): (Vec<_>, Vec<_>) = household
-            .devices
-            .iter()
-            .filter(|device| device.removal.is_none())
+    pub fn choose_recipients(access: &HouseholdAccess, usable: &UsablePublicKeys) -> KeyRecipients {
+        let active = access.devices.iter();
+        let active = active.filter(|device| device.state == DeviceState::Active);
+        let (devices, left_out): (Vec<_>, Vec<_>) = active
             .cloned()
             .partition(|device| usable.devices.contains(&device.device_id));
-        let sheet =
-            RecoverySheetRules::find_valid_sheet(household.recovery.as_ref(), &household.devices)
-                .filter(|sheet| usable.sheet == Some(sheet.sheet_id))
-                .cloned();
+        let sheet = access.valid_sheet.map(|valid| valid.sheet);
         KeyRecipients {
             devices,
-            sheet,
+            sheet: sheet.filter(|sheet| usable.sheet == Some(sheet.sheet_id)),
             left_out_devices: left_out.iter().map(|device| device.device_id).collect(),
         }
     }
 
-    /// What to do with these updates. A device that was removed does nothing.
+    /// What to do with these updates. A device that is not active does
+    /// nothing.
     pub fn decide_key_step(
-        updates: &[FamilyKeyUpdate],
-        household: &Household,
+        updates: &[VerifiedKeyUpdate],
+        known: &KnownDevices,
         recipients: &KeyRecipients,
         keyring: &Keyring,
     ) -> KeyStep {
-        if !is_active(household, keyring.device_id) {
+        if !is_active(&known.access, keyring.device_id) {
             return KeyStep::Keep;
         }
-        let countable = Self::order(updates, household, keyring.family_key.version);
-        let Some(newest) = countable.first() else {
-            // The founding key: every device that was removed knows it.
-            let is_anybody_removed = household.devices.iter().any(|d| d.removal.is_some());
-            return if is_anybody_removed {
-                KeyStep::Reissue
-            } else {
-                KeyStep::Keep
-            };
-        };
-        if Self::needs_reissue(newest, recipients) {
-            return KeyStep::Reissue;
-        }
-        if !Self::is_newer(newest, keyring, household) {
-            return KeyStep::Keep;
-        }
-        KeyStep::Adopt {
-            newest_author: newest.author,
-            wrapped_keys: countable
-                .iter()
-                .filter(|update| Self::is_newer(update, keyring, household))
-                .filter(|update| !Self::needs_reissue(update, recipients))
-                .filter_map(|update| {
-                    let area_id = keyring.family_key.area_id;
-                    let wrapped = Self::find_wrapped_key(update, area_id, keyring.device_id)?;
-                    Some((update.author, wrapped.clone()))
-                })
-                .collect(),
-        }
-    }
-
-    /// Whether the recovery sheet was left behind by a change of the key. The
-    /// key it was confirmed with can always be opened.
-    pub fn is_sheet_outdated(
-        household: &Household,
-        usable: &UsablePublicKeys,
-        keyring: &Keyring,
-    ) -> bool {
-        household.recovery.as_ref().is_some_and(|sheet| {
-            usable.sheet != Some(sheet.sheet_id) && sheet.key_version != keyring.family_key.version
-        })
-    }
-
-    /// The update whose key the household uses, see [`KeyRotationRules::order`].
-    /// `own_version` is the version of the key this device has.
-    pub fn select<'a>(
-        updates: &'a [FamilyKeyUpdate],
-        household: &Household,
-        own_version: u32,
-    ) -> Option<&'a FamilyKeyUpdate> {
-        Self::order(updates, household, own_version)
-            .first()
-            .copied()
-    }
-
-    /// The updates that count: the highest version first, and the smaller
-    /// author if two are equal.
-    ///
-    /// Updates of removed devices do not count. Otherwise a lost device could
-    /// block every further change of the key, for example with the highest
-    /// possible version. Nor does a version far above the own one.
-    fn order<'a>(
-        updates: &'a [FamilyKeyUpdate],
-        household: &Household,
-        own_version: u32,
-    ) -> Vec<&'a FamilyKeyUpdate> {
-        let mut countable: Vec<_> = updates
+        let mut fitting: Vec<_> = updates
             .iter()
-            .filter(|update| is_active(household, update.author))
-            .filter(|update| update.version.saturating_sub(own_version) <= MOST_VERSIONS_AHEAD)
+            .filter(|verified| fits(&verified.update, known, recipients))
+            .map(|verified| {
+                let author = LogIdentifiers::device_id(&verified.update.author);
+                (author, verified)
+            })
             .collect();
-        countable.sort_by_key(|update| (Reverse(update.version), update.author));
-        countable
+        fitting.sort_by_key(|(author, verified)| {
+            (
+                Reverse(verified.update.version),
+                *author,
+                verified.update_id,
+            )
+        });
+        if !fitting.is_empty() {
+            let area_id = keyring.family_key.area_id;
+            let wrapped_keys = fitting.into_iter().filter_map(|(author, verified)| {
+                let wrapped = find_wrapped_key(&verified.update, area_id, keyring.device_id)?;
+                Some((author, wrapped.clone()))
+            });
+            return KeyStep::Adopt(wrapped_keys.collect());
+        }
+        if Self::may_reissue(&known.access) && !is_founding_key_enough(known, keyring) {
+            KeyStep::Reissue
+        } else {
+            KeyStep::Keep
+        }
     }
 
-    /// Whether the selected update replaces the key this device uses. A key
-    /// from a removed device gives way to any other.
-    pub fn is_newer(update: &FamilyKeyUpdate, keyring: &Keyring, household: &Household) -> bool {
-        let Some(author) = keyring
-            .family_key_author
-            .filter(|author| is_active(household, *author))
-        else {
-            return true;
-        };
-        let own = (keyring.family_key.version, Reverse(author));
-        (update.version, Reverse(update.author)) > own
-    }
-
-    /// Whether the update reaches anybody else than these recipients, or not
-    /// all of them.
-    pub fn needs_reissue(update: &FamilyKeyUpdate, recipients: &KeyRecipients) -> bool {
-        let has_a_key = |device_id| update.devices.iter().any(|(id, _)| *id == device_id);
-        let may_have_one = |device_id| {
-            let mut devices = recipients.devices.iter();
-            devices.any(|device| device.device_id == device_id)
-        };
-        let everybody_has_a_key = recipients.devices.iter().all(|d| has_a_key(d.device_id));
-        let nobody_else_has_a_key = update.devices.iter().all(|(id, _)| may_have_one(*id));
-        let same_sheet = update.recovery.as_ref().map(|(id, _)| *id)
-            == recipients.sheet.as_ref().map(|sheet| sheet.sheet_id);
-        !(everybody_has_a_key && nobody_else_has_a_key && same_sheet)
-    }
-
-    /// The wrapping for this device, if it belongs to this update and area.
-    pub fn find_wrapped_key(
-        update: &FamilyKeyUpdate,
-        area_id: AreaId,
-        device_id: DeviceId,
-    ) -> Option<&WrappedKey> {
-        update
-            .devices
+    /// Nobody issues a key while a removal is disputed: the two sides would
+    /// go on replacing the key of each other.
+    pub fn may_reissue(access: &HouseholdAccess) -> bool {
+        access
+            .disputed
             .iter()
-            .find(|(id, _)| *id == device_id)
-            .map(|(_, wrapped)| wrapped)
-            .filter(|wrapped| wrapped.version == update.version && wrapped.area_id == area_id)
+            .all(|disputed| disputed.counts.is_some())
     }
 
-    /// One above the selected update. Without one, one above the own key.
-    /// `None` if there is no version left.
-    pub fn choose_next_version(
-        selected: Option<&FamilyKeyUpdate>,
-        keyring: &Keyring,
-    ) -> Option<u32> {
-        selected
-            .map_or(keyring.family_key.version, |update| update.version)
-            .checked_add(1)
+    /// Whether this device uses the key already.
+    pub fn is_in_use(key: &AreaKey, keyring: &Keyring) -> bool {
+        let own = &keyring.family_key;
+        key.version == own.version && key.secret.expose() == own.secret.expose()
+    }
+
+    /// Whether the valid recovery sheet cannot get the family key.
+    pub fn is_sheet_unusable(access: &HouseholdAccess, usable: &UsablePublicKeys) -> bool {
+        let sheet = access.valid_sheet.map(|valid| valid.sheet.sheet_id);
+        sheet.is_some() && usable.sheet != sheet
     }
 }
 
-/// Whether the device belongs to the household and was not removed.
-fn is_active(household: &Household, device_id: DeviceId) -> bool {
-    let mut devices = household.devices.iter();
-    devices.any(|device| device.device_id == device_id && device.removal.is_none())
+/// Whether the key of this update is right for the household of today:
+///
+/// - Its author is active, and counted the entries it knew correctly.
+/// - It reaches exactly these recipients.
+fn fits(update: &FamilyKeyUpdate, known: &KnownDevices, recipients: &KeyRecipients) -> bool {
+    let author = LogIdentifiers::device_id(&update.author);
+    if update.household_anchor != known.log.household_anchor || !is_active(&known.access, author) {
+        return false;
+    }
+    let Some(history) = DeviceLogOrder::collect_history(&known.log, &update.parents) else {
+        return false;
+    };
+    usize::try_from(update.version) == Ok(history.len()) && reaches_exactly(update, recipients)
+}
+
+fn reaches_exactly(update: &FamilyKeyUpdate, recipients: &KeyRecipients) -> bool {
+    let reached: BTreeSet<DeviceId> = update.devices.iter().map(|(id, _)| *id).collect();
+    let wanted: BTreeSet<DeviceId> = recipients
+        .devices
+        .iter()
+        .map(|device| device.device_id)
+        .collect();
+    let sheet = update.recovery.as_ref().map(|(sheet_id, _)| *sheet_id);
+    reached == wanted && sheet == recipients.sheet.map(|sheet| sheet.sheet_id)
+}
+
+/// The key from the founding went to every device that joined. It is enough
+/// until one of them leaves or a recovery sheet needs a key.
+fn is_founding_key_enough(known: &KnownDevices, keyring: &Keyring) -> bool {
+    let mut entries = known.log.entries.values();
+    let is_anybody_removed =
+        entries.any(|entry| matches!(entry.entry.change, LogChange::DevicesRemoved { .. }));
+    keyring.family_key_author.is_none() && !is_anybody_removed && known.access.valid_sheet.is_none()
+}
+
+/// The wrapping for this device, if it belongs to this update and area.
+fn find_wrapped_key(
+    update: &FamilyKeyUpdate,
+    area_id: AreaId,
+    device_id: DeviceId,
+) -> Option<&WrappedKey> {
+    let mut devices = update.devices.iter();
+    devices
+        .find(|(id, _)| *id == device_id)
+        .map(|(_, wrapped)| wrapped)
+        .filter(|wrapped| wrapped.version == update.version && wrapped.area_id == area_id)
+}
+
+fn is_active(access: &HouseholdAccess, device_id: DeviceId) -> bool {
+    let mut devices = access.devices.iter();
+    devices.any(|device| device.device_id == device_id && device.state == DeviceState::Active)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use mentalibra_core::device_log::EntryId;
     use mentalibra_core::{
-        household::{Device, DeviceRemoval, HouseholdDraft, SheetId, Timestamp},
-        household_factory::HouseholdFactory,
+        device_log::{DeviceLog, EntryId, Ownership, RemovalDecisions},
+        device_log_merge::DeviceLogMerge,
+        device_log_rules::DeviceLogRules,
+        family_key_update_codec::FamilyKeyUpdateCodec,
+        household::SheetId,
     };
     use mentalibra_store::{
-        key_wrapper::KeyWrapper, pin_key_deriver::PinKeyDeriver, secret_provider::SecretProvider,
+        key_wrapper::KeyWrapper, keys::DeviceSecrets, pin_key_deriver::PinKeyDeriver,
+        secret_provider::SecretProvider,
     };
 
-    fn needs_reissue(update: &FamilyKeyUpdate, household: &Household) -> bool {
-        let usable = KeyWrapper::check_public_keys(household);
-        let recipients = KeyRotationRules::choose_recipients(household, &usable);
-        KeyRotationRules::needs_reissue(update, &recipients)
+    use super::*;
+    use crate::{
+        family_key_update_factory::FamilyKeyUpdateFactory,
+        recovery_code_factory::RecoveryCodeFactory, setup_interactors::test_data::*,
+    };
+
+    const AREA: AreaId = AreaId::from_bytes([7; 16]);
+
+    /// Three devices of one household: the founder first.
+    struct Household {
+        devices: [DeviceSecrets; 3],
+        log: DeviceLog,
     }
 
-    #[test]
-    fn reissue_requires_a_mismatch_in_recipients_or_recovery_sheet() {
-        let keys = SecretProvider::draw_new_household_keys();
-        let now = Timestamp { unix_millis: 0 };
-        let mut household = HouseholdFactory::create(
-            &HouseholdDraft {
-                household_name: "Test".into(),
-                member_name: "Owner".into(),
-                device_name: "Phone".into(),
-            },
-            &keys.ids,
-            EntryId([1; 32]),
-            now,
-        );
-        let other_id = DeviceId::from_bytes([32; 16]);
-        let mut other = household.devices[0].clone();
-        other.device_id = other_id;
-        household.devices.push(other);
-        let wrap = || WrappedKey {
-            area_id: keys.family_key.area_id,
-            version: 2,
-            ephemeral_public: [1; 32],
-            nonce: [2; 24],
-            ciphertext: vec![3; 48],
-        };
-        let mut update = FamilyKeyUpdate {
-            author: keys.ids.device_id,
-            version: 2,
-            devices: vec![(keys.ids.device_id, wrap()), (other_id, wrap())],
-            recovery: None,
-        };
-        assert!(!needs_reissue(&update, &household));
-        update.devices.pop();
-        assert!(needs_reissue(&update, &household));
-        household.devices[1].removal = Some(DeviceRemoval {
-            removed_at: now,
-            removed_by: keys.ids.member_id,
-        });
-        assert!(!needs_reissue(&update, &household));
-        update.devices.push((other_id, wrap()));
-        assert!(needs_reissue(&update, &household));
-        update.devices.pop();
+    impl Household {
+        fn new() -> Self {
+            let (phone, log) = founding_log();
+            let [tablet, laptop] = [(); 2].map(|()| SecretProvider::draw_device_secrets());
+            let log = add_to_log(&log, &phone, &tablet, Ownership::NewPerson);
+            let log = add_to_log(&log, &phone, &laptop, Ownership::NewPerson);
+            Self {
+                devices: [phone, tablet, laptop],
+                log,
+            }
+        }
 
-        let code = crate::recovery_code_factory::RecoveryCodeFactory::create(
-            &SecretProvider::draw_recovery_digits(),
-        );
-        let sheet = KeyWrapper::wrap_with_recovery_code(&code, &keys.family_key, now);
-        household.recovery = Some(sheet.clone());
-        assert!(needs_reissue(&update, &household));
-        update.recovery = Some((SheetId::from_bytes([42; 16]), wrap()));
-        assert!(needs_reissue(&update, &household));
-        update.recovery = Some((sheet.sheet_id, wrap()));
-        assert!(!needs_reissue(&update, &household));
+        fn id(&self, device: usize) -> DeviceId {
+            id_of(&self.devices[device])
+        }
 
-        // Once its creator is removed, the sheet gets no new key.
-        let mut created = sheet;
-        created.created_by = Some(other_id);
-        household.recovery = Some(created);
-        assert!(needs_reissue(&update, &household));
-        update.recovery = None;
-        assert!(!needs_reissue(&update, &household));
-    }
+        fn remove(&mut self, author: usize, target: usize) {
+            self.log = remove_from_log(&self.log, &self.devices[author], &[self.id(target)]);
+        }
 
-    fn author(number: u8) -> DeviceId {
-        DeviceId::from_bytes([number; 16])
-    }
+        fn replace_sheet(&mut self, author: usize) -> LogSheet {
+            let digits = SecretProvider::draw_recovery_digits();
+            let sheet = KeyWrapper::create_sheet(&RecoveryCodeFactory::create(&digits));
+            let change = LogChange::SheetReplaced(sheet);
+            self.log = write_log(&self.log, &self.devices[author], change);
+            sheet
+        }
 
-    fn update(device: u8, version: u32) -> FamilyKeyUpdate {
-        FamilyKeyUpdate {
-            author: author(device),
-            version,
-            devices: Vec::new(),
-            recovery: None,
+        fn update(&self, author: usize) -> FamilyKeyUpdate {
+            update_for(&self.log, &self.devices[author])
+        }
+
+        /// The step of a device that uses the founding key.
+        fn decide(&self, device: usize, updates: &[FamilyKeyUpdate]) -> KeyStep {
+            self.decide_with(&keyring(&self.devices[device]), updates)
+        }
+
+        fn decide_with(&self, keyring: &Keyring, updates: &[FamilyKeyUpdate]) -> KeyStep {
+            let known = known_by(&self.log);
+            let updates: Vec<_> = updates
+                .iter()
+                .map(|update| VerifiedKeyUpdate {
+                    update_id: FamilyKeyUpdateCodec::identify(&FamilyKeyUpdateCodec::encode(
+                        update,
+                    )),
+                    update: update.clone(),
+                })
+                .collect();
+            KeyRotationRules::decide_key_step(&updates, &known, &recipients(&known), keyring)
         }
     }
 
-    /// A household with the devices 1 to 9. The given ones were removed.
-    fn household(removed: &[u8]) -> Household {
-        let ids = SecretProvider::draw_new_household_keys().ids;
-        let now = Timestamp { unix_millis: 0 };
-        let draft = HouseholdDraft {
-            household_name: "Test".into(),
-            member_name: "Owner".into(),
-            device_name: "Phone".into(),
-        };
-        let mut household = HouseholdFactory::create(&draft, &ids, EntryId([1; 32]), now);
-        let template = household.devices.remove(0);
-        household.devices = (1..=9)
-            .map(|number| Device {
-                device_id: author(number),
-                removal: removed.contains(&number).then_some(DeviceRemoval {
-                    removed_at: now,
-                    removed_by: ids.member_id,
-                }),
-                ..template.clone()
-            })
-            .collect();
-        household
+    fn known_by(log: &DeviceLog) -> KnownDevices {
+        let decisions = RemovalDecisions::default();
+        KnownDevices {
+            access: DeviceLogRules::decide_access(log, &decisions),
+            log: log.clone(),
+            decisions,
+            is_saved: true,
+        }
     }
 
-    fn keyring(version: u32, key_author: Option<u8>) -> Keyring {
+    fn recipients(known: &KnownDevices) -> KeyRecipients {
+        let usable = KeyWrapper::check_public_keys(&known.access);
+        KeyRotationRules::choose_recipients(&known.access, &usable)
+    }
+
+    /// The update an honest device issues that knows exactly this log.
+    fn update_for(log: &DeviceLog, author: &DeviceSecrets) -> FamilyKeyUpdate {
+        let version = FamilyKeyUpdateFactory::count_version(log).unwrap();
+        let key = SecretProvider::draw_rotated_key(AREA, version);
+        let endpoint = author.public_keys().endpoint;
+        FamilyKeyUpdateFactory::create(log, endpoint, &key, &recipients(&known_by(log)))
+    }
+
+    fn keyring(secrets: &DeviceSecrets) -> Keyring {
         let parameters = SecretProvider::draw_pin_parameters();
         let mut ring = KeyWrapper::assemble_keyring(
             &PinKeyDeriver::derive("1234", &parameters),
             parameters,
             &SecretProvider::draw_new_household_keys().device_keys(),
         );
-        ring.family_key.version = version;
-        ring.family_key_author = key_author.map(author);
+        ring.device_id = id_of(secrets);
+        ring.device_secrets = secrets.clone();
+        ring.family_key.area_id = AREA;
+        ring.family_key_author = None;
         ring
-    }
-
-    #[test]
-    fn highest_version_wins_then_the_smaller_device() {
-        let all = household(&[]);
-        let own = keyring(1, None);
-        let updates = [update(1, 2), update(4, 3), update(2, 3)];
-        assert_eq!(
-            KeyRotationRules::select(&updates, &all, own.family_key.version),
-            Some(&updates[2])
-        );
-        assert_eq!(
-            KeyRotationRules::select(&[], &all, own.family_key.version),
-            None
-        );
-
-        let is_newer = |device, version| {
-            KeyRotationRules::is_newer(&update(device, version), &keyring(3, Some(4)), &all)
-        };
-        assert!(!is_newer(1, 2), "older");
-        assert!(!is_newer(4, 3), "the same");
-        assert!(is_newer(2, 3), "smaller device");
-        assert!(!is_newer(5, 3), "larger device");
-        assert!(is_newer(9, 4), "newer");
-        let unknown_author = keyring(3, None);
-        assert!(KeyRotationRules::is_newer(
-            &update(4, 3),
-            &unknown_author,
-            &all
-        ));
-    }
-
-    #[test]
-    fn a_removed_device_cannot_block_the_next_key() {
-        let without_four = household(&[4]);
-        let updates = [update(4, u32::MAX), update(2, 2)];
-        let selected = KeyRotationRules::select(&updates, &without_four, 1);
-        assert_eq!(selected, Some(&updates[1]));
-
-        let blocked = keyring(u32::MAX, Some(4));
-        assert!(KeyRotationRules::is_newer(
-            &updates[1],
-            &blocked,
-            &without_four
-        ));
-        assert_eq!(
-            KeyRotationRules::choose_next_version(selected, &blocked),
-            Some(3)
-        );
-    }
-
-    #[test]
-    fn next_version_follows_the_selected_update_or_the_own_key() {
-        let next = KeyRotationRules::choose_next_version;
-        assert_eq!(next(None, &keyring(1, None)), Some(2));
-        assert_eq!(next(Some(&update(1, 7)), &keyring(3, Some(4))), Some(8));
-        assert_eq!(next(Some(&update(1, u32::MAX)), &keyring(3, Some(4))), None);
-    }
-
-    #[test]
-    fn only_a_wrapping_for_this_device_area_and_version_counts() {
-        let area_id = AreaId::from_bytes([7; 16]);
-        let wrapped = WrappedKey {
-            area_id,
-            version: 2,
-            ephemeral_public: [1; 32],
-            nonce: [2; 24],
-            ciphertext: Vec::new(),
-        };
-        let mut update = update(1, 2);
-        update.devices = vec![(author(3), wrapped.clone())];
-        let find = KeyRotationRules::find_wrapped_key;
-        assert_eq!(find(&update, area_id, author(3)), Some(&wrapped));
-        assert_eq!(find(&update, area_id, author(4)), None);
-        assert_eq!(find(&update, AreaId::from_bytes([8; 16]), author(3)), None);
-        update.version = 3;
-        assert_eq!(find(&update, area_id, author(3)), None);
-    }
-    /// An update that reaches these devices. Nothing in it can be opened.
-    fn update_for(device: u8, version: u32, recipients: &[u8]) -> FamilyKeyUpdate {
-        let wrapped = WrappedKey {
-            area_id: AreaId::from_bytes([7; 16]),
-            version,
-            ephemeral_public: [1; 32],
-            nonce: [2; 24],
-            ciphertext: vec![device],
-        };
-        FamilyKeyUpdate {
-            devices: recipients
-                .iter()
-                .map(|number| (author(*number), wrapped.clone()))
-                .collect(),
-            ..update(device, version)
-        }
-    }
-
-    const EVERYBODY: [u8; 9] = [1, 2, 3, 4, 5, 6, 7, 8, 9];
-
-    /// The step of device 3, which uses this version of device 1.
-    fn decide(updates: &[FamilyKeyUpdate], household: &Household, version: u32) -> KeyStep {
-        let mut ring = keyring(version, Some(1));
-        ring.device_id = author(3);
-        ring.family_key.area_id = AreaId::from_bytes([7; 16]);
-        let usable = KeyWrapper::check_public_keys(household);
-        let recipients = KeyRotationRules::choose_recipients(household, &usable);
-        KeyRotationRules::decide_key_step(updates, household, &recipients, &ring)
     }
 
     fn adopted_from(step: &KeyStep) -> Vec<DeviceId> {
         match step {
-            KeyStep::Adopt { wrapped_keys, .. } => {
+            KeyStep::Adopt(wrapped_keys) => {
                 wrapped_keys.iter().map(|(author, _)| *author).collect()
             }
             KeyStep::Keep | KeyStep::Reissue => panic!("{step:?}"),
@@ -451,100 +297,203 @@ mod tests {
     }
 
     #[test]
-    fn the_founding_key_stays_until_somebody_is_removed() {
-        assert_eq!(decide(&[], &household(&[]), 1), KeyStep::Keep);
-        assert_eq!(decide(&[], &household(&[4]), 1), KeyStep::Reissue);
-        assert_eq!(decide(&[], &household(&[3]), 1), KeyStep::Keep, "itself");
+    fn the_founding_key_stays_until_somebody_leaves_or_a_sheet_counts() {
+        let mut household = Household::new();
+        assert_eq!(household.decide(0, &[]), KeyStep::Keep);
+        let mut later_key = keyring(&household.devices[0]);
+        later_key.family_key_author = Some(household.id(1));
+        assert_eq!(household.decide_with(&later_key, &[]), KeyStep::Reissue);
+        household.remove(0, 2);
+        assert_eq!(household.decide(0, &[]), KeyStep::Reissue);
+        assert_eq!(household.decide(2, &[]), KeyStep::Keep, "removed itself");
+
+        let mut household = Household::new();
+        household.replace_sheet(1);
+        assert_eq!(household.decide(0, &[]), KeyStep::Reissue);
     }
 
     #[test]
-    fn a_key_for_other_recipients_is_replaced_and_the_right_one_kept() {
-        let all = household(&[]);
-        let right = [update_for(1, 2, &EVERYBODY)];
-        assert_eq!(decide(&right, &all, 2), KeyStep::Keep);
-        assert_eq!(adopted_from(&decide(&right, &all, 1)), [author(1)]);
-        assert_eq!(decide(&right, &household(&[4]), 2), KeyStep::Reissue);
-        assert_eq!(decide(&right, &household(&[4]), 1), KeyStep::Reissue);
+    fn an_honest_update_fits_until_the_household_changes() {
+        let mut household = Household::new();
+        let update = household.update(1);
+        assert_eq!(update.version, 3);
+        let updates = [update];
+        let step = household.decide(0, &updates);
+        assert_eq!(adopted_from(&step), [household.id(1)]);
+        household.replace_sheet(0);
+        assert_eq!(household.decide(0, &updates), KeyStep::Reissue);
+        let updates = [household.update(0)];
+        household.remove(0, 2);
+        assert_eq!(household.decide(0, &updates), KeyStep::Reissue);
+        assert_eq!(household.decide(2, &updates), KeyStep::Keep);
     }
 
     #[test]
-    fn older_usable_keys_follow_the_newest_one() {
-        let all = household(&[]);
-        let updates = [
-            update_for(1, 2, &EVERYBODY),
-            update_for(5, 3, &EVERYBODY),
-            update_for(6, 5, &EVERYBODY[1..]),
-            update_for(7, 6, &EVERYBODY),
-            update_for(8, 6, &EVERYBODY),
-        ];
-        let step = decide(&updates, &all, 2);
-        assert_eq!(adopted_from(&step), [author(7), author(8), author(5)]);
-        assert!(matches!(step, KeyStep::Adopt { newest_author, .. } if newest_author == author(7)));
-    }
-
-    #[test]
-    fn a_version_far_ahead_does_not_count() {
-        let all = household(&[]);
-        let ahead = |version| decide(&[update_for(5, version, &EVERYBODY)], &all, 7);
-        assert_eq!(adopted_from(&ahead(1007)), [author(5)]);
-        assert_eq!(ahead(1008), KeyStep::Keep);
-        assert_eq!(ahead(u32::MAX), KeyStep::Keep);
-        let highest = [update_for(5, u32::MAX, &EVERYBODY)];
-        let step = decide(&highest, &all, u32::MAX - 1);
-        assert_eq!(adopted_from(&step), [author(5)], "no overflow");
-    }
-
-    #[test]
-    fn a_sheet_is_outdated_once_the_key_changed_without_it() {
-        let mut household = household(&[]);
-        let is_outdated = |household: &Household, version| {
-            let usable = KeyWrapper::check_public_keys(household);
-            KeyRotationRules::is_sheet_outdated(household, &usable, &keyring(version, None))
+    fn a_wrong_count_or_unknown_parents_do_not_fit() {
+        let mut household = Household::new();
+        household.remove(0, 2);
+        let right = household.update(1);
+        let change = |change: &dyn Fn(&mut FamilyKeyUpdate)| {
+            let mut update = right.clone();
+            change(&mut update);
+            household.decide(0, &[update])
         };
-        assert!(!is_outdated(&household, 2), "there is none");
-        let code = crate::recovery_code_factory::RecoveryCodeFactory::create(
-            &SecretProvider::draw_recovery_digits(),
-        );
-        let key = SecretProvider::draw_personal_key();
-        let now = Timestamp { unix_millis: 0 };
-        let sheet = KeyWrapper::wrap_with_recovery_code(&code, &key, now);
-        household.recovery = Some(sheet.clone());
-        assert!(!is_outdated(&household, key.version + 1));
-        household.recovery = Some(RecoveryWrap {
-            sealing_public_key: None,
-            ..sheet
-        });
-        assert!(!is_outdated(&household, key.version));
-        assert!(is_outdated(&household, key.version + 1));
+        assert!(matches!(change(&|_| {}), KeyStep::Adopt(_)));
+        let wrong: [&dyn Fn(&mut FamilyKeyUpdate); 7] = [
+            &|update| update.version += 1,
+            &|update| update.version = u32::MAX,
+            &|update| update.version -= 1,
+            &|update| update.parents = vec![EntryId([9; 32])],
+            &|update| update.parents = Vec::new(),
+            &|update| update.household_anchor = EntryId([9; 32]),
+            &|update| update.author = [9; 32],
+        ];
+        for wrong in wrong {
+            assert_eq!(change(wrong), KeyStep::Reissue);
+        }
+    }
+
+    #[test]
+    fn an_update_of_a_removed_device_does_not_fit() {
+        let mut household = Household::new();
+        household.remove(0, 2);
+        let mut update = household.update(1);
+        update.author = household.devices[2].public_keys().endpoint;
+        assert_eq!(household.decide(0, &[update]), KeyStep::Reissue);
+    }
+
+    #[test]
+    fn exactly_the_active_devices_and_the_valid_sheet_are_reached() {
+        let mut household = Household::new();
+        household.remove(0, 2);
+        household.replace_sheet(0);
+        let right = household.update(1);
+        let step = household.decide(0, std::slice::from_ref(&right));
+        assert!(matches!(step, KeyStep::Adopt(_)));
+
+        let mut one_less = right.clone();
+        one_less.devices.pop();
+        let mut one_more = right.clone();
+        let wrapped = right.devices[0].1.clone();
+        one_more.devices.push((household.id(2), wrapped));
+        let mut without_sheet = right.clone();
+        without_sheet.recovery = None;
+        let mut other_sheet = right;
+        other_sheet.recovery.as_mut().unwrap().0 = SheetId::from_bytes([9; 16]);
+        for wrong in [one_less, one_more, without_sheet, other_sheet] {
+            assert_eq!(household.decide(0, &[wrong]), KeyStep::Reissue);
+        }
+    }
+
+    #[test]
+    fn the_best_informed_update_comes_first_then_the_smaller_device() {
+        let mut household = Household::new();
+        let older = household.update(0);
+        // An entry that changes neither the devices nor the sheet.
+        let author = &household.devices[0];
+        household.log = write_log(&household.log, author, LogChange::EntriesCombined);
+        let mut updates: Vec<_> = (1..3).map(|device| household.update(device)).collect();
+        updates.insert(0, older.clone());
+        let mut best = [household.id(1), household.id(2)];
+        best.sort();
+        let expected = [best[0], best[1], household.id(0)];
+        assert_eq!(adopted_from(&household.decide(0, &updates)), expected);
+        updates.reverse();
+        assert_eq!(adopted_from(&household.decide(0, &updates)), expected);
+    }
+
+    #[test]
+    fn two_updates_of_one_device_have_the_same_order_everywhere() {
+        let household = Household::new();
+        let mut updates = [household.update(1), household.update(1)];
+        let step = household.decide(0, &updates);
+        assert_eq!(adopted_from(&step), [household.id(1); 2]);
+        updates.reverse();
+        assert_eq!(household.decide(0, &updates), step);
+    }
+
+    #[test]
+    fn nobody_issues_a_key_while_a_removal_is_disputed() {
+        let mut household = Household::new();
+        household.remove(0, 2);
+        let update = household.update(0);
+        let [phone, tablet, _] = household.devices.each_ref();
+        let guest = SecretProvider::draw_device_secrets();
+        let log = add_to_log(&household.log, phone, &guest, Ownership::NewPerson);
+        // Both remove each other without knowing.
+        let one = remove_from_log(&log, tablet, &[id_of(&guest)]);
+        let two = remove_from_log(&log, &guest, &[id_of(tablet)]);
+        household.log = DeviceLogMerge::add(one, two.entries.into_values());
+        let access = known_by(&household.log).access;
+        assert!(!KeyRotationRules::may_reissue(&access));
+        assert_eq!(household.decide(0, &[update]), KeyStep::Keep);
+        let mut answered = access;
+        for disputed in &mut answered.disputed {
+            disputed.counts = Some(true);
+        }
+        assert!(KeyRotationRules::may_reissue(&answered));
+    }
+
+    #[test]
+    fn only_a_wrapping_for_this_device_area_and_version_counts() {
+        let household = Household::new();
+        let right = household.update(1);
+        let own = household.id(0);
+        let find =
+            |update: &FamilyKeyUpdate, area_id| find_wrapped_key(update, area_id, own).cloned();
+        let expected = right.devices.iter().find(|(id, _)| *id == own);
+        assert_eq!(find(&right, AREA), expected.map(|(_, key)| key.clone()));
+        assert_eq!(find(&right, AreaId::from_bytes([8; 16])), None);
+        let mut other_version = right.clone();
+        for (_, wrapped) in &mut other_version.devices {
+            wrapped.version += 1;
+        }
+        assert_eq!(find(&other_version, AREA), None);
+        let mut not_for_us = right;
+        not_for_us.devices.retain(|(id, _)| *id != own);
+        assert_eq!(find(&not_for_us, AREA), None);
+    }
+
+    #[test]
+    fn a_key_is_in_use_only_with_the_same_version_and_secret() {
+        let household = Household::new();
+        let ring = keyring(&household.devices[0]);
+        let mut key = ring.family_key.clone();
+        assert!(KeyRotationRules::is_in_use(&key, &ring));
+        key.version += 1;
+        assert!(!KeyRotationRules::is_in_use(&key, &ring));
+        let other = SecretProvider::draw_rotated_key(AREA, ring.family_key.version);
+        assert!(!KeyRotationRules::is_in_use(&other, &ring));
     }
 
     #[test]
     fn unusable_recipients_are_left_out_and_named() {
-        let mut household = household(&[4]);
-        household.devices[1].public_keys.sealing = [0; 32];
-        household.devices[3].public_keys.sealing = [0; 32];
-        let choose = |household: &Household| {
-            let usable = KeyWrapper::check_public_keys(household);
-            KeyRotationRules::choose_recipients(household, &usable)
+        let household = Household::new();
+        let mut access = known_by(&household.log).access;
+        let choose = |access: &HouseholdAccess| {
+            let usable = KeyWrapper::check_public_keys(access);
+            let is_sheet_unusable = KeyRotationRules::is_sheet_unusable(access, &usable);
+            let recipients = KeyRotationRules::choose_recipients(access, &usable);
+            (recipients, is_sheet_unusable)
         };
-        let recipients = choose(&household);
-        let devices: Vec<_> = recipients.devices.iter().map(|d| d.device_id).collect();
-        assert_eq!(devices, [1, 3, 5, 6, 7, 8, 9].map(author));
-        assert_eq!(recipients.left_out_devices, [author(2)]);
-        assert_eq!(recipients.sheet, None);
+        let (recipients, is_sheet_unusable) = choose(&access);
+        assert_eq!(recipients.devices, access.devices);
+        assert_eq!((recipients.sheet, is_sheet_unusable), (None, false));
 
-        let code = crate::recovery_code_factory::RecoveryCodeFactory::create(
-            &SecretProvider::draw_recovery_digits(),
-        );
-        let now = Timestamp { unix_millis: 0 };
-        let key = SecretProvider::draw_personal_key();
-        let sheet = KeyWrapper::wrap_with_recovery_code(&code, &key, now);
-        household.recovery = Some(sheet.clone());
-        assert_eq!(choose(&household).sheet, Some(sheet.clone()));
-        household.recovery = Some(RecoveryWrap {
-            sealing_public_key: Some([0; 32]),
-            ..sheet
-        });
-        assert_eq!(choose(&household).sheet, None);
+        access.devices[1].public_keys.sealing = [0; 32];
+        access.devices[2].state = DeviceState::Suspended;
+        let mut valid_sheet = valid_sheet(4, access.devices[0].device_id);
+        valid_sheet.sheet.sealing_public_key = access.devices[0].public_keys.sealing;
+        access.valid_sheet = Some(valid_sheet);
+        let (recipients, is_sheet_unusable) = choose(&access);
+        assert_eq!(recipients.devices, access.devices[..1]);
+        assert_eq!(recipients.left_out_devices, [access.devices[1].device_id]);
+        assert_eq!(recipients.sheet, Some(valid_sheet.sheet));
+        assert!(!is_sheet_unusable);
+
+        valid_sheet.sheet.sealing_public_key = [0; 32];
+        access.valid_sheet = Some(valid_sheet);
+        let (recipients, is_sheet_unusable) = choose(&access);
+        assert_eq!((recipients.sheet, is_sheet_unusable), (None, true));
     }
 }

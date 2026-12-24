@@ -6,13 +6,13 @@
 pub mod area_codec;
 pub mod area_merge;
 mod area_schema;
-mod device_access_mapping;
 pub mod device_log;
 pub mod device_log_codec;
 pub mod device_log_merge;
 pub mod device_log_order;
 pub mod device_log_rules;
 pub mod disputed_removals;
+pub mod family_key_update_codec;
 pub mod household;
 pub mod household_document_mapper;
 pub mod household_factory;

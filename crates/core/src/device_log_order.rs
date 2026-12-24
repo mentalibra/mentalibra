@@ -39,6 +39,30 @@ impl DeviceLogOrder {
         }
         order
     }
+
+    /// The entries nobody named as a parent yet.
+    pub fn find_last(log: &DeviceLog) -> Vec<EntryId> {
+        let entries = log.entries.values();
+        let parents: BTreeSet<EntryId> = entries
+            .flat_map(|entry| entry.entry.parents.iter().copied())
+            .collect();
+        let ids = log.entries.keys().copied();
+        ids.filter(|entry_id| !parents.contains(entry_id)).collect()
+    }
+
+    /// These entries and everything their authors knew. `None` if one of them
+    /// is not in the log.
+    pub fn collect_history(log: &DeviceLog, last: &[EntryId]) -> Option<BTreeSet<EntryId>> {
+        let mut history = BTreeSet::new();
+        let mut open = last.to_vec();
+        while let Some(entry_id) = open.pop() {
+            let entry = log.entries.get(&entry_id)?;
+            if history.insert(entry_id) {
+                open.extend(&entry.entry.parents);
+            }
+        }
+        Some(history)
+    }
 }
 
 #[cfg(test)]
@@ -56,5 +80,26 @@ mod tests {
         let mut expected: Vec<EntryId> = (0..8).map(|at| log.id(at)).collect();
         expected[4..7].sort();
         assert_eq!(DeviceLogOrder::sort(&log.log()), expected);
+    }
+
+    #[test]
+    fn the_history_of_an_entry_holds_whatever_its_author_knew() {
+        let mut log = TestLog::with_devices(3);
+        let one = log.write(1, &[2], removing(&[0]));
+        let other = log.write(2, &[1], removing(&[0]));
+        let ids = |numbers: &[usize]| -> Vec<EntryId> {
+            let mut ids: Vec<EntryId> = numbers.iter().map(|at| log.id(*at)).collect();
+            ids.sort();
+            ids
+        };
+        let history = |last: &[usize]| {
+            let history = DeviceLogOrder::collect_history(&log.log(), &ids(last))?;
+            Some(history.into_iter().collect::<Vec<_>>())
+        };
+        assert_eq!(history(&[other]), Some(ids(&[0, 1, other])));
+        assert_eq!(history(&[one, other]), Some(ids(&[0, 1, 2, one, other])));
+        assert_eq!(DeviceLogOrder::find_last(&log.log()), ids(&[one, other]));
+        let foreign = [log.id(0), EntryId([9; 32])];
+        assert_eq!(DeviceLogOrder::collect_history(&log.log(), &foreign), None);
     }
 }

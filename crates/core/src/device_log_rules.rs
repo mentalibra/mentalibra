@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use crate::{
     device_log::{
         DeviceAccess, DeviceLog, DeviceState, DisputedRemoval, EntryId, HouseholdAccess, LogChange,
-        LogEntry, LogSheet, Ownership, RemovalDecisions,
+        LogEntry, Ownership, RemovalDecisions, ValidSheet,
     },
     device_log_order::DeviceLogOrder,
     household::{DeviceId, DevicePublicKeys, DeviceRemoval, MemberId, SheetJoin},
@@ -75,7 +75,7 @@ impl DeviceLogRules {
                     Ownership::OwnDevice | Ownership::NewPerson => true,
                     Ownership::WithSheet(sheet_id) => access
                         .valid_sheet
-                        .is_some_and(|sheet| sheet.sheet_id == *sheet_id),
+                        .is_some_and(|valid| valid.sheet.sheet_id == *sheet_id),
                 };
                 is_active && is_new && is_let_in
             }
@@ -305,7 +305,7 @@ impl<'a> History<'a> {
                     Ownership::NewPerson => Some(new_member),
                     Ownership::WithSheet(sheet_id) => self
                         .find_valid_sheet(&entry.before, &state)
-                        .filter(|sheet| sheet.sheet_id == *sheet_id)
+                        .filter(|valid| valid.sheet.sheet_id == *sheet_id)
                         .map(|_| new_member),
                 };
                 entry.added = added.zip(member_id);
@@ -498,7 +498,7 @@ impl<'a> History<'a> {
 
     /// The counting sheet whose author knew the most, or none if that device
     /// is no longer active.
-    fn find_valid_sheet(&self, known: &Entries, state: &State) -> Option<LogSheet> {
+    fn find_valid_sheet(&self, known: &Entries, state: &State) -> Option<ValidSheet> {
         let (entry, sheet) = self
             .entries
             .iter()
@@ -513,7 +513,11 @@ impl<'a> History<'a> {
             })
             .map(|(_, entry, sheet)| (entry, sheet))
             .min_by_key(|(entry, _)| (std::cmp::Reverse(entry.before.len()), entry.entry_id))?;
-        (state.of(entry.author) == Some(DeviceState::Active)).then_some(sheet)
+        (state.of(entry.author) == Some(DeviceState::Active)).then_some(ValidSheet {
+            sheet,
+            created_by: self.device_ids[entry.author],
+            created_at: entry.entry.written_at,
+        })
     }
 
     fn list_devices(&self, state: &State) -> Vec<DeviceAccess> {
@@ -623,6 +627,7 @@ fn public_keys_in(entry: &LogEntry) -> Option<&DevicePublicKeys> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::device_log::LogSheet;
     use crate::household::Timestamp;
     use crate::log_test_data::{
         Dice, TestLog, adding, device_id, endpoint, founding, removing, sheet, state_of,
@@ -634,6 +639,10 @@ mod tests {
 
     fn states(access: &HouseholdAccess, count: u8) -> Vec<Option<DeviceState>> {
         (0..count).map(|device| state_of(access, device)).collect()
+    }
+
+    fn valid_sheet(access: &HouseholdAccess) -> Option<LogSheet> {
+        access.valid_sheet.map(|valid| valid.sheet)
     }
 
     #[test]
@@ -943,7 +952,7 @@ mod tests {
         // Once the person agrees with the device, it was never suspended.
         let access = log.access_with(&[(one, true), (two, false)]);
         assert_eq!(state_of(&access, 5), ACTIVE);
-        assert_eq!(access.valid_sheet, Some(sheet(1)));
+        assert_eq!(valid_sheet(&access), Some(sheet(1)));
     }
 
     #[test]
@@ -1005,10 +1014,10 @@ mod tests {
     fn sheet_with_the_longest_history_is_valid() {
         let mut log = TestLog::with_devices(3);
         let first = log.write(1, &[2], LogChange::SheetReplaced(sheet(1)));
-        assert_eq!(log.access().valid_sheet, Some(sheet(1)));
+        assert_eq!(valid_sheet(&log.access()), Some(sheet(1)));
         log.write(1, &[first], LogChange::SheetReplaced(sheet(2)));
         log.write(2, &[2], LogChange::SheetReplaced(sheet(3)));
-        assert_eq!(log.access().valid_sheet, Some(sheet(2)));
+        assert_eq!(valid_sheet(&log.access()), Some(sheet(2)));
     }
 
     #[test]
@@ -1017,7 +1026,7 @@ mod tests {
         let one = log.write(1, &[2], LogChange::SheetReplaced(sheet(1)));
         let two = log.write(2, &[2], LogChange::SheetReplaced(sheet(2)));
         let winner = if log.id(one) < log.id(two) { 1 } else { 2 };
-        assert_eq!(log.access().valid_sheet, Some(sheet(winner)));
+        assert_eq!(valid_sheet(&log.access()), Some(sheet(winner)));
     }
 
     #[test]
@@ -1031,7 +1040,7 @@ mod tests {
         // The removal did not know the sheet, so the old one is still valid.
         let mut hidden = log.clone();
         hidden.write(0, &[old], removing(&[1]));
-        assert_eq!(hidden.access().valid_sheet, Some(sheet(1)));
+        assert_eq!(valid_sheet(&hidden.access()), Some(sheet(1)));
         // Nor does a sheet let anybody in during a dispute about its creator.
         log.write(1, &[new], removing(&[2]));
         log.write(2, &[new], removing(&[1]));
