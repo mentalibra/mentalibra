@@ -40,14 +40,17 @@ pub fn show_recovery_notices(
 pub fn dismiss_recovery_notices(
     app: AppHandle,
     interactors: State<'_, SharedInteractors>,
-    device_ids: Vec<String>,
+    sheet_joins: Vec<String>,
+    dropped_devices: Vec<String>,
     sheet_id: Option<String>,
 ) -> Result<(), String> {
     interactors
         .run(&app, |interactors| {
-            interactors
-                .recovery_notices
-                .dismiss_recovery_notices(&device_ids, sheet_id.as_deref())
+            interactors.recovery_notices.dismiss_recovery_notices(
+                &sheet_joins,
+                &dropped_devices,
+                sheet_id.as_deref(),
+            )
         })
         .map_err(|error| error.to_string())
 }

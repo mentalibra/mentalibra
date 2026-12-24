@@ -33,6 +33,9 @@ pub struct DeviceSummary {
 pub struct RecoveryNotices {
     /// Devices that joined with the sheet since the last read.
     pub sheet_joins: Vec<DeviceSummary>,
+    /// Devices that left since the last read, because the one that let them in
+    /// was removed. Nobody removed them on purpose.
+    pub dropped_devices: Vec<DeviceSummary>,
     /// Another device confirmed a new sheet since the last read.
     pub sheet_replaced: bool,
     /// The sheet valid when the notices were read, hexadecimal. The page

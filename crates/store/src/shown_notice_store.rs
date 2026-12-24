@@ -10,13 +10,15 @@ use crate::{
 };
 
 /// First byte of the encoded record. Raise it when the layout changes.
-const FORMAT: u8 = 1;
+const FORMAT: u8 = 2;
 
 /// Notices this device has shown.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShownNotices {
     /// Devices whose joining with a recovery sheet was shown.
     pub sheet_joins: Vec<DeviceId>,
+    /// Devices of which it was shown that they left with another one.
+    pub dropped_devices: Vec<DeviceId>,
     /// The recovery sheet that was valid when the notices were last read.
     pub sheet_id: Option<SheetId>,
 }
@@ -77,6 +79,7 @@ mod tests {
         assert_eq!(store.load_shown(), None);
         let shown = ShownNotices {
             sheet_joins: vec![DeviceId::from_bytes([3; 16])],
+            dropped_devices: vec![DeviceId::from_bytes([5; 16])],
             sheet_id: Some(SheetId::from_bytes([4; 16])),
         };
         store.save_shown(&shown).unwrap();

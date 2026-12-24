@@ -190,6 +190,8 @@ export const messages = {
     disputeAnswersIntro:
       "These answers count on this device. It may have taken them over from the device that let it in. You can change them.",
     deviceSince: "since",
+    droppedNotice:
+      "no longer belongs to your household, because the device that let it in was removed. If you know it, set Mentalibra up again on it and add it under “Devices”.",
     devicesTitle: "Devices",
     thisDeviceMark: "this device",
     unknownMember: "unknown person",
@@ -517,6 +519,8 @@ export const messages = {
     disputeAnswersIntro:
       "Diese Antworten gelten auf diesem Gerät. Vielleicht hat es sie von dem Gerät übernommen, das es aufgenommen hat. Du kannst sie ändern.",
     deviceSince: "seit",
+    droppedNotice:
+      "gehört nicht mehr zu eurem Haushalt, weil das Gerät entfernt wurde, das es aufgenommen hat. Wenn du es kennst, richte Mentalibra dort neu ein und füge es unter „Geräte“ wieder hinzu.",
     devicesTitle: "Geräte",
     thisDeviceMark: "dieses Gerät",
     unknownMember: "unbekannte Person",

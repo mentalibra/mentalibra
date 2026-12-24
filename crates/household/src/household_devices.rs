@@ -1,11 +1,16 @@
 //! Which devices belong to the household, and whose they are.
 
+use std::collections::BTreeSet;
+
 use mentalibra_core::{
-    device_log::{DeviceAccess, DeviceState, HouseholdAccess},
+    device_log::{DeviceAccess, DeviceState, HouseholdAccess, LogChange},
     household::{DeviceId, Household},
 };
 
-use crate::dialog::{DeviceSummary, DisputedRemovalSummary};
+use crate::{
+    dialog::{DeviceSummary, DisputedRemovalSummary},
+    session::KnownDevices,
+};
 
 /// Lists and finds the devices of a household.
 #[derive(Debug)]
@@ -23,6 +28,37 @@ impl HouseholdDevices {
             .devices
             .iter()
             .filter(|device| device.state != DeviceState::Removed)
+            .map(|device| summarize(device, household, this_device))
+            .collect()
+    }
+
+    /// The devices that nobody removed, but that lost their place with the
+    /// device that let them in.
+    pub fn list_dropped(
+        known: &KnownDevices,
+        household: &Household,
+        this_device: DeviceId,
+    ) -> Vec<DeviceSummary> {
+        let is_removal_rejected =
+            |entry_id| known.decisions.decisions.get(entry_id) == Some(&false);
+        let named: BTreeSet<DeviceId> = known
+            .log
+            .entries
+            .iter()
+            .filter(|(entry_id, _)| !is_removal_rejected(entry_id))
+            .filter_map(|(_, entry)| match &entry.entry.change {
+                LogChange::DevicesRemoved { device_ids } => Some(device_ids),
+                _ => None,
+            })
+            .flatten()
+            .copied()
+            .collect();
+        let mut dropped = known.access.devices.clone();
+        dropped.retain(|device| {
+            device.state == DeviceState::Removed && !named.contains(&device.device_id)
+        });
+        dropped
+            .iter()
             .map(|device| summarize(device, household, this_device))
             .collect()
     }
@@ -104,7 +140,6 @@ fn choose_name(device: &DeviceAccess, household: &Household) -> String {
 
 #[cfg(test)]
 mod tests {
-    use crate::session::KnownDevices;
     use mentalibra_core::{
         device_log::{DeviceLog, Ownership, RemovalDecisions},
         device_log_merge::DeviceLogMerge,
@@ -221,6 +256,23 @@ mod tests {
     }
 
     #[test]
+    fn a_device_that_nobody_removed_is_told_apart_from_a_removed_one() {
+        let (phone, log) = founding_log();
+        let [tablet, laptop] = [(); 2].map(|()| SecretProvider::draw_device_secrets());
+        let log = add_to_log(&log, &phone, &tablet, Ownership::NewPerson);
+        // The tablet lets in the laptop, and the phone does not know yet.
+        let removed = remove_from_log(&log, &phone, &[id_of(&tablet)]);
+        let added = add_to_log(&log, &tablet, &laptop, Ownership::OwnDevice);
+        let log = DeviceLogMerge::add(removed, added.entries.into_values());
+        let known = known_by(log, RemovalDecisions::default());
+        let household = household(Vec::new());
+        let dropped = HouseholdDevices::list_dropped(&known, &household, id_of(&phone));
+        assert_eq!(ids(&dropped), [id_of(&laptop).to_string()]);
+        let left = HouseholdDevices::list(&known.access, &household, id_of(&phone));
+        assert_eq!(ids(&left), [id_of(&phone).to_string()]);
+    }
+
+    #[test]
     fn a_disputed_removal_names_everybody_and_the_answer() {
         let (phone, log) = founding_log();
         let tablet = SecretProvider::draw_device_secrets();
@@ -242,6 +294,8 @@ mod tests {
         assert_eq!(by_phone.removed_by.device_id, id_of(&phone).to_string());
         assert_eq!(ids(&by_phone.removed_devices), [id_of(&tablet).to_string()]);
         assert!(disputed.iter().all(|removal| removal.counts.is_none()));
+        // Suspended is not gone.
+        assert!(HouseholdDevices::list_dropped(&known, &household, id_of(&tablet)).is_empty());
 
         let entry_ids = known.access.disputed.iter().map(|removal| removal.entry_id);
         let decisions = entry_ids
@@ -252,6 +306,29 @@ mod tests {
             let counts = removal.entry_id == by_phone.entry_id;
             assert_eq!(removal.counts, Some(counts));
         }
+    }
+
+    #[test]
+    fn a_rejected_removal_does_not_hide_that_a_device_left_with_another_one() {
+        let (phone, log) = founding_log();
+        let [tablet, laptop, guest] = [(); 3].map(|()| SecretProvider::draw_device_secrets());
+        let log = add_to_log(&log, &phone, &tablet, Ownership::NewPerson);
+        let log = add_to_log(&log, &phone, &laptop, Ownership::NewPerson);
+        let with_guest = add_to_log(&log, &tablet, &guest, Ownership::OwnDevice);
+        // The laptop removes the guest. Tablet and laptop remove each other,
+        // and the phone removes the tablet without knowing the guest.
+        let one = remove_from_log(&with_guest, &laptop, &[id_of(&guest), id_of(&tablet)]);
+        let two = remove_from_log(&with_guest, &tablet, &[id_of(&laptop)]);
+        let three = remove_from_log(&log, &phone, &[id_of(&tablet)]);
+        let log = DeviceLogMerge::add(one, two.entries.into_values());
+        let log = DeviceLogMerge::add(log, three.entries.into_values());
+        let open = known_by(log.clone(), RemovalDecisions::default());
+        let decisions = open.access.disputed.iter();
+        let decisions = decisions.map(|removal| (removal.entry_id, false)).collect();
+        let known = known_by(log, RemovalDecisions { decisions });
+        let household = household(Vec::new());
+        let dropped = HouseholdDevices::list_dropped(&known, &household, id_of(&phone));
+        assert_eq!(ids(&dropped), [id_of(&guest).to_string()]);
     }
 
     #[test]

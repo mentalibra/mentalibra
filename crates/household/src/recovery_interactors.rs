@@ -715,7 +715,7 @@ mod tests {
                 .map(|device| device.device_id.clone())
                 .collect();
             notices()
-                .dismiss_recovery_notices(&ids, shown.sheet_id.as_deref())
+                .dismiss_recovery_notices(&ids, &[], shown.sheet_id.as_deref())
                 .unwrap();
             assert!(
                 notices()

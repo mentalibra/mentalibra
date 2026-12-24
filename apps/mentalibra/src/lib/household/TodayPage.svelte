@@ -3,7 +3,11 @@
   import { greetingKey, pickLocale, t } from "#lib/i18n.ts";
   import { current } from "./current-page.svelte.ts";
   import DisputedRemovalView from "./DisputedRemovalView.svelte";
-  import { showDisputedRemovals, type DisputedRemoval } from "./disputes.ts";
+  import {
+    describeDevice,
+    showDisputedRemovals,
+    type DisputedRemoval,
+  } from "./disputes.ts";
   import PageFrame from "./PageFrame.svelte";
   import {
     adviseNewSheet,
@@ -30,7 +34,9 @@
   );
   const hasNotices = $derived(
     notices !== null &&
-      (notices.sheet_joins.length > 0 || notices.sheet_replaced),
+      (notices.sheet_joins.length > 0 ||
+        notices.dropped_devices.length > 0 ||
+        notices.sheet_replaced),
   );
 
   $effect(() => {
@@ -83,6 +89,12 @@
         <p>
           {t(locale, "sheetJoinNotice")}
           {joined.device_name} ({joined.member_name})
+        </p>
+      {/each}
+      {#each notices.dropped_devices as device (device.device_id)}
+        <p>
+          {describeDevice(locale, device)}
+          {t(locale, "droppedNotice")}
         </p>
       {/each}
       {#if notices.sheet_replaced}

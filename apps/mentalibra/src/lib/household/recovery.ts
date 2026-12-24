@@ -1,6 +1,7 @@
 /** Calls of the recovery sheet interactions and what the page needs of them. */
 import { invoke } from "@tauri-apps/api/core";
 import type { MessageKey } from "#lib/i18n.ts";
+import type { DeviceSummary } from "./pairing.ts";
 
 /** Lines of digits on every recovery sheet. */
 export const SHEET_LINES = 5;
@@ -32,6 +33,8 @@ type JoinedDevice = {
 /** What is new about the recovery sheet on this device. */
 export type RecoveryNotices = {
   sheet_joins: JoinedDevice[];
+  /** Left because the device that let them in was removed. */
+  dropped_devices: DeviceSummary[];
   sheet_replaced: boolean;
   sheet_id: string | null;
 };
@@ -42,7 +45,8 @@ export const showRecoveryNotices = () =>
 /** The notices shown were read. Whatever arrived since stays new. */
 export const dismissRecoveryNotices = (read: RecoveryNotices) =>
   invoke<void>("dismiss_recovery_notices", {
-    deviceIds: read.sheet_joins.map((joined) => joined.device_id),
+    sheetJoins: read.sheet_joins.map((joined) => joined.device_id),
+    droppedDevices: read.dropped_devices.map((device) => device.device_id),
     sheetId: read.sheet_id,
   });
 
