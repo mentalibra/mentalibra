@@ -459,7 +459,7 @@ impl<'a> History<'a> {
     }
 
     /// The counting sheet whose author knew the most, or none if that device
-    /// was removed.
+    /// is no longer active.
     fn find_valid_sheet(&self, known: &Entries, state: &State) -> Option<LogSheet> {
         let (entry, sheet) = self
             .entries
@@ -475,7 +475,7 @@ impl<'a> History<'a> {
             })
             .map(|(_, entry, sheet)| (entry, sheet))
             .min_by_key(|(entry, _)| (std::cmp::Reverse(entry.before.len()), entry.entry_id))?;
-        (state.of(entry.author) != Some(DeviceState::Removed)).then_some(sheet)
+        (state.of(entry.author) == Some(DeviceState::Active)).then_some(sheet)
     }
 
     fn list_devices(&self, state: &State) -> Vec<DeviceAccess> {
@@ -905,9 +905,14 @@ mod tests {
         removed.write(0, &[new], removing(&[1]));
         assert_eq!(removed.access().valid_sheet, None);
         // The removal did not know the sheet, so the old one is still valid.
-        let mut hidden = log;
+        let mut hidden = log.clone();
         hidden.write(0, &[old], removing(&[1]));
         assert_eq!(hidden.access().valid_sheet, Some(sheet(1)));
+        // Nor does a sheet let anybody in during a dispute about its creator.
+        log.write(1, &[new], removing(&[2]));
+        log.write(2, &[new], removing(&[1]));
+        assert_eq!(state_of(&log.access(), 1), SUSPENDED);
+        assert_eq!(log.access().valid_sheet, None);
     }
 
     #[test]
