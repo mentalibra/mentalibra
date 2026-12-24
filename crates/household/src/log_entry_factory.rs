@@ -8,6 +8,9 @@ use mentalibra_core::{
     household::{DeviceId, DevicePublicKeys, RecoveryWrap, Timestamp},
 };
 
+/// More than anybody types, and never too much for an entry.
+const MAX_NAME_CHARS: usize = 100;
+
 /// Creates entries. Whether they are allowed is decided elsewhere.
 #[derive(Debug)]
 pub struct LogEntryFactory;
@@ -26,7 +29,7 @@ impl LogEntryFactory {
             parents: Vec::new(),
             affects_access: true,
             change: LogChange::Founded {
-                device_name: device_name.to_owned(),
+                device_name: shorten(device_name),
                 public_keys,
                 nonce,
             },
@@ -83,7 +86,7 @@ impl LogEntryFactory {
         consent: Signature,
     ) -> LogChange {
         LogChange::DeviceAdded {
-            device_name: device_name.to_owned(),
+            device_name: shorten(device_name),
             public_keys,
             ownership,
             consent,
@@ -112,6 +115,10 @@ impl LogEntryFactory {
             })
             .collect()
     }
+}
+
+fn shorten(name: &str) -> String {
+    name.chars().take(MAX_NAME_CHARS).collect()
 }
 
 /// The entries nobody named as a parent yet.
@@ -265,5 +272,11 @@ mod tests {
         assert_eq!(logged, Some(LogChange::SheetReplaced(expected)));
         sheet.sealing_public_key = None;
         assert_eq!(LogEntryFactory::create_sheet(&sheet), None);
+    }
+
+    #[test]
+    fn a_long_name_is_cut_and_a_short_one_kept() {
+        assert_eq!(shorten("Phone"), "Phone");
+        assert_eq!(shorten(&"é".repeat(101)), "é".repeat(100));
     }
 }

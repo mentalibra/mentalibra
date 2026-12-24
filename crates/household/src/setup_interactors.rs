@@ -523,9 +523,12 @@ mod tests {
     fn a_household_begins_with_this_device_in_the_device_log() {
         let device = TestDevice::new();
         let session = Session::default();
+        // Much longer than an entry of the log may be.
+        let mut draft = draft();
+        draft.device_name = "é".repeat(5_000);
         device
             .launch_app(&session)
-            .create_household(&draft(), PIN)
+            .create_household(&draft, PIN)
             .unwrap();
         let known = session.read_known_devices();
         assert_eq!(known.log.entries.len(), 1);
