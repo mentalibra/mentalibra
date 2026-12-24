@@ -19,3 +19,4 @@ Every important decision lives in its own short file: context, decision, consequ
 | [0013](0013-document-detection-after-the-shot.md) | Document detection after the shot, live preview later | accepted |
 | [0014](0014-naming-of-classes-and-methods.md) | Naming of classes and methods | accepted |
 | [0016](0016-family-key-rotation.md) | Family key rotation and recovery sheets | accepted |
+| [0017](0017-signed-device-log.md) | A signed device log decides who belongs to the household | accepted |

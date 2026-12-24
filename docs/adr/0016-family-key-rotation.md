@@ -25,3 +25,7 @@ Removing a device ends its sync access. Changing the family encryption key also 
 - A sheet records which device confirmed it. Once that device is removed, the sheet no longer counts: no device calls its address, and key rotations no longer wrap a key for it. Sheets confirmed before this change have no such record and keep counting.
 - This replaces, for those sheets, the promise above that a printed sheet survives every key rotation. Whoever removes a device has to assume that its person kept a copy of the sheet.
 - After any removal since the current sheet was made, "Today" suggests a new sheet on every device. Until a new test line is confirmed, the old sheet keeps counting unless its own creator was removed.
+
+## Addendum, 2026-12-24: recipients come from the device log
+
+- [ADR 0017](0017-signed-device-log.md) replaces how recipients, version and author of a family key are checked. The limit of 1000 versions no longer applies. A sheet without a recorded creator no longer exists.
