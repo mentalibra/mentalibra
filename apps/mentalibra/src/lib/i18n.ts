@@ -227,6 +227,31 @@ export const messages = {
       "The confirmation could not be saved on this device. Check the free storage and try again.",
     confirmSheet: "Confirm",
     showSheetAgain: "Show the sheet again",
+    joinedPeople: "People in it:",
+    joinOutdated:
+      "This approval belongs to an earlier attempt. Nothing was saved. Please start again.",
+    joinedWithSheet: "joined with the recovery sheet on",
+    newSheet: "New recovery sheet",
+    sheetJoinNotice:
+      "Joined with the recovery sheet, without anybody confirming:",
+    sheetReplaced:
+      "Another device confirmed a new recovery sheet. The old one no longer works.",
+    noticesRead: "Got it",
+    newSheetAdvised:
+      "Please make a new recovery sheet. A device was removed since the last one, and its person may still have a copy.",
+    restoreTitle: "Restore with the recovery sheet",
+    restoreIntro:
+      "Type the five lines of your recovery sheet. A device of your household lets this one in, even while it is locked.",
+    newestSheet: "Take the newest sheet.",
+    restore: "Restore",
+    linesTypo:
+      "Some lines have typos. Compare the marked lines with your paper.",
+    waitingForHousehold:
+      "Waiting for a device of your household … Open Mentalibra on one of them, the PIN is not needed for this. This can take up to 20 minutes.",
+    householdNotReachable:
+      "No device of your household answered in time. Open Mentalibra on one of them, then try again here.",
+    restoreNotReachable:
+      "This device could not start waiting. Check the network, or whether another device is already waiting with this sheet.",
   },
   de: {
     night: "Gute Nacht",
@@ -459,6 +484,31 @@ export const messages = {
       "Die Bestätigung konnte auf diesem Gerät nicht gespeichert werden. Prüfe den freien Speicherplatz und versuche es noch einmal.",
     confirmSheet: "Bestätigen",
     showSheetAgain: "Blatt noch einmal zeigen",
+    joinedPeople: "Darin sind:",
+    joinOutdated:
+      "Diese Aufnahme gehört zu einem früheren Versuch. Es wurde nichts gespeichert. Bitte fang neu an.",
+    joinedWithSheet: "mit dem Notfallblatt beigetreten am",
+    newSheet: "Neues Notfallblatt",
+    sheetJoinNotice:
+      "Mit dem Notfallblatt beigetreten, ohne dass jemand bestätigt hat:",
+    sheetReplaced:
+      "Ein anderes Gerät hat ein neues Notfallblatt bestätigt. Das alte gilt nicht mehr.",
+    noticesRead: "Gelesen",
+    newSheetAdvised:
+      "Bitte lege ein neues Notfallblatt an. Seit dem letzten wurde ein Gerät entfernt, und dessen Person hat vielleicht noch eine Kopie.",
+    restoreTitle: "Mit dem Notfallblatt wiederherstellen",
+    restoreIntro:
+      "Tippe die fünf Zeilen deines Notfallblatts ab. Ein Gerät deines Haushalts nimmt dieses dann auf, auch wenn es gesperrt ist.",
+    newestSheet: "Nimm das neueste Blatt.",
+    restore: "Wiederherstellen",
+    linesTypo:
+      "In einigen Zeilen stecken Tippfehler. Vergleiche die markierten Zeilen mit deinem Papier.",
+    waitingForHousehold:
+      "Warte auf ein Gerät deines Haushalts … Öffne Mentalibra auf einem davon, die PIN brauchst du dafür nicht. Das kann bis zu 20 Minuten dauern.",
+    householdNotReachable:
+      "Kein Gerät deines Haushalts hat rechtzeitig geantwortet. Öffne Mentalibra auf einem davon und versuche es hier noch einmal.",
+    restoreNotReachable:
+      "Dieses Gerät konnte nicht anfangen zu warten. Prüfe das Netz, oder ob schon ein anderes Gerät mit diesem Blatt wartet.",
   },
 } as const;
 

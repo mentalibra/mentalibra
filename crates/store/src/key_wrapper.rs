@@ -11,7 +11,7 @@ use crate::{
     aead::{self, NONCE_LENGTH},
     keys::{
         AreaKey, DeviceKeys, Keyring, PinAttemptRecord, PinKey, PinParameters, PinWrappedKey,
-        Secret, WrappedKey,
+        ProofKey, Secret, WrappedKey,
     },
     secret_provider::draw_bytes,
 };
@@ -92,6 +92,16 @@ impl KeyWrapper {
             .expect("legacy wrapping accepts all public keys")
     }
 
+    /// Whether keys wrapped for this public key would be secret: a key of
+    /// low order gives every sender the same shared secret. Any fixed scalar
+    /// tells: X25519 clamps it to a multiple of the cofactor, which turns
+    /// exactly the keys of low order into zero.
+    pub fn accepts_sealing_key(sealing_public_key: &[u8; 32]) -> bool {
+        StaticSecret::from([1; 32])
+            .diffie_hellman(&PublicKey::from(*sealing_public_key))
+            .was_contributory()
+    }
+
     /// Wraps a rotated key for a valid receiving device.
     pub fn wrap_rotated_key(key: &AreaKey, sealing_public_key: &[u8; 32]) -> Option<WrappedKey> {
         Self::seal_for_device(key, sealing_public_key, true)
@@ -165,6 +175,7 @@ impl KeyWrapper {
             sealing_public_key: Some(recovery_public_key(code, sheet_id)),
             rotated_key: None,
             created_at: now,
+            created_by: None,
         }
     }
 
@@ -183,6 +194,11 @@ impl KeyWrapper {
     /// Seals a new family key for whoever holds the already confirmed sheet.
     pub fn wrap_for_recovery_sheet(key: &AreaKey, sheet: &RecoveryWrap) -> Option<WrappedKey> {
         Self::wrap_rotated_key(key, sheet.sealing_public_key.as_ref()?)
+    }
+
+    /// The secret a new device needs to answer at the address of the sheet.
+    pub fn derive_proof_key(code: &RecoveryCode) -> ProofKey {
+        ProofKey(derive_from_code(code, None, PROOF_CONTEXT))
     }
 
     /// Opens the most recent wrapping for this sheet.
@@ -246,7 +262,7 @@ fn recovery_public_key(code: &RecoveryCode, sheet_id: SheetId) -> [u8; 32] {
 /// Lets a new device prove that it knows the code without sending it. Without
 /// a salt, because that device has nothing but the code.
 fn derive_proof_public_key(code: &RecoveryCode) -> [u8; 32] {
-    let seed = derive_from_code(code, None, PROOF_CONTEXT);
+    let ProofKey(seed) = KeyWrapper::derive_proof_key(code);
     SigningKey::from_bytes(seed.expose())
         .verifying_key()
         .to_bytes()
@@ -305,6 +321,35 @@ mod tests {
     fn assert_same_key(a: &AreaKey, b: &AreaKey) {
         assert_eq!((a.area_id, a.version), (b.area_id, b.version));
         assert_eq!(a.secret.expose(), b.secret.expose());
+    }
+
+    #[test]
+    fn only_the_code_of_the_sheet_derives_its_proof_key() {
+        let code = recovery_code();
+        let wrap = KeyWrapper::wrap_with_recovery_code(
+            &code,
+            &SecretProvider::draw_new_household_keys().family_key,
+            NOW,
+        );
+        let public = |code: &RecoveryCode| {
+            let ProofKey(secret) = KeyWrapper::derive_proof_key(code);
+            SigningKey::from_bytes(secret.expose())
+                .verifying_key()
+                .to_bytes()
+        };
+        assert_eq!(public(&code), wrap.proof_public_key);
+        let other = recovery_code();
+        assert_ne!(public(&other), wrap.proof_public_key);
+    }
+
+    #[test]
+    fn sealing_keys_of_low_order_are_refused() {
+        assert!(!KeyWrapper::accepts_sealing_key(&[0; 32]));
+        let mut one = [0; 32];
+        one[0] = 1;
+        assert!(!KeyWrapper::accepts_sealing_key(&one));
+        let public = PublicKey::from(&StaticSecret::from(draw_bytes::<32>())).to_bytes();
+        assert!(KeyWrapper::accepts_sealing_key(&public));
     }
 
     #[test]

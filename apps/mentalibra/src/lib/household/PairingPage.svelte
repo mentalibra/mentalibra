@@ -89,6 +89,14 @@
       <li>
         <strong>{device.device_name}</strong>
         <span>{device.member_name || t(locale, "unknownMember")}</span>
+        {#if device.joined_with_sheet_at}
+          <small>
+            {t(locale, "joinedWithSheet")}
+            {new Date(
+              device.joined_with_sheet_at.unix_millis,
+            ).toLocaleDateString(locale)}
+          </small>
+        {/if}
         {#if device.is_this_device}
           <em>{t(locale, "thisDeviceMark")}</em>
         {:else if removalTarget === device.device_id}

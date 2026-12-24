@@ -5,7 +5,7 @@ use std::cmp::Reverse;
 use mentalibra_core::household::{AreaId, DeviceId, FamilyKeyUpdate, Household, WrappedKey};
 use mentalibra_store::keys::Keyring;
 
-use crate::household_devices::HouseholdDevices;
+use crate::{household_devices::HouseholdDevices, recovery_sheet_rules::RecoverySheetRules};
 
 #[derive(Debug)]
 pub struct KeyRotationRules;
@@ -41,7 +41,7 @@ impl KeyRotationRules {
     }
 
     /// Whether the update reaches exactly the devices and the recovery sheet
-    /// the household has now.
+    /// the household has now. A sheet that no longer counts gets no key.
     pub fn needs_reissue(update: &FamilyKeyUpdate, household: &Household) -> bool {
         let every_device_has_a_key = household
             .devices
@@ -52,8 +52,10 @@ impl KeyRotationRules {
             .devices
             .iter()
             .all(|(id, _)| HouseholdDevices::is_active(household, *id));
-        let same_sheet = update.recovery.as_ref().map(|(id, _)| *id)
-            == household.recovery.as_ref().map(|sheet| sheet.sheet_id);
+        let sheet =
+            RecoverySheetRules::find_valid_sheet(household.recovery.as_ref(), &household.devices);
+        let same_sheet =
+            update.recovery.as_ref().map(|(id, _)| *id) == sheet.map(|sheet| sheet.sheet_id);
         !(every_device_has_a_key && no_removed_device_has_a_key && same_sheet)
     }
 
@@ -145,6 +147,14 @@ mod tests {
         update.recovery = Some((SheetId::from_bytes([42; 16]), wrap()));
         assert!(KeyRotationRules::needs_reissue(&update, &household));
         update.recovery = Some((sheet.sheet_id, wrap()));
+        assert!(!KeyRotationRules::needs_reissue(&update, &household));
+
+        // Once its creator is removed, the sheet gets no new key.
+        let mut created = sheet;
+        created.created_by = Some(other_id);
+        household.recovery = Some(created);
+        assert!(KeyRotationRules::needs_reissue(&update, &household));
+        update.recovery = None;
         assert!(!KeyRotationRules::needs_reissue(&update, &household));
     }
 

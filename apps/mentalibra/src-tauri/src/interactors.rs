@@ -6,6 +6,7 @@ use mentalibra_household::{
     pairing_interactors::PairingInteractors,
     private_interactors::PrivateInteractors,
     recovery_interactors::RecoveryInteractors,
+    recovery_notice_interactors::RecoveryNoticeInteractors,
     setup_interactors::{SetupInteractors, StartOutcome},
     sync_queue::SyncTrigger,
 };
@@ -23,6 +24,7 @@ use crate::{
 pub struct Interactors {
     pub setup: SetupInteractors,
     pub recovery: RecoveryInteractors,
+    pub recovery_notices: RecoveryNoticeInteractors,
     pub private: PrivateInteractors,
     pub pairing: PairingInteractors,
     household: &'static SyncedHousehold,
@@ -39,22 +41,33 @@ impl Interactors {
         announce_to_pages(app);
         let household = SyncedHousehold::shared(&folder, keystore.clone());
         let session = household.session.clone();
+        let listeners = pairing_listeners(app);
+        let on_join_answer = listeners.on_join_answer.clone();
+        let pairing = PairingInteractors::new(
+            &folder,
+            keystore.clone(),
+            session.clone(),
+            RendezvousProvider::new(),
+            household.sync_queue.clone(),
+            listeners,
+        );
         Self {
             setup: SetupInteractors::new(&folder, keystore.clone(), session.clone()),
             recovery: RecoveryInteractors::new(
                 &folder,
                 session.clone(),
                 household.sync_queue.clone(),
-            ),
-            private: PrivateInteractors::new(&folder, keystore.clone(), session.clone()),
-            pairing: PairingInteractors::new(
-                &folder,
-                keystore,
-                session,
                 RendezvousProvider::new(),
-                household.sync_queue.clone(),
-                pairing_listeners(app),
+                pairing.pending_join_approval(),
+                on_join_answer,
             ),
+            recovery_notices: RecoveryNoticeInteractors::new(
+                &folder,
+                keystore.clone(),
+                session.clone(),
+            ),
+            private: PrivateInteractors::new(&folder, keystore, session),
+            pairing,
             household,
         }
     }

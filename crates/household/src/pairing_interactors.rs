@@ -3,7 +3,7 @@
 use std::{fmt, path::Path, sync::Arc};
 
 use mentalibra_core::{
-    household::{AreaDocument, DeviceId, JoinRequest},
+    household::{AreaDocument, DeviceId, DevicePublicKeys, JoinRequest},
     household_document_mapper::HouseholdDocumentMapper,
 };
 use mentalibra_store::{
@@ -32,7 +32,7 @@ use crate::{
     join_request_factory::JoinRequestFactory,
     join_rules::JoinRules,
     open_household_invitations::OpenHouseholdInvitations,
-    pending_join_approval::PendingJoinApproval,
+    pending_join_approval::{ApprovedDevice, PendingJoinApproval},
     private_area::PrivateArea,
     recovery_code_rules::RecoveryCodeRules,
     session::{OpenHousehold, Session},
@@ -68,9 +68,30 @@ pub enum ConfirmOutcome {
 #[serde(tag = "kind", content = "value")]
 pub enum JoinAnswer {
     /// Choose an app PIN to finish.
-    Approved(HouseholdSummary),
+    Approved(ApprovedJoin),
     /// Turned away, or the connection broke. A new code is needed.
     Rejected,
+    /// Nobody of the household called in time (only with the recovery
+    /// sheet). Opening the app on one of its devices helps.
+    NotReachable,
+}
+
+/// The household a device may join, and which approval it came with.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ApprovedJoin {
+    pub household: HouseholdSummary,
+    /// The page hands it back with the PIN: only this approval is saved.
+    pub approval_id: String,
+}
+
+impl ApprovedJoin {
+    /// `asked_as` are the keys this device drew for the attempt.
+    pub(crate) fn of(approved: &ApprovedDevice, asked_as: &DevicePublicKeys) -> Self {
+        Self {
+            household: summarize(&approved.documents),
+            approval_id: PendingJoinApproval::approval_id(asked_as),
+        }
+    }
 }
 
 /// What became of finishing with an app PIN.
@@ -79,6 +100,9 @@ pub enum JoinAnswer {
 pub enum FinishOutcome {
     Finished(HouseholdSummary),
     Invalid(Vec<InputProblem>),
+    /// The page showed another household than the one approved now, or the
+    /// approval is gone. Nothing was saved.
+    Outdated,
 }
 
 /// Called from another thread when the network brings something.
@@ -177,8 +201,8 @@ impl PairingInteractors {
         let target = DeviceId::parse(device_id).ok_or(RotationProblem::Unavailable)?;
         let code = match lines {
             Some(lines) => match RecoveryCodeRules::check_lines(&lines) {
-                Some(code) => Some(code),
-                None => return Ok(RemoveOutcome::WrongRecoveryCode),
+                Ok(code) => Some(code),
+                Err(_) => return Ok(RemoveOutcome::WrongRecoveryCode),
             },
             None => None,
         };
@@ -223,7 +247,7 @@ impl PairingInteractors {
             let current = pending.read_joining_device();
             // An answer to an earlier attempt concerns nobody any more.
             if current.is_some_and(|device| device.request.public_keys == asked_as) {
-                on_join_answer(receive_join_approval(&pending, &approval));
+                on_join_answer(receive_join_approval(&pending, &approval, &asked_as));
             }
         };
         match self
@@ -273,20 +297,29 @@ impl PairingInteractors {
         }
     }
 
+    /// Shares the joining device with the recovery page, so that a device
+    /// recovered with the sheet finishes like an invited one.
+    pub fn pending_join_approval(&self) -> PendingJoinApproval {
+        self.pending_join_approval.clone()
+    }
+
     /// Saves the household on this device and opens it. Slow on purpose, like
     /// every use of the PIN.
     ///
-    /// # Panics
-    /// If no approval arrived before.
-    pub fn finish_joining(&self, pin: &str) -> Result<FinishOutcome, SaveError> {
+    /// Saves only the approval the page showed, named by `approval_id`: an
+    /// answer of an earlier attempt may have reached the page late.
+    pub fn finish_joining(&self, pin: &str, approval_id: &str) -> Result<FinishOutcome, SaveError> {
         if let Err(problem) = SetupRules::check_pin(pin) {
             return Ok(FinishOutcome::Invalid(vec![problem]));
         }
-        let approved = self
-            .pending_join_approval
-            .read_approval()
-            .expect("the page asks for a PIN only after an approval");
-        let (keys, documents) = PrivateArea::complete(approved, ClockProvider::read_clock());
+        let Some(approved) = self.pending_join_approval.read_approval_of(approval_id) else {
+            return Ok(FinishOutcome::Outdated);
+        };
+        let names = self.pending_join_approval.read_chosen_names();
+        let (keys, mut documents) = PrivateArea::complete(approved, ClockProvider::read_clock());
+        if let Some(names) = names {
+            documents = PrivateArea::give_chosen_names(documents, &keys, &names);
+        }
         let keyring = self
             .households
             .persist_household(pin, &keys, documents.clone())?;
@@ -345,7 +378,11 @@ fn receive_join_request(
 
 /// Keeps an approval until the app PIN is chosen. One that cannot be opened
 /// counts as a rejection: either way a new code is needed.
-fn receive_join_approval(pending: &PendingJoinApproval, approval: &JoinApproval) -> JoinAnswer {
+fn receive_join_approval(
+    pending: &PendingJoinApproval,
+    approval: &JoinApproval,
+    asked_as: &DevicePublicKeys,
+) -> JoinAnswer {
     let (JoinApproval::Approved(sealed), Some(device)) = (approval, pending.read_joining_device())
     else {
         return JoinAnswer::Rejected;
@@ -353,12 +390,16 @@ fn receive_join_approval(pending: &PendingJoinApproval, approval: &JoinApproval)
     let Ok(approved) = JoinApprovalEnvelope::open(sealed, device.device_secrets) else {
         return JoinAnswer::Rejected;
     };
-    let summary = summarize(&approved.documents);
-    pending.hold_approval(approved);
-    JoinAnswer::Approved(summary)
+    let answer = ApprovedJoin::of(&approved, asked_as);
+    if pending.hold_approval_for(asked_as, approved) {
+        JoinAnswer::Approved(answer)
+    } else {
+        // A new attempt or a cancel came in between.
+        JoinAnswer::Rejected
+    }
 }
 
-fn summarize(documents: &[AreaDocument]) -> HouseholdSummary {
+pub(crate) fn summarize(documents: &[AreaDocument]) -> HouseholdSummary {
     HouseholdSummary::from(&HouseholdDocumentMapper::read_household(documents))
 }
 
@@ -855,17 +896,33 @@ mod tests {
     #[test]
     fn own_device_has_the_whole_household_after_a_restart() {
         let (host, guest) = approved_pages(None);
-        let JoinAnswer::Approved(shown) = next(&guest.answers) else {
+        let JoinAnswer::Approved(approved) = next(&guest.answers) else {
             panic!("rejected");
         };
+        let shown = approved.household.clone();
         assert_eq!(shown.member_names, [draft().member_name]);
 
-        let short = guest.page.finish_joining("12345").unwrap();
+        let short = guest
+            .page
+            .finish_joining("12345", &approved.approval_id)
+            .unwrap();
         assert_eq!(
             short,
             FinishOutcome::Invalid(vec![InputProblem::PinTooShort])
         );
-        let outcome = guest.page.finish_joining(PIN).unwrap();
+        assert_eq!(
+            guest
+                .page
+                .finish_joining(PIN, "an earlier approval")
+                .unwrap(),
+            FinishOutcome::Outdated,
+            "an answer of another attempt saves nothing"
+        );
+        assert!(!guest.page.session.is_open());
+        let outcome = guest
+            .page
+            .finish_joining(PIN, &approved.approval_id)
+            .unwrap();
         assert_eq!(outcome, FinishOutcome::Finished(shown));
         assert!(guest.page.session.is_private_area_open());
         assert!(guest.page.pending_join_approval.read_approval().is_none());
@@ -886,8 +943,13 @@ mod tests {
     #[test]
     fn new_person_gets_a_private_area_of_their_own() {
         let (host, guest) = approved_pages(Some("Robin"));
-        next(&guest.answers);
-        guest.page.finish_joining(PIN).unwrap();
+        let JoinAnswer::Approved(approved) = next(&guest.answers) else {
+            panic!("rejected");
+        };
+        guest
+            .page
+            .finish_joining(PIN, &approved.approval_id)
+            .unwrap();
         let household = guest.saved_household();
         let robin = household.members.iter().find(|m| m.name == "Robin");
         let private = household
@@ -910,6 +972,7 @@ mod tests {
         let (host, _) = pages();
         let secrets = SecretProvider::draw_device_secrets();
         let joining = JoinRequestFactory::create(secrets, "Laptop");
+        let asked_as = joining.request.public_keys;
         let waiting = WaitingRequest::default()
             .hold(
                 joining.request.clone(),
@@ -929,7 +992,7 @@ mod tests {
         let receive = |sealed: &SealedJoinApproval| {
             let approval = JoinApproval::Approved(sealed.clone());
             matches!(
-                receive_join_approval(&pending, &approval),
+                receive_join_approval(&pending, &approval, &asked_as),
                 JoinAnswer::Approved(_)
             )
         };
@@ -946,6 +1009,7 @@ mod tests {
             ("area", altered(|s| s.areas[0].ciphertext[0] ^= 1)),
             ("key", altered(|s| s.keys[0].ciphertext[0] ^= 1)),
             ("missing key", altered(|s| drop(s.keys.remove(0)))),
+            ("extra key", altered(|s| s.keys.push(s.keys[1].clone()))),
             ("no family area", altered(|s| drop(s.areas.remove(0)))),
             ("nothing", altered(|s| s.areas.clear())),
         ] {

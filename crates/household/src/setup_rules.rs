@@ -122,6 +122,7 @@ mod tests {
             sealing_public_key: None,
             rotated_key: None,
             created_at: Timestamp { unix_millis: 0 },
+            created_by: None,
         }
     }
 

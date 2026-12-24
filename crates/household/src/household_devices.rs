@@ -33,6 +33,7 @@ impl HouseholdDevices {
                     .map(|member| member.name.clone())
                     .unwrap_or_default(),
                 is_this_device: device.device_id == this_device,
+                joined_with_sheet_at: device.joined_with_sheet.map(|join| join.joined_at),
             })
             .collect()
     }
@@ -121,6 +122,7 @@ mod tests {
             device_id: DeviceId::from_bytes([number; 16]),
             member_id: owner.member_id,
             removal: None,
+            joined_with_sheet: None,
             name: name.into(),
             public_keys: DevicePublicKeys {
                 endpoint: [number; 32],
@@ -150,6 +152,7 @@ mod tests {
             device_name: device.name.clone(),
             member_name: member_name.into(),
             is_this_device,
+            joined_with_sheet_at: device.joined_with_sheet.map(|join| join.joined_at),
         }
     }
 

@@ -9,6 +9,8 @@ export type DeviceSummary = {
   device_name: string;
   member_name: string;
   is_this_device: boolean;
+  /** Joined with the recovery sheet, without anybody confirming it. */
+  joined_with_sheet_at: { unix_millis: number } | null;
 };
 
 export type QrImage = { size: number; modules: boolean[] };
@@ -32,12 +34,20 @@ export type JoinOutcome =
 export type ConfirmOutcome =
   { kind: "Confirmed"; value: DeviceSummary[] } | { kind: "PrivateAreaLocked" };
 
+/** The page hands `approval_id` back with the PIN. */
+export type ApprovedJoin = { household: HouseholdSummary; approval_id: string };
+
 export type JoinAnswer =
-  { kind: "Approved"; value: HouseholdSummary } | { kind: "Rejected" };
+  | { kind: "Approved"; value: ApprovedJoin }
+  | { kind: "Rejected" }
+  /** Only with the recovery sheet: nobody of the household called in time. */
+  | { kind: "NotReachable" };
 
 export type FinishOutcome =
   | { kind: "Finished"; value: HouseholdSummary }
-  | { kind: "Invalid"; value: InputProblem[] };
+  | { kind: "Invalid"; value: InputProblem[] }
+  /** The approval shown is not the one held now. Nothing was saved. */
+  | { kind: "Outdated" };
 
 export const showDevices = () => invoke<DeviceSummary[]>("show_devices");
 
@@ -67,8 +77,9 @@ export const rejectJoin = (requestId: number) =>
   invoke<void>("reject_join", { requestId });
 
 /** Rejects if the household could not be saved. */
-export const finishJoining = (pin: string) =>
-  invoke<FinishOutcome>("finish_joining", { pin });
+/** Saves only the approval the page showed. */
+export const finishJoining = (pin: string, approvalId: string) =>
+  invoke<FinishOutcome>("finish_joining", { pin, approvalId });
 
 export const onJoinRequest = (handle: (request: JoinRequestSummary) => void) =>
   listen<JoinRequestSummary>("join-request", ({ payload }) => handle(payload));

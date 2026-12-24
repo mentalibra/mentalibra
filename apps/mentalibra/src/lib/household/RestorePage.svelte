@@ -1,0 +1,130 @@
+<script lang="ts">
+  import { pickLocale, t, type MessageKey } from "#lib/i18n.ts";
+  import { current } from "./current-page.svelte.ts";
+  import Field from "./Field.svelte";
+  import FinishJoinForm from "./FinishJoinForm.svelte";
+  import PageFrame from "./PageFrame.svelte";
+  import { onJoinAnswer, type ApprovedJoin } from "./pairing.ts";
+  import {
+    cancelRestoring,
+    problemAfterRestore,
+    restoreFamilyArea,
+    SHEET_LINES,
+  } from "./recovery.ts";
+
+  const locale = pickLocale(navigator.language);
+  let step = $state<"lines" | "waiting" | "pin">("lines");
+  let lines = $state(Array.from({ length: SHEET_LINES }, () => ""));
+  let typos = $state<number[]>([]);
+  let personName = $state("");
+  let deviceName = $state("");
+  let personMissing = $state(false);
+  let deviceMissing = $state(false);
+  let approved = $state<ApprovedJoin | null>(null);
+  let problem = $state<MessageKey | null>(null);
+  let busy = $state(false);
+
+  $effect(() => {
+    const listening = onJoinAnswer((answer) => {
+      if (step !== "waiting") return;
+      if (answer.kind === "Approved") {
+        approved = answer.value;
+        step = "pin";
+      } else {
+        problem =
+          answer.kind === "NotReachable"
+            ? "householdNotReachable"
+            : "joinRejected";
+        step = "lines";
+      }
+    });
+    return () => void listening.then((stop) => stop());
+  });
+
+  async function restore(event: SubmitEvent) {
+    event.preventDefault();
+    if (busy) return;
+    problem = null;
+    personMissing = personName.trim() === "";
+    deviceMissing = deviceName.trim() === "";
+    if (personMissing || deviceMissing) return;
+    busy = true;
+    // Before the call: the answer may arrive before it returns.
+    step = "waiting";
+    try {
+      const outcome = await restoreFamilyArea(
+        lines,
+        personName.trim(),
+        deviceName.trim(),
+      );
+      typos = outcome.kind === "Typos" ? outcome.value : [];
+      problem = problemAfterRestore(outcome);
+      if (outcome.kind !== "Waiting") step = "lines";
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function stop() {
+    await cancelRestoring();
+    step = "lines";
+  }
+</script>
+
+<PageFrame title={t(locale, "restoreTitle")}>
+  {#if step === "lines"}
+    <p>{t(locale, "restoreIntro")}</p>
+    <p><strong>{t(locale, "newestSheet")}</strong></p>
+    <form onsubmit={restore} novalidate>
+      {#each lines.keys() as index (index)}
+        <Field
+          label={`${t(locale, "testLine")} ${index + 1}`}
+          problem={typos.includes(index + 1)
+            ? t(locale, "lineTypo")
+            : undefined}
+          bind:value={lines[index]}
+          inputmode="numeric"
+          autocomplete="off"
+          spellcheck="false"
+        />
+      {/each}
+      <Field
+        label={t(locale, "memberName")}
+        problem={personMissing ? t(locale, "nameMissing") : undefined}
+        bind:value={personName}
+        autocomplete="off"
+      />
+      <Field
+        label={t(locale, "deviceName")}
+        problem={deviceMissing ? t(locale, "nameMissing") : undefined}
+        bind:value={deviceName}
+        autocomplete="off"
+      />
+      {#if problem}
+        <p role="alert">{t(locale, problem)}</p>
+      {/if}
+      <button disabled={busy}>{t(locale, "restore")}</button>
+      <button
+        type="button"
+        class="quiet"
+        onclick={() => (current.page = { name: "setup" })}
+      >
+        {t(locale, "back")}
+      </button>
+    </form>
+  {:else if step === "waiting"}
+    <p role="status">{t(locale, "waitingForHousehold")}</p>
+    <button class="quiet" disabled={busy} onclick={stop}>
+      {t(locale, "back")}
+    </button>
+  {:else if approved}
+    <FinishJoinForm
+      {approved}
+      onOutdated={() => {
+        approved = null;
+        problem = "joinOutdated";
+        step = "lines";
+      }}
+    />
+  {/if}
+</PageFrame>

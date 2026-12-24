@@ -3382,6 +3382,7 @@ name = "mentalibra-household"
 version = "0.1.0"
 dependencies = [
  "automerge",
+ "ed25519-dalek",
  "mentalibra-core",
  "mentalibra-store",
  "mentalibra-sync",

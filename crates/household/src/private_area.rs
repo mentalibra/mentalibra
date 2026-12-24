@@ -1,12 +1,12 @@
 //! The private area of a device that joins.
 
 use mentalibra_core::{
-    household::{Area, AreaDocument, AreaId, Timestamp},
+    household::{Area, AreaDocument, AreaId, Device, Member, Timestamp},
     household_document_mapper::HouseholdDocumentMapper,
 };
 use mentalibra_store::{keys::DeviceKeys, secret_provider::SecretProvider};
 
-use crate::pending_join_approval::ApprovedDevice;
+use crate::pending_join_approval::{ApprovedDevice, ChosenNames};
 
 /// Makes sure that every member has a private area.
 #[derive(Debug)]
@@ -43,6 +43,50 @@ impl PrivateArea {
             personal_key,
         };
         (keys, documents)
+    }
+}
+
+impl PrivateArea {
+    /// A recovered device puts its chosen names in place of the neutral
+    /// ones it asked under. The change syncs like any other.
+    pub fn give_chosen_names(
+        documents: Vec<AreaDocument>,
+        keys: &DeviceKeys,
+        names: &ChosenNames,
+    ) -> Vec<AreaDocument> {
+        let household = HouseholdDocumentMapper::read_household(&documents);
+        let Some(device) = household
+            .devices
+            .iter()
+            .find(|device| device.device_id == keys.device_id)
+        else {
+            return documents;
+        };
+        let device = Device {
+            name: names.device_name.clone(),
+            ..device.clone()
+        };
+        let member = household
+            .members
+            .iter()
+            .find(|member| member.member_id == device.member_id)
+            .map(|member| Member {
+                name: names.person_name.clone(),
+                ..member.clone()
+            });
+        documents
+            .into_iter()
+            .map(|document| {
+                if document.area_id != keys.family_key.area_id {
+                    return document;
+                }
+                let document = HouseholdDocumentMapper::write_device(document, &device);
+                match &member {
+                    Some(member) => HouseholdDocumentMapper::write_member(document, member),
+                    None => document,
+                }
+            })
+            .collect()
     }
 }
 

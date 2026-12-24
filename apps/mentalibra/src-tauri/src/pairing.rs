@@ -110,10 +110,11 @@ pub fn finish_joining(
     app: AppHandle,
     interactors: State<'_, SharedInteractors>,
     pin: String,
+    approval_id: String,
 ) -> Result<FinishOutcome, String> {
     interactors
         .run(&app, |interactors| {
-            let outcome = interactors.pairing.finish_joining(&pin)?;
+            let outcome = interactors.pairing.finish_joining(&pin, &approval_id)?;
             if matches!(outcome, FinishOutcome::Finished(_)) {
                 interactors.start_syncing();
             }

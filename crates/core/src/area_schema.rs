@@ -53,6 +53,9 @@ pub(crate) const WRAPPED_KEY: &str = "wrapped_key";
 pub(crate) const PROOF_KEY: &str = "proof_key";
 
 pub(crate) const REMOVAL: &str = "removal";
+pub(crate) const JOINED_WITH_SHEET: &str = "joined_with_sheet";
+pub(crate) const JOINED_AT: &str = "joined_at";
+pub(crate) const CREATED_BY: &str = "created_by";
 pub(crate) const REMOVED_AT: &str = "removed_at";
 pub(crate) const REMOVED_BY: &str = "removed_by";
 

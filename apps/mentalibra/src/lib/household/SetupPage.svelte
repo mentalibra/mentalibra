@@ -102,6 +102,13 @@
   >
     {t(locale, "joinTitle")}
   </button>
+  <button
+    class="quiet"
+    disabled={busy}
+    onclick={() => (current.page = { name: "restore" })}
+  >
+    {t(locale, "restoreTitle")}
+  </button>
 
   <SpikeLinks />
 </PageFrame>

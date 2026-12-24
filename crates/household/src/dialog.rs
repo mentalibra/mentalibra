@@ -18,6 +18,21 @@ pub struct DeviceSummary {
     pub device_name: String,
     pub member_name: String,
     pub is_this_device: bool,
+    /// When it joined with the recovery sheet, without anybody confirming it.
+    pub joined_with_sheet_at: Option<Timestamp>,
+}
+
+/// What "Today" tells about the recovery sheet until it was read.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct RecoveryNotices {
+    /// Devices that joined with the sheet since the last read.
+    pub sheet_joins: Vec<DeviceSummary>,
+    /// Another device confirmed a new sheet since the last read.
+    pub sheet_replaced: bool,
+    /// The sheet valid when the notices were read, hexadecimal. The page
+    /// hands it back with the joins it showed, so that only these count as
+    /// read.
+    pub sheet_id: Option<String>,
 }
 
 /// A recovery sheet to print or copy by hand.

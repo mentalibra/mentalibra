@@ -1,5 +1,9 @@
 /** Calls of the recovery sheet interactions and what the page needs of them. */
 import { invoke } from "@tauri-apps/api/core";
+import type { MessageKey } from "#lib/i18n.ts";
+
+/** Lines of digits on every recovery sheet. */
+export const SHEET_LINES = 5;
 
 export type CodeLine = { line_number: number; digits: string };
 
@@ -12,6 +16,31 @@ export type RecoverySheet = {
 
 export type VerifyOutcome =
   { kind: "Verified" } | { kind: "Typo"; value: number } | { kind: "Mismatch" };
+
+export const adviseNewSheet = () => invoke<boolean>("advise_new_sheet");
+
+type JoinedDevice = {
+  device_id: string;
+  device_name: string;
+  member_name: string;
+};
+
+/** What is new about the recovery sheet on this device. */
+export type RecoveryNotices = {
+  sheet_joins: JoinedDevice[];
+  sheet_replaced: boolean;
+  sheet_id: string | null;
+};
+
+export const showRecoveryNotices = () =>
+  invoke<RecoveryNotices>("show_recovery_notices");
+
+/** The notices shown were read. Whatever arrived since stays new. */
+export const dismissRecoveryNotices = (read: RecoveryNotices) =>
+  invoke<void>("dismiss_recovery_notices", {
+    deviceIds: read.sheet_joins.map((joined) => joined.device_id),
+    sheetId: read.sheet_id,
+  });
 
 export const createRecoverySheet = () =>
   invoke<RecoverySheet>("create_recovery_sheet");
@@ -30,3 +59,36 @@ export const shortSheetId = (sheetId: string) =>
 
 /** Android's WebView has no print dialog: the sheet is copied by hand there. */
 export const canPrint = (userAgent: string) => !/android/i.test(userAgent);
+
+export type RestoreOutcome =
+  | { kind: "Waiting" }
+  | { kind: "Typos"; value: number[] }
+  | { kind: "NotReachable" };
+
+/** The answer comes later as a `join-answer` event, as after an invitation. */
+export const restoreFamilyArea = (
+  lines: string[],
+  personName: string,
+  deviceName: string,
+) =>
+  invoke<RestoreOutcome>("restore_family_area", {
+    lines,
+    personName,
+    deviceName,
+  });
+
+export const cancelRestoring = () => invoke<void>("cancel_restoring");
+
+/** What the page says, or null while it waits for the household. */
+export function problemAfterRestore(
+  outcome: RestoreOutcome,
+): MessageKey | null {
+  switch (outcome.kind) {
+    case "Waiting":
+      return null;
+    case "Typos":
+      return "linesTypo";
+    case "NotReachable":
+      return "restoreNotReachable";
+  }
+}

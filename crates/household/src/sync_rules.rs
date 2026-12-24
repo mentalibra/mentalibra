@@ -90,6 +90,7 @@ mod tests {
             device_id: DeviceId::from_bytes([number; 16]),
             member_id,
             removal: None,
+            joined_with_sheet: None,
             name: format!("Device {number}"),
             public_keys: DevicePublicKeys {
                 endpoint: [number; 32],
