@@ -6,6 +6,7 @@
 
 mod aead;
 pub mod area_store;
+pub mod device_log_store;
 pub mod encryptor;
 pub mod household_file_provider;
 pub mod household_store;

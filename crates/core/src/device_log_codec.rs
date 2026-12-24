@@ -5,7 +5,8 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     device_log::{
-        EntryId, JoinConsent, LogChange, LogEntry, LogSheet, Ownership, Signature, SignedEntry,
+        DeviceLog, EntryId, JoinConsent, LogChange, LogEntry, LogSheet, Ownership,
+        RemovalDecisions, Signature, SignedEntry,
     },
     household::{DeviceId, DevicePublicKeys, Timestamp},
 };
@@ -16,6 +17,11 @@ pub const MAX_ENTRY_BYTES: usize = 2048;
 pub const MAX_PARENTS: usize = 16;
 /// The most devices one entry removes.
 pub const MAX_REMOVED_DEVICES: usize = 32;
+
+/// The first byte of each file. They differ, so that one is never taken for
+/// the other.
+const LOG_FORMAT: u8 = 1;
+const DECISIONS_FORMAT: u8 = 101;
 
 const FOUNDED: u32 = 0;
 const DEVICE_ADDED: u32 = 1;
@@ -106,6 +112,33 @@ impl DeviceLogCodec {
             consent.sealing_public_key,
             consent.ownership,
         ))
+    }
+
+    /// The whole log for its file, with the household it belongs to.
+    pub fn encode_log(log: &DeviceLog) -> Vec<u8> {
+        let entries = log.entries.values().map(|entry| &entry.signed);
+        to_bytes(&(
+            LOG_FORMAT,
+            log.household_anchor,
+            Self::encode_entries(entries),
+        ))
+    }
+
+    /// Reads what [`DeviceLogCodec::encode_log`] wrote.
+    pub fn decode_log(bytes: &[u8]) -> Option<(EntryId, Vec<SignedEntry>)> {
+        let (format, household_anchor, entries) = from_bytes::<(u8, EntryId, Vec<u8>)>(bytes)?;
+        let entries = Self::decode_entries(&entries)?;
+        (format == LOG_FORMAT).then_some((household_anchor, entries))
+    }
+
+    pub fn encode_decisions(decisions: &RemovalDecisions) -> Vec<u8> {
+        to_bytes(&(DECISIONS_FORMAT, &decisions.decisions))
+    }
+
+    /// Reads what [`DeviceLogCodec::encode_decisions`] wrote.
+    pub fn decode_decisions(bytes: &[u8]) -> Option<RemovalDecisions> {
+        let (format, decisions): (u8, _) = from_bytes(bytes)?;
+        (format == DECISIONS_FORMAT).then_some(RemovalDecisions { decisions })
     }
 
     /// Entries for a file or a message.
@@ -420,5 +453,28 @@ mod tests {
         assert_eq!(DeviceLogCodec::decode_entries(&[0]), Some(Vec::new()));
         let short_signature = to_bytes(&[(vec![1_u8], vec![2_u8; 63])].to_vec());
         assert_eq!(DeviceLogCodec::decode_entries(&short_signature), None);
+    }
+
+    #[test]
+    fn files_come_back_as_they_were() {
+        let log = TestLog::with_devices(3);
+        let bytes = DeviceLogCodec::encode_log(&log.log());
+        let (anchor, entries) = DeviceLogCodec::decode_log(&bytes).expect("it is a log");
+        assert_eq!(anchor, log.id(0));
+        assert_eq!(entries.len(), 3);
+        let decisions = log.answers(&[(1, true), (2, false)]);
+        let answers = DeviceLogCodec::encode_decisions(&decisions);
+        assert_eq!(DeviceLogCodec::decode_decisions(&answers), Some(decisions));
+
+        for (file, format) in [(bytes, LOG_FORMAT), (answers, DECISIONS_FORMAT)] {
+            assert_eq!(file[0], format);
+            let mut other = file.clone();
+            other[0] += 1;
+            assert_eq!(DeviceLogCodec::decode_log(&other), None);
+            assert_eq!(DeviceLogCodec::decode_decisions(&other), None);
+            let surplus = [file, vec![0]].concat();
+            assert_eq!(DeviceLogCodec::decode_log(&surplus), None);
+            assert_eq!(DeviceLogCodec::decode_decisions(&surplus), None);
+        }
     }
 }

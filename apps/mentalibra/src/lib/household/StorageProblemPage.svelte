@@ -10,6 +10,8 @@
     KeystoreUnavailable: "keystoreUnavailable",
     KeyringDamaged: "householdDamaged",
     AreaMissing: "householdDamaged",
+    DeviceLogMissing: "householdDamaged",
+    DeviceLogDamaged: "householdDamaged",
     AreaDamaged: "householdDamaged",
     UnknownFormat: "unknownFormat",
   };

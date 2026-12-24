@@ -280,6 +280,8 @@ pub enum StoreProblem {
     KeyringDamaged,
     AreaMissing(AreaId),
     AreaDamaged(AreaId),
+    DeviceLogMissing,
+    DeviceLogDamaged,
     UnknownFormat,
 }
 

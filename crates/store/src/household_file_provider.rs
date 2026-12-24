@@ -3,6 +3,8 @@
 //! ```text
 //! <folder>/keyring               format (1) nonce (24) ciphertext
 //! <folder>/notices               format (1) nonce (24) ciphertext
+//! <folder>/devices               format (1) nonce (24) ciphertext
+//! <folder>/decisions             format (1) nonce (24) ciphertext
 //! <folder>/areas/<area id>.area  format (1) area id (16) key version (4)
 //!                                nonce (24) ciphertext
 //! ```
@@ -90,6 +92,42 @@ impl HouseholdFileProvider {
     /// That file, if there is one and it can be parsed.
     pub fn read_notices_file(&self) -> Option<ProtectedBlob> {
         parse_blob(&fs::read(self.notices_path()).ok()?)
+    }
+
+    /// Replaces the file of the device log.
+    pub fn write_device_log_file(&self, blob: &ProtectedBlob) -> io::Result<()> {
+        self.write_blob("devices", blob)
+    }
+
+    /// The file of the device log.
+    pub fn read_device_log_file(&self) -> Result<ProtectedBlob, StoreProblem> {
+        self.read_blob("devices")?
+            .ok_or(StoreProblem::DeviceLogMissing)
+    }
+
+    /// Replaces the file of the answers about disputed removals.
+    pub fn write_decisions_file(&self, blob: &ProtectedBlob) -> io::Result<()> {
+        self.write_blob("decisions", blob)
+    }
+
+    /// That file, or `None` if nothing was answered on this device yet.
+    pub fn read_decisions_file(&self) -> Result<Option<ProtectedBlob>, StoreProblem> {
+        self.read_blob("decisions")
+    }
+
+    fn write_blob(&self, name: &str, blob: &ProtectedBlob) -> io::Result<()> {
+        let content = [&[blob.format][..], &blob.nonce, &blob.ciphertext];
+        replace_file(&self.folder.join(name), &content.concat())
+    }
+
+    fn read_blob(&self, name: &str) -> Result<Option<ProtectedBlob>, StoreProblem> {
+        match fs::read(self.folder.join(name)) {
+            Ok(bytes) => parse_blob(&bytes)
+                .map(Some)
+                .ok_or(StoreProblem::DeviceLogDamaged),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+            Err(_) => Err(StoreProblem::DeviceLogDamaged),
+        }
     }
 
     fn notices_path(&self) -> PathBuf {

@@ -21,6 +21,7 @@ pub mod join_request_factory;
 mod join_request_summary_mapping;
 pub mod join_rules;
 pub mod key_rotation_rules;
+pub mod log_entry_factory;
 pub mod open_household_invitations;
 pub mod pairing_interactors;
 pub mod pending_join_approval;
