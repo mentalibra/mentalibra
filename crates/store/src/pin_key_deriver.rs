@@ -72,6 +72,41 @@ mod tests {
     }
 
     #[test]
+    fn a_vault_may_cost_at_most_what_the_app_pin_costs() {
+        let most = PinParameters {
+            memory_kib: PIN_MEMORY_KIB,
+            iterations: PIN_ITERATIONS,
+            lanes: PIN_LANES,
+            ..cheap_parameters()
+        };
+        assert!(PinKeyDeriver::is_vault_cost_allowed(&most));
+        assert!(PinKeyDeriver::is_vault_cost_allowed(&cheap_parameters()));
+        let over = [
+            PinParameters {
+                memory_kib: PIN_MEMORY_KIB + 1,
+                ..most.clone()
+            },
+            PinParameters {
+                iterations: PIN_ITERATIONS + 1,
+                ..most.clone()
+            },
+            PinParameters {
+                lanes: PIN_LANES + 1,
+                ..most.clone()
+            },
+            // Argon2 needs at least eight kibibytes per lane.
+            PinParameters {
+                memory_kib: 8,
+                lanes: 2,
+                ..cheap_parameters()
+            },
+        ];
+        for parameters in over {
+            assert!(!PinKeyDeriver::is_vault_cost_allowed(&parameters));
+        }
+    }
+
+    #[test]
     fn every_input_changes_the_key() {
         let parameters = cheap_parameters();
         let key = derive("123456", &parameters);
