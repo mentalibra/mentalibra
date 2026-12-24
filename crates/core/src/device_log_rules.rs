@@ -99,37 +99,66 @@ impl DeviceLogRules {
     }
 }
 
-/// A set of entries, by their position in [`History`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A set of entries, by their position in [`History`]. It grows as needed, so
+/// two equal sets may differ in length.
+#[derive(Debug, Clone, Default)]
 struct Entries(Vec<u64>);
 
 impl Entries {
-    fn none(count: usize) -> Self {
-        Self(vec![0; count.div_ceil(64)])
-    }
-
     fn all(count: usize) -> Self {
-        let mut entries = Self::none(count);
+        let mut entries = Self::default();
         (0..count).for_each(|index| entries.insert(index));
         entries
     }
 
     fn insert(&mut self, index: usize) {
+        self.grow(index / 64 + 1);
         self.0[index / 64] |= 1 << (index % 64);
     }
 
     fn contains(&self, index: usize) -> bool {
-        self.0[index / 64] & (1 << (index % 64)) != 0
+        self.word(index / 64) & (1 << (index % 64)) != 0
     }
 
     fn extend(&mut self, other: &Self) {
+        self.grow(other.0.len());
         for (word, more) in self.0.iter_mut().zip(&other.0) {
             *word |= more;
         }
     }
 
+    fn remove(&mut self, other: &Self) {
+        for (word, less) in self.0.iter_mut().zip(&other.0) {
+            *word &= !less;
+        }
+    }
+
     fn len(&self) -> u32 {
         self.0.iter().map(|word| word.count_ones()).sum()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.has_none_outside([])
+    }
+
+    /// Whether each of these entries is in one of the other sets.
+    fn has_none_outside<const N: usize>(&self, others: [&Self; N]) -> bool {
+        self.0.iter().enumerate().all(|(at, word)| {
+            let covered = others.iter().fold(0, |all, set| all | set.word(at));
+            word & !covered == 0
+        })
+    }
+
+    fn iter(&self) -> impl Iterator<Item = usize> + '_ {
+        (0..self.0.len() * 64).filter(|index| self.contains(*index))
+    }
+
+    fn word(&self, at: usize) -> u64 {
+        self.0.get(at).copied().unwrap_or(0)
+    }
+
+    fn grow(&mut self, words: usize) {
+        self.0.resize(words.max(self.0.len()), 0);
     }
 }
 
@@ -142,6 +171,8 @@ struct Entry<'a> {
     author: usize,
     /// Everything the author knew.
     before: Entries,
+    /// The entry itself and everything read so far whose author knew it.
+    from_here: Entries,
     is_admissible: bool,
     /// The devices a removal names, as far as the author knew them.
     removed: Vec<usize>,
@@ -170,9 +201,9 @@ struct State {
     /// The entries that add a device, the first one first.
     added_by: Vec<Vec<usize>>,
     /// The removals that name a device, disregarding those that do not count.
-    removed_by: Vec<Vec<usize>>,
+    removed_by: Vec<Entries>,
     /// Entries that add a device but do not count.
-    void: BTreeSet<usize>,
+    void: Entries,
     disputed: Vec<usize>,
 }
 
@@ -195,7 +226,7 @@ impl<'a> History<'a> {
             order.iter().enumerate().map(|(at, id)| (*id, at)).collect();
         for entry_id in &order {
             let entry = &log.entries[entry_id].entry;
-            let mut before = Entries::none(order.len());
+            let mut before = Entries::default();
             for parent in &entry.parents {
                 let parent = positions[parent];
                 before.extend(&history.entries[parent].before);
@@ -226,6 +257,7 @@ impl<'a> History<'a> {
                 entry,
                 author,
                 before,
+                from_here: Entries::default(),
                 is_admissible: false,
                 removed: Vec::new(),
                 is_by_suspended: false,
@@ -233,9 +265,18 @@ impl<'a> History<'a> {
                 is_blocking: false,
             };
             let entry = history.judge(entry, added, named);
-            history.entries.push(entry);
+            history.append(entry);
         }
         history
+    }
+
+    fn append(&mut self, entry: Entry<'a>) {
+        let index = self.entries.len();
+        for known in entry.before.iter() {
+            self.entries[known].from_here.insert(index);
+        }
+        self.entries.push(entry);
+        self.entries[index].from_here.insert(index);
     }
 
     /// Looks at what the author knew and may do.
@@ -292,8 +333,8 @@ impl<'a> History<'a> {
         let mut state = State {
             devices: vec![None; self.device_ids.len()],
             added_by: vec![Vec::new(); self.device_ids.len()],
-            removed_by: vec![Vec::new(); self.device_ids.len()],
-            void: BTreeSet::new(),
+            removed_by: vec![Entries::default(); self.device_ids.len()],
+            void: Entries::default(),
             disputed: Vec::new(),
         };
         let mut removals = Vec::new();
@@ -307,30 +348,43 @@ impl<'a> History<'a> {
             if !entry.removed.is_empty() {
                 removals.push(index);
                 for device in &entry.removed {
-                    state.removed_by[*device].push(index);
+                    state.removed_by[*device].insert(index);
                 }
             }
         }
-        state.disputed = removals
-            .into_iter()
-            .filter(|removal| self.is_disputed(*removal, &state))
-            .collect();
-        let disputed: BTreeSet<usize> = state.disputed.iter().copied().collect();
-        let decision = |removal: &usize| {
-            let entry_id = &self.entries[*removal].entry_id;
+        // The same for every removal of a device, so it is worked out once.
+        let mut against: HashMap<usize, Entries> = HashMap::new();
+        for removal in removals {
+            let entry = &self.entries[removal];
+            let find = || self.find_removals_against(entry.author, &state);
+            let others = against.entry(entry.author).or_insert_with(find);
+            // Whatever neither knew the other was written in parallel.
+            let known = [&entry.before, &entry.from_here];
+            if entry.is_by_suspended || !others.has_none_outside(known) {
+                state.disputed.push(removal);
+            }
+        }
+        let decision = |removal: usize| {
+            let entry_id = &self.entries[removal].entry_id;
             self.decisions.decisions.get(entry_id).copied()
         };
-        let is_open = |removal: &usize| disputed.contains(removal) && decision(removal).is_none();
-        let is_rejected =
-            |removal: &usize| disputed.contains(removal) && decision(removal) == Some(false);
+        let mut rejected = Entries::default();
+        let mut open = Entries::default();
+        for removal in &state.disputed {
+            match decision(*removal) {
+                Some(true) => {}
+                Some(false) => rejected.insert(*removal),
+                None => open.insert(*removal),
+            }
+        }
 
         // Once with everything that is still open, and once without.
         for removals in &mut state.removed_by {
-            removals.retain(|removal| !is_rejected(removal));
+            removals.remove(&rejected);
         }
         let mut certain = state.removed_by.clone();
         for removals in &mut certain {
-            removals.retain(|removal| !is_open(removal));
+            removals.remove(&open);
         }
         state.void = self.find_void(&state.added_by, &state.removed_by);
         let void_for_certain = self.find_void(&state.added_by, &certain);
@@ -338,8 +392,8 @@ impl<'a> History<'a> {
             if added_by.is_empty() {
                 continue;
             }
-            let counts = |void: &BTreeSet<usize>, removals: &[usize]| {
-                removals.is_empty() && added_by.iter().any(|entry| !void.contains(entry))
+            let counts = |void: &Entries, removals: &Entries| {
+                removals.is_empty() && added_by.iter().any(|entry| !void.contains(*entry))
             };
             let is_in = counts(&state.void, &state.removed_by[device]);
             let is_in_for_certain = counts(&void_for_certain, &certain[device]);
@@ -352,8 +406,8 @@ impl<'a> History<'a> {
             });
         }
         // Whoever takes part in an open dispute waits for its end.
-        for removal in state.disputed.iter().filter(|removal| is_open(removal)) {
-            let author = &mut state.devices[self.entries[*removal].author];
+        for removal in open.iter() {
+            let author = &mut state.devices[self.entries[removal].author];
             if *author == Some(DeviceState::Active) {
                 *author = Some(DeviceState::Suspended);
             }
@@ -361,45 +415,32 @@ impl<'a> History<'a> {
         state
     }
 
-    /// Whether another removal takes away the ground the author stands on, and
-    /// neither knew the other. That holds if it names the author, or a device
-    /// through which the author came in without the other one knowing.
-    fn is_disputed(&self, removal: usize, state: &State) -> bool {
-        let entry = &self.entries[removal];
-        if entry.is_by_suspended {
-            return true;
-        }
-        let is_parallel = |other: &usize| {
-            *other != removal
-                && !entry.before.contains(*other)
-                && !self.entries[*other].before.contains(removal)
-        };
-        if state.removed_by[entry.author].iter().any(is_parallel) {
-            return true;
-        }
-        let mut open = vec![entry.author];
+    /// The removals that take away the ground a device stands on: those that
+    /// name it, and those that name a device through which it came in without
+    /// knowing that. A removal is disputed if one of these was written against
+    /// its author and neither knew the other.
+    fn find_removals_against(&self, device: usize, state: &State) -> Entries {
+        let mut against = state.removed_by[device].clone();
+        let mut open = vec![device];
         let mut seen = BTreeSet::new();
         while let Some(device) = open.pop() {
             if !seen.insert(device) {
                 continue;
             }
             for added in &state.added_by[device] {
-                let inviter = self.entries[*added].author;
-                let takes_ground = |other: &usize| {
-                    is_parallel(other) && !self.entries[*other].before.contains(*added)
-                };
-                if state.removed_by[inviter].iter().any(takes_ground) {
-                    return true;
-                }
-                open.push(inviter);
+                let addition = &self.entries[*added];
+                let mut removals = state.removed_by[addition.author].clone();
+                removals.remove(&addition.from_here);
+                against.extend(&removals);
+                open.push(addition.author);
             }
         }
-        false
+        against
     }
 
     /// Additions that do not count.
-    fn find_void(&self, added_by: &[Vec<usize>], removed_by: &[Vec<usize>]) -> BTreeSet<usize> {
-        let mut void = BTreeSet::new();
+    fn find_void(&self, added_by: &[Vec<usize>], removed_by: &[Entries]) -> Entries {
+        let mut void = Entries::default();
         // In the order of the log, so that what an entry rests on comes first.
         let additions: BTreeSet<usize> = added_by.iter().flatten().copied().collect();
         for added in additions {
@@ -418,16 +459,15 @@ impl<'a> History<'a> {
         &self,
         index: usize,
         added_by: &[Vec<usize>],
-        removed_by: &[Vec<usize>],
-        void: &BTreeSet<usize>,
+        removed_by: &[Entries],
+        void: &Entries,
     ) -> bool {
         let entry = &self.entries[index];
         if let LogChange::Founded { .. } = entry.entry.change {
             return false;
         }
-        let knows_entry = |removal: &usize| self.entries[*removal].before.contains(index);
-        let is_ground = |added: &usize| entry.before.contains(*added) && !void.contains(added);
-        !removed_by[entry.author].iter().all(knows_entry)
+        let is_ground = |added: &usize| entry.before.contains(*added) && !void.contains(*added);
+        !removed_by[entry.author].has_none_outside([&entry.from_here])
             || !added_by[entry.author].iter().any(is_ground)
     }
 
@@ -452,7 +492,7 @@ impl<'a> History<'a> {
     /// The first addition that counts, or the first one if none does.
     fn find_addition(&self, device: usize, state: &State) -> Option<usize> {
         let added_by = &state.added_by[device];
-        let counting = added_by.iter().find(|entry| !state.void.contains(entry));
+        let counting = added_by.iter().find(|entry| !state.void.contains(**entry));
         counting.or(added_by.first()).copied()
     }
 
@@ -540,11 +580,11 @@ impl<'a> History<'a> {
             if !seen.insert(device) {
                 continue;
             }
-            let takes_ground = |removal: &&usize| {
-                added.is_none_or(|added| !self.entries[**removal].before.contains(added))
+            let takes_ground = |removal: &usize| {
+                added.is_none_or(|added| !self.entries[*removal].before.contains(added))
             };
             if let Some(removal) = state.removed_by[device].iter().find(takes_ground) {
-                let entry = &self.entries[*removal];
+                let entry = &self.entries[removal];
                 return Some(DeviceRemoval {
                     removed_at: entry.entry.written_at,
                     removed_by: self.find_member(entry.author, state)?,
@@ -1280,18 +1320,39 @@ mod tests {
     }
 
     #[test]
+    fn sets_of_entries_may_differ_in_length() {
+        let set = |numbers: &[usize]| {
+            let mut entries = Entries::default();
+            numbers.iter().for_each(|number| entries.insert(*number));
+            entries
+        };
+        let entries = set(&[1, 63, 64, 200]);
+        assert_eq!(entries.iter().collect::<Vec<_>>(), [1, 63, 64, 200]);
+        assert!(entries.has_none_outside([&set(&[1, 63, 64]), &set(&[1, 200])]));
+        assert!(!entries.has_none_outside([&set(&[1, 63, 64]), &set(&[1])]));
+        assert!(!entries.has_none_outside([]));
+        assert!(set(&[]).is_empty() && !entries.is_empty());
+    }
+
+    #[test]
     fn many_entries_are_no_burden() {
-        // About 70 ms on a computer with an optimised build. The limit is
-        // generous: it only notices when the effort grows beyond all bounds.
-        let mut log = TestLog::with_devices(3);
-        let mut last = 2;
-        for number in 0..2000_u32 {
-            last = log.write((number % 2) as u8, &[last], removing(&[2]));
+        // About 40 and 110 ms on a computer with an optimised build. The limit
+        // is generous: it only notices when the effort grows beyond all bounds.
+        let harmless = |number: usize| ((number % 2) as u8, 2);
+        let against_the_inviter = |_| (1, 0);
+        let writers: [&dyn Fn(usize) -> (u8, u8); 2] = [&harmless, &against_the_inviter];
+        for write in writers {
+            let mut log = TestLog::with_devices(3);
+            let mut last = 2;
+            for number in 0..2000 {
+                let (author, target) = write(number);
+                last = log.write(author, &[last], removing(&[target]));
+            }
+            let log = log.log();
+            let start = std::time::Instant::now();
+            let access = DeviceLogRules::decide_access(&log, &RemovalDecisions::default());
+            assert_eq!(states(&access, 3)[1], ACTIVE);
+            assert!(start.elapsed().as_secs() < 20);
         }
-        let log = log.log();
-        let start = std::time::Instant::now();
-        let access = DeviceLogRules::decide_access(&log, &RemovalDecisions::default());
-        assert_eq!(states(&access, 3), [ACTIVE, ACTIVE, REMOVED]);
-        assert!(start.elapsed().as_secs() < 20);
     }
 }
