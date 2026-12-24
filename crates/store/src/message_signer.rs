@@ -1,0 +1,275 @@
+//! Signs what other devices must be able to check, and checks it.
+
+use ed25519_dalek::{Signer, SigningKey, VerifyingKey};
+use mentalibra_core::{
+    device_log::{JoinConsent, LogChange, LogEntry, Signature, SignedEntry, VerifiedEntry},
+    device_log_codec::DeviceLogCodec,
+};
+
+use crate::keys::Secret;
+
+/// Each kind of message starts differently, so that a signature is worth
+/// nothing anywhere else.
+const ENTRY_CONTEXT: &[u8] = b"mentalibra/device-log/1";
+const CONSENT_CONTEXT: &[u8] = b"mentalibra/join-consent/1";
+
+/// The entry is malformed, or a signature in it does not fit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InvalidEntry;
+
+/// Signs with the key that also proves the device's identity when it connects.
+#[derive(Debug)]
+pub struct MessageSigner;
+
+impl MessageSigner {
+    /// Signs an entry of this device. The result is checked like one from
+    /// another device, so that nothing is written that the others refuse.
+    pub fn sign_entry(
+        entry: &LogEntry,
+        endpoint_secret: &Secret,
+    ) -> Result<VerifiedEntry, InvalidEntry> {
+        let bytes = DeviceLogCodec::encode_entry(entry).ok_or(InvalidEntry)?;
+        let signature = sign(ENTRY_CONTEXT, &bytes, endpoint_secret);
+        Self::verify_entry(SignedEntry { bytes, signature })
+    }
+
+    /// Checks the form first, then the signature of the author and, for a new
+    /// device, its consent. Whether the entry counts is not decided here.
+    pub fn verify_entry(signed: SignedEntry) -> Result<VerifiedEntry, InvalidEntry> {
+        let entry = DeviceLogCodec::decode_entry(&signed.bytes).ok_or(InvalidEntry)?;
+        let is_signed = is_signed_by(
+            &entry.author,
+            ENTRY_CONTEXT,
+            &signed.bytes,
+            &signed.signature,
+        );
+        if !is_signed || !has_consent(&entry) {
+            return Err(InvalidEntry);
+        }
+        Ok(VerifiedEntry {
+            entry_id: DeviceLogCodec::identify(&signed.bytes),
+            entry,
+            signed,
+        })
+    }
+
+    /// The new device agrees to be added in exactly this way.
+    pub fn sign_consent(consent: &JoinConsent, endpoint_secret: &Secret) -> Signature {
+        let bytes = DeviceLogCodec::encode_consent(consent);
+        sign(CONSENT_CONTEXT, &bytes, endpoint_secret)
+    }
+}
+
+/// Only the addition of a device needs one.
+fn has_consent(entry: &LogEntry) -> bool {
+    let LogChange::DeviceAdded {
+        public_keys,
+        ownership,
+        consent,
+        ..
+    } = &entry.change
+    else {
+        return true;
+    };
+    let Some(household_anchor) = entry.household_anchor else {
+        return false;
+    };
+    let expected = JoinConsent {
+        household_anchor,
+        added_by: entry.author,
+        sealing_public_key: public_keys.sealing,
+        ownership: *ownership,
+    };
+    let bytes = DeviceLogCodec::encode_consent(&expected);
+    is_signed_by(&public_keys.endpoint, CONSENT_CONTEXT, &bytes, consent)
+}
+
+fn sign(context: &[u8], bytes: &[u8], secret: &Secret) -> Signature {
+    SigningKey::from_bytes(secret.expose())
+        .sign(&[context, bytes].concat())
+        .to_bytes()
+}
+
+fn is_signed_by(key: &[u8; 32], context: &[u8], bytes: &[u8], signature: &Signature) -> bool {
+    let Ok(key) = VerifyingKey::from_bytes(key) else {
+        return false;
+    };
+    let signature = ed25519_dalek::Signature::from_bytes(signature);
+    // The strict check refuses weak keys, for which a signature fits anything.
+    key.verify_strict(&[context, bytes].concat(), &signature)
+        .is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use mentalibra_core::{
+        device_log::{EntryId, Ownership},
+        household::{DeviceId, DevicePublicKeys, Timestamp},
+    };
+
+    use super::*;
+    use crate::keys::DeviceSecrets;
+
+    const HOUSEHOLD: EntryId = EntryId([1; 32]);
+
+    fn secrets(number: u8) -> DeviceSecrets {
+        DeviceSecrets {
+            endpoint: Secret::new([number; 32]),
+            sealing: Secret::new([number + 100; 32]),
+        }
+    }
+
+    fn public_keys(number: u8) -> DevicePublicKeys {
+        secrets(number).public_keys()
+    }
+
+    /// Device 1 writes it.
+    fn entry(change: LogChange) -> LogEntry {
+        LogEntry {
+            household_anchor: Some(HOUSEHOLD),
+            author: public_keys(1).endpoint,
+            parents: vec![HOUSEHOLD],
+            affects_access: true,
+            change,
+            written_at: Timestamp { unix_millis: 7 },
+        }
+    }
+
+    fn removal() -> LogEntry {
+        entry(LogChange::DevicesRemoved {
+            device_ids: vec![DeviceId::from_bytes([5; 16])],
+        })
+    }
+
+    fn consent() -> JoinConsent {
+        JoinConsent {
+            household_anchor: HOUSEHOLD,
+            added_by: public_keys(1).endpoint,
+            sealing_public_key: public_keys(2).sealing,
+            ownership: Ownership::OwnDevice,
+        }
+    }
+
+    /// Device 1 adds device 2, which agreed to `consent`.
+    fn addition(consent: Signature) -> LogEntry {
+        entry(LogChange::DeviceAdded {
+            device_name: "Tablet".into(),
+            public_keys: public_keys(2),
+            ownership: Ownership::OwnDevice,
+            consent,
+        })
+    }
+
+    fn sign_entry(entry: &LogEntry) -> Result<VerifiedEntry, InvalidEntry> {
+        MessageSigner::sign_entry(entry, &secrets(1).endpoint)
+    }
+
+    #[test]
+    fn signed_entry_is_accepted_and_keeps_its_bytes() {
+        let verified = sign_entry(&removal()).expect("it is valid");
+        assert_eq!(verified.entry, removal());
+        let again = MessageSigner::verify_entry(verified.signed.clone());
+        assert_eq!(again, Ok(verified.clone()));
+        let name = DeviceLogCodec::identify(&verified.signed.bytes);
+        assert_eq!(verified.entry_id, name);
+    }
+
+    #[test]
+    fn every_changed_byte_is_noticed() {
+        let consent = MessageSigner::sign_consent(&consent(), &secrets(2).endpoint);
+        for entry in [removal(), addition(consent)] {
+            let signed = sign_entry(&entry).expect("it is valid").signed;
+            for at in 0..signed.bytes.len() {
+                let mut changed = signed.clone();
+                changed.bytes[at] ^= 1;
+                assert_eq!(MessageSigner::verify_entry(changed), Err(InvalidEntry));
+            }
+            for at in 0..signed.signature.len() {
+                let mut changed = signed.clone();
+                changed.signature[at] ^= 1;
+                assert_eq!(MessageSigner::verify_entry(changed), Err(InvalidEntry));
+            }
+        }
+    }
+
+    #[test]
+    fn nobody_signs_for_another_device() {
+        let signed = MessageSigner::sign_entry(&removal(), &secrets(2).endpoint);
+        assert_eq!(signed, Err(InvalidEntry));
+    }
+
+    #[test]
+    fn weak_key_signs_nothing() {
+        // For this key, a signature of zeros would fit every message.
+        let mut weak = [0; 32];
+        weak[0] = 1;
+        let mut signature = [0; 64];
+        signature[0] = 1;
+        let mut entry = removal();
+        entry.author = weak;
+        let bytes = DeviceLogCodec::encode_entry(&entry).expect("a known change");
+        let signed = SignedEntry { bytes, signature };
+        assert_eq!(MessageSigner::verify_entry(signed), Err(InvalidEntry));
+    }
+
+    #[test]
+    fn signature_of_another_kind_of_message_is_refused() {
+        let bytes = DeviceLogCodec::encode_entry(&removal()).expect("a known change");
+        for context in [CONSENT_CONTEXT, b"mentalibra/family-key/1", b""] {
+            let signature = sign(context, &bytes, &secrets(1).endpoint);
+            let signed = SignedEntry {
+                bytes: bytes.clone(),
+                signature,
+            };
+            assert_eq!(MessageSigner::verify_entry(signed), Err(InvalidEntry));
+        }
+        let bytes = DeviceLogCodec::encode_consent(&consent());
+        let consent = sign(ENTRY_CONTEXT, &bytes, &secrets(2).endpoint);
+        assert_eq!(sign_entry(&addition(consent)), Err(InvalidEntry));
+    }
+
+    #[test]
+    fn new_device_must_agree_to_exactly_this() {
+        let sign = |consent: &JoinConsent, device| {
+            let consent = MessageSigner::sign_consent(consent, &secrets(device).endpoint);
+            sign_entry(&addition(consent))
+        };
+        assert!(sign(&consent(), 2).is_ok());
+        // Somebody else agreed for it.
+        assert_eq!(sign(&consent(), 1), Err(InvalidEntry));
+        let others = [
+            JoinConsent {
+                household_anchor: EntryId([9; 32]),
+                ..consent()
+            },
+            JoinConsent {
+                added_by: public_keys(3).endpoint,
+                ..consent()
+            },
+            JoinConsent {
+                sealing_public_key: public_keys(3).sealing,
+                ..consent()
+            },
+            JoinConsent {
+                ownership: Ownership::NewPerson,
+                ..consent()
+            },
+        ];
+        for other in others {
+            assert_eq!(sign(&other, 2), Err(InvalidEntry));
+        }
+    }
+
+    #[test]
+    fn unknown_change_is_checked_but_never_signed() {
+        let unknown = entry(LogChange::Unknown { kind: 99 });
+        assert_eq!(sign_entry(&unknown), Err(InvalidEntry));
+    }
+
+    #[test]
+    fn signatures_never_change() {
+        // Other apps must come to the same result.
+        assert_eq!(ENTRY_CONTEXT, b"mentalibra/device-log/1");
+        assert_eq!(CONSENT_CONTEXT, b"mentalibra/join-consent/1");
+    }
+}

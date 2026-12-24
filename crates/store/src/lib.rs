@@ -17,6 +17,7 @@ pub mod keyring_protector;
 pub mod keyring_store;
 pub mod keys;
 pub mod keystore_provider;
+pub mod message_signer;
 pub mod pin_key_deriver;
 pub mod save_error;
 pub mod secret_provider;

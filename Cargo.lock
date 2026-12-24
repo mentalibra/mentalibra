@@ -3369,8 +3369,11 @@ name = "mentalibra-core"
 version = "0.1.0"
 dependencies = [
  "automerge",
+ "hkdf",
  "jiff 1.1.1",
+ "postcard",
  "serde",
+ "sha2",
 ]
 
 [[package]]
