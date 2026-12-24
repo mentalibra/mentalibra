@@ -1,6 +1,8 @@
 <script lang="ts">
   import { pickLocale, t, type MessageKey } from "#lib/i18n.ts";
   import { current } from "./current-page.svelte.ts";
+  import DisputedRemovalView from "./DisputedRemovalView.svelte";
+  import { showDisputedRemovals, type DisputedRemoval } from "./disputes.ts";
   import Field from "./Field.svelte";
   import InvitationView from "./InvitationView.svelte";
   import { joinRequest } from "./join-request.svelte.ts";
@@ -26,6 +28,7 @@
   let notice = $state<MessageKey | null>(null);
   let busy = $state(false);
   let removalTarget = $state<string | null>(null);
+  let disputed = $state<DisputedRemoval[]>([]);
 
   function cancelRemoval() {
     removalTarget = null;
@@ -70,6 +73,12 @@
     }
   }
 
+  function showDecided(decided: DisputedRemoval[]) {
+    disputed = decided;
+    notice = "answerSaved";
+    void showDevices().then((shown) => (devices = shown));
+  }
+
   function finishInvitation(result: MessageKey) {
     invitation = null;
     personName = "";
@@ -78,6 +87,7 @@
 
   $effect(() => {
     void showDevices().then((shown) => (devices = shown));
+    void showDisputedRemovals().then((shown) => (disputed = shown));
   });
 </script>
 
@@ -159,6 +169,16 @@
         {t(locale, "invitePerson")}
       </button>
     </form>
+  {/if}
+
+  {#if disputed.length > 0}
+    <details>
+      <summary>{t(locale, "disputeAnswers")}</summary>
+      <p>{t(locale, "disputeAnswersIntro")}</p>
+      {#key disputed}
+        <DisputedRemovalView removals={disputed} ondecided={showDecided} />
+      {/key}
+    </details>
   {/if}
 
   <button

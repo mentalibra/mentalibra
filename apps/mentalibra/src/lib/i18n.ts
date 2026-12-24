@@ -183,8 +183,12 @@ export const messages = {
     removalCounts: "This counts. The removed devices stay out.",
     removalDoesNotCount: "This does not count.",
     saveAnswer: "Save answer",
+    answerSaved: "Answer saved.",
     answerNotSaved:
       "The answer could not be saved on this device. Check the free storage and try again.",
+    disputeAnswers: "Removals that contradicted each other",
+    disputeAnswersIntro:
+      "These answers count on this device. It may have taken them over from the device that let it in. You can change them.",
     deviceSince: "since",
     devicesTitle: "Devices",
     thisDeviceMark: "this device",
@@ -506,8 +510,12 @@ export const messages = {
     removalCounts: "Das gilt. Die entfernten Geräte bleiben draußen.",
     removalDoesNotCount: "Das gilt nicht.",
     saveAnswer: "Antwort speichern",
+    answerSaved: "Antwort gespeichert.",
     answerNotSaved:
       "Die Antwort konnte auf diesem Gerät nicht gespeichert werden. Prüfe den freien Speicherplatz und versuch es erneut.",
+    disputeAnswers: "Widersprüchliches Entfernen",
+    disputeAnswersIntro:
+      "Diese Antworten gelten auf diesem Gerät. Vielleicht hat es sie von dem Gerät übernommen, das es aufgenommen hat. Du kannst sie ändern.",
     deviceSince: "seit",
     devicesTitle: "Geräte",
     thisDeviceMark: "dieses Gerät",
