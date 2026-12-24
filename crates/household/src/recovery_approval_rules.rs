@@ -163,6 +163,80 @@ mod tests {
         ));
     }
 
+    /// The entry of the recovered device in the family area, changed.
+    fn with_entry(
+        approved: &ApprovedDevice,
+        change: impl FnOnce(&mut mentalibra_core::household::Device),
+    ) -> ApprovedDevice {
+        let mut changed = approved.clone();
+        let family = changed.documents.remove(0);
+        let household = HouseholdDocumentMapper::read_household(std::slice::from_ref(&family));
+        let mut entry = household
+            .devices
+            .into_iter()
+            .find(|device| device.device_id == approved.device_id)
+            .unwrap();
+        change(&mut entry);
+        changed.documents = vec![HouseholdDocumentMapper::write_device(family, &entry)];
+        changed
+    }
+
+    #[test]
+    fn an_entry_that_differs_from_the_device_is_refused() {
+        let (approved, keys, code, _) = approval();
+        let other_member = with_entry(&approved, |entry| {
+            entry.member_id = SecretProvider::draw_joining_ids().member_id;
+        });
+        let other_keys = with_entry(&approved, |entry| entry.public_keys.sealing = [9; 32]);
+        let removed = with_entry(&approved, |entry| {
+            entry.removal = Some(mentalibra_core::household::DeviceRemoval {
+                removed_at: Timestamp { unix_millis: 8 },
+                removed_by: entry.member_id,
+            });
+        });
+        for changed in [other_member, other_keys, removed] {
+            assert!(!RecoveryApprovalRules::check_approval(
+                &changed, &keys, &code
+            ));
+        }
+    }
+
+    #[test]
+    fn a_sheet_confirmed_after_the_rotation_opens_with_its_own_wrapping() {
+        let (mut approved, keys, _, _) = approval();
+        let family = approved.documents.remove(0);
+        let household = HouseholdDocumentMapper::read_household(std::slice::from_ref(&family));
+        let author = household
+            .devices
+            .iter()
+            .find(|device| device.joined_with_sheet.is_none())
+            .unwrap()
+            .device_id;
+        let area_id = approved.family_key.area_id;
+        let new_key = SecretProvider::draw_rotated_key(area_id, approved.family_key.version + 1);
+        let update = FamilyKeyUpdateFactory::create(author, &new_key, &household).unwrap();
+        assert!(
+            update.recovery.is_some(),
+            "the update wraps for the old sheet"
+        );
+        let family = HouseholdDocumentMapper::write_family_key_update(family, &update);
+        // Afterwards another sheet is confirmed for the new key.
+        let digits = SecretProvider::draw_recovery_digits();
+        let new_code = crate::recovery_code_factory::RecoveryCodeFactory::create(digits.as_slice());
+        let new_sheet = mentalibra_store::key_wrapper::KeyWrapper::wrap_with_recovery_code(
+            &new_code,
+            &new_key,
+            Timestamp { unix_millis: 9 },
+        );
+        approved.documents = vec![HouseholdDocumentMapper::write_recovery_wrap(
+            family, &new_sheet,
+        )];
+        approved.family_key = new_key;
+        assert!(RecoveryApprovalRules::check_approval(
+            &approved, &keys, &new_code
+        ));
+    }
+
     #[test]
     fn after_a_rotation_the_sheet_opens_the_new_key_from_the_update() {
         let (mut approved, keys, code, _) = approval();

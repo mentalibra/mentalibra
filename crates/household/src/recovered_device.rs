@@ -272,6 +272,45 @@ mod tests {
         assert!(matches!(admission, Admission::Admitted(..)));
     }
 
+    fn family_area_file(device: &TestDevice, session: &Session) -> std::path::PathBuf {
+        let area_id = session.read_locked_keyring().family_key.area_id;
+        device
+            .folder
+            .path()
+            .join("areas")
+            .join(format!("{area_id}.area"))
+    }
+
+    #[test]
+    fn a_damaged_file_does_not_matter_while_nothing_failed() {
+        let (device, session, sheet) = locked_household();
+        let admitter = admitter(&device, &session);
+        fs::write(family_area_file(&device, &session), b"damaged").unwrap();
+        let admission = admitter.admit(&request(), &sheet.proof_public_key);
+        assert!(matches!(admission, Admission::Admitted(..)), "saved anew");
+    }
+
+    #[test]
+    fn after_a_failed_save_a_damaged_file_keeps_everyone_out() {
+        let (device, session, sheet) = locked_household();
+        let admitter = admitter(&device, &session);
+        let areas = device.folder.path().join("areas");
+        let moved = device.folder.path().join("moved");
+        fs::rename(&areas, &moved).unwrap();
+        fs::write(&areas, b"in the way").unwrap();
+        let admission = admitter.admit(&request(), &sheet.proof_public_key);
+        assert!(matches!(admission, Admission::Refused));
+
+        fs::remove_file(&areas).unwrap();
+        fs::rename(&moved, &areas).unwrap();
+        fs::write(family_area_file(&device, &session), b"damaged").unwrap();
+        let admission = admitter.admit(&request(), &sheet.proof_public_key);
+        assert!(
+            matches!(admission, Admission::Refused),
+            "the disk is not clear yet"
+        );
+    }
+
     #[test]
     fn the_sealed_approval_holds_only_the_saved_family_area() {
         use mentalibra_store::keys::JoinApproval;

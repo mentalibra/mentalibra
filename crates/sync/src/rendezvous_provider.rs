@@ -1052,6 +1052,85 @@ mod tests {
         }
 
         #[test]
+        fn a_recovering_device_waits_twenty_minutes() {
+            assert_eq!(RECOVERY_WAIT, Duration::from_secs(20 * 60));
+        }
+
+        #[test]
+        fn a_newer_wait_ends_the_one_before() {
+            let (_, recovering) = loopback_devices();
+            let first = wait(&recovering, &[]);
+            let second = wait(&recovering, &[]);
+            next(&second.gave_up);
+            std::thread::sleep(Duration::from_millis(300));
+            assert!(first.gave_up.try_recv().is_err());
+        }
+
+        #[test]
+        fn a_wait_after_a_stop_leaves_the_one_before_ended() {
+            let (_, recovering) = loopback_devices();
+            let first = wait(&recovering, &[]);
+            recovering.stop_waiting();
+            let second = wait(&recovering, &[]);
+            next(&second.gave_up);
+            std::thread::sleep(Duration::from_millis(300));
+            assert!(first.gave_up.try_recv().is_err());
+        }
+
+        /// Runs `until_stale` on a call that ends after `ends_after`, or never.
+        fn run_until_stale(
+            ends_after: Option<Duration>,
+            limit: Duration,
+            current: bool,
+        ) -> (Option<()>, Duration) {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                let started = Instant::now();
+                let call = async move {
+                    match ends_after {
+                        Some(after) => sleep(after).await,
+                        None => std::future::pending::<()>().await,
+                    }
+                    Some(())
+                };
+                let outcome = timeout(
+                    Duration::from_secs(3),
+                    until_stale(call, started + limit, &|| current),
+                )
+                .await
+                .expect("until_stale must end on its own");
+                (outcome, started.elapsed())
+            })
+        }
+
+        #[test]
+        fn a_call_that_ends_in_time_counts() {
+            let (outcome, _) = run_until_stale(
+                Some(Duration::from_millis(350)),
+                Duration::from_secs(1),
+                true,
+            );
+            assert_eq!(outcome, Some(()));
+        }
+
+        #[test]
+        fn a_call_is_broken_off_at_its_limit() {
+            let (outcome, took) = run_until_stale(None, Duration::from_millis(350), true);
+            assert_eq!(outcome, None);
+            assert!(took >= Duration::from_millis(350), "{took:?}");
+        }
+
+        #[test]
+        fn a_stale_call_is_broken_off_at_once() {
+            let (outcome, took) = run_until_stale(None, Duration::from_secs(2), false);
+            assert_eq!(outcome, None);
+            assert!(took < Duration::from_millis(500), "{took:?}");
+        }
+
+        #[test]
         fn the_device_gives_up_after_its_time() {
             let (_, recovering) = loopback_devices();
             let waiting = wait(&recovering, &[]);

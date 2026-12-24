@@ -587,6 +587,15 @@ mod tests {
         }
 
         #[test]
+        fn a_new_sheet_is_advised_only_without_a_valid_one() {
+            let (device, session) = founded();
+            assert!(recovery(&device, &session).advise_new_sheet());
+            let (household, _new) = devices_with(false);
+            assert!(!household.page.advise_new_sheet());
+            assert!(format!("{:?}", household.page).starts_with("RecoveryInteractors"));
+        }
+
+        #[test]
         fn today_tells_once_that_a_device_joined_with_the_sheet() {
             use crate::recovery_notice_interactors::RecoveryNoticeInteractors;
 
