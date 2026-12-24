@@ -1355,6 +1355,34 @@ mod tests {
     }
 
     #[test]
+    fn a_key_that_is_in_use_is_not_saved_again() {
+        let (phone, _, robin) = trio();
+        phone.remove(robin.device_id());
+        let read = || std::fs::read(phone.device.folder.path().join("keyring")).unwrap();
+        let before = read();
+        phone.rotation().run();
+        assert!(before == read(), "every write looks different");
+    }
+
+    #[test]
+    fn a_key_that_does_not_open_stays_unreplaced_during_a_dispute() {
+        let (phone, laptop, robin) = trio();
+        phone.remove(robin.device_id());
+        robin.remove(phone.device_id());
+        laptop.hear_from(&phone);
+        laptop.hear_from(&robin);
+        write_update(&laptop, laptop.device_id(), |update| {
+            for (_, wrapped) in &mut update.devices {
+                wrapped.ciphertext[0] ^= 1;
+            }
+        });
+        laptop.rotation().run();
+        assert_eq!(version_of(&laptop), 1);
+        let unusable = SyncNotice::UnusableKey(laptop.device_id());
+        assert!(laptop.notices.list().contains(&unusable));
+    }
+
+    #[test]
     fn devices_in_sync_do_not_call_each_other_again() {
         let (phone, laptop, _) = trio();
         for home in [&phone, &laptop] {
@@ -1394,6 +1422,28 @@ mod tests {
                 .iter()
                 .all(|notice| *notice == SyncNotice::UnusableKey(robin.device_id()))
         );
+    }
+
+    #[test]
+    fn a_guest_that_was_removed_does_not_know_the_key_afterwards() {
+        let (phone, laptop, robin) = trio();
+        // Everybody gets a key, and Robin keeps the update for later.
+        write_update(&robin, robin.device_id(), |_| {});
+        robin.sync_until(|| uses_same_key(&phone, &robin) && uses_same_key(&laptop, &robin));
+        let guest = phone.invite(
+            loopback_peers(1).remove(0),
+            HouseholdInvitationPurpose::OwnDevice,
+        );
+        let known_to_guest = guest.session.read_locked_keyring().family_key;
+        phone.remove(guest.device_id());
+        // The same devices as before the guest came.
+        for home in [&phone, &laptop, &robin] {
+            home.note_for_family("after the guest");
+        }
+        phone.sync_until(|| uses_same_key(&phone, &robin) && uses_same_key(&laptop, &robin));
+        let key = phone.session.read_locked_keyring().family_key;
+        assert_ne!(key.secret.expose(), known_to_guest.secret.expose());
+        assert_eq!(key.version, 5);
     }
 
     #[test]

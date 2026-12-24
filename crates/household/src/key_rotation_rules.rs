@@ -3,7 +3,9 @@
 use std::{cmp::Reverse, collections::BTreeSet};
 
 use mentalibra_core::{
-    device_log::{DeviceAccess, DeviceState, HouseholdAccess, LogChange, LogSheet},
+    device_log::{
+        DeviceAccess, DeviceLog, DeviceState, EntryId, HouseholdAccess, LogChange, LogSheet,
+    },
     device_log_order::DeviceLogOrder,
     household::{AreaId, DeviceId, FamilyKeyUpdate, VerifiedKeyUpdate, WrappedKey},
     log_identifiers::LogIdentifiers,
@@ -121,6 +123,8 @@ impl KeyRotationRules {
 ///
 /// - Its author is active, and counted the entries it knew correctly.
 /// - It reaches exactly these recipients.
+/// - Its author knew every removal. Otherwise a device that came and went
+///   since would still know the key.
 fn fits(update: &FamilyKeyUpdate, known: &KnownDevices, recipients: &KeyRecipients) -> bool {
     let author = LogIdentifiers::device_id(&update.author);
     if update.household_anchor != known.log.household_anchor || !is_active(&known.access, author) {
@@ -129,7 +133,16 @@ fn fits(update: &FamilyKeyUpdate, known: &KnownDevices, recipients: &KeyRecipien
     let Some(history) = DeviceLogOrder::collect_history(&known.log, &update.parents) else {
         return false;
     };
-    usize::try_from(update.version) == Ok(history.len()) && reaches_exactly(update, recipients)
+    usize::try_from(update.version) == Ok(history.len())
+        && knows_every_removal(&history, &known.log)
+        && reaches_exactly(update, recipients)
+}
+
+fn knows_every_removal(history: &BTreeSet<EntryId>, log: &DeviceLog) -> bool {
+    log.entries
+        .iter()
+        .filter(|(_, entry)| matches!(entry.entry.change, LogChange::DevicesRemoved { .. }))
+        .all(|(entry_id, _)| history.contains(entry_id))
 }
 
 fn reaches_exactly(update: &FamilyKeyUpdate, recipients: &KeyRecipients) -> bool {
@@ -173,7 +186,7 @@ fn is_active(access: &HouseholdAccess, device_id: DeviceId) -> bool {
 #[cfg(test)]
 mod tests {
     use mentalibra_core::{
-        device_log::{DeviceLog, EntryId, Ownership, RemovalDecisions},
+        device_log::{Ownership, RemovalDecisions},
         device_log_merge::DeviceLogMerge,
         device_log_rules::DeviceLogRules,
         family_key_update_codec::FamilyKeyUpdateCodec,
@@ -383,6 +396,25 @@ mod tests {
         for wrong in [one_less, one_more, without_sheet, other_sheet] {
             assert_eq!(household.decide(0, &[wrong]), KeyStep::Reissue);
         }
+    }
+
+    #[test]
+    fn a_device_that_came_and_went_does_not_bring_back_an_older_key() {
+        let mut household = Household::new();
+        household.remove(0, 2);
+        let before = household.update(1);
+        let guest = SecretProvider::draw_device_secrets();
+        household.log = add_to_log(
+            &household.log,
+            &household.devices[0],
+            &guest,
+            Ownership::NewPerson,
+        );
+        household.log = remove_from_log(&household.log, &household.devices[0], &[id_of(&guest)]);
+        // The recipients are the same as before, but the guest got that key.
+        assert_eq!(household.decide(0, &[before]), KeyStep::Reissue);
+        let after = [household.update(1)];
+        assert!(matches!(household.decide(0, &after), KeyStep::Adopt(_)));
     }
 
     #[test]
