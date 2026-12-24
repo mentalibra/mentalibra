@@ -1,5 +1,6 @@
 //! What the app can do with a household. Knows nothing about the UI.
 
+pub mod area_access_interactors;
 pub mod area_changes;
 mod check_digit;
 pub mod clock_provider;
@@ -44,4 +45,10 @@ pub mod sheet_layout;
 pub mod sync_interactors;
 pub mod sync_queue;
 pub mod sync_rules;
+mod vault_entry;
+pub mod vault_interactors;
+mod vault_key;
+mod vault_rules;
+#[cfg(test)]
+mod vault_tests;
 pub mod waiting_request;

@@ -76,7 +76,12 @@ impl HouseholdDocumentMapper {
         private
     }
 
-    /// Reads the household from its family document, ignoring private ones.
+    /// The empty, device-local vault document.
+    pub fn write_vault_document(area_id: AreaId) -> AreaDocument {
+        create_area(area_id, schema::KIND_VAULT)
+    }
+
+    /// Reads the household from its family document, ignoring other areas.
     ///
     /// Entries that lack a required value are left out.
     ///
@@ -171,13 +176,16 @@ pub(crate) fn area_id_in(document: &AutoCommit) -> Option<AreaId> {
     let area_id = AreaId::parse(&text(document, &ROOT, schema::AREA_ID)?)?;
     let readable = match text(document, &ROOT, schema::KIND)?.as_str() {
         schema::KIND_FAMILY => household_in(document).is_some(),
-        schema::KIND_PRIVATE => true,
+        schema::KIND_PRIVATE | schema::KIND_VAULT => true,
         _ => false,
     };
     readable.then_some(area_id)
 }
 
 fn household_in(document: &AutoCommit) -> Option<Household> {
+    if text(document, &ROOT, schema::KIND).as_deref() == Some(schema::KIND_VAULT) {
+        return None;
+    }
     let household = child(document, &ROOT, schema::HOUSEHOLD)?;
     Some(Household {
         household_id: HouseholdId::parse(&text(document, &household, schema::ID)?)?,

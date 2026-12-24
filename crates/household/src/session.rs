@@ -3,7 +3,7 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use mentalibra_core::household::{AreaDocument, AreaId};
-use mentalibra_store::keys::{AreaKey, KeyedArea, Keyring};
+use mentalibra_store::keys::{AreaKey, KeyedArea, Keyring, PinAttemptRecord};
 
 /// An unlocked household.
 #[derive(Debug)]
@@ -34,8 +34,27 @@ impl OpenHousehold {
 /// same household, so that all interactions see each other's changes.
 #[derive(Debug, Clone, Default)]
 pub struct Session {
-    state: Arc<Mutex<State>>,
+    state: Arc<Mutex<SessionState>>,
     saving: Arc<Mutex<()>>,
+}
+
+#[derive(Debug, Default)]
+struct SessionState {
+    household: State,
+    open_vault: Option<KeyedArea>,
+    lock_generation: u64,
+    vault_access_blocked: bool,
+}
+
+impl SessionState {
+    fn forget_vault(&mut self) {
+        self.lock_generation = self.lock_generation.wrapping_add(1);
+        self.open_vault = None;
+    }
+
+    fn is_private_area_open(&self) -> bool {
+        matches!(&self.household, State::Open(open) if open.area_keys.len() > 1)
+    }
 }
 
 /// What this device can read without the app PIN.
@@ -58,7 +77,9 @@ impl Session {
     /// Keeps the household until the app PIN opens it. The family area is
     /// there for syncing in the meantime, never for the pages.
     pub fn hold_locked_household(&self, keyring: Keyring, family_area: Option<AreaDocument>) {
-        *self.state() = State::Locked(LockedHousehold {
+        let mut state = self.state();
+        state.forget_vault();
+        state.household = State::Locked(LockedHousehold {
             keyring,
             documents: family_area.into_iter().collect(),
         });
@@ -69,7 +90,7 @@ impl Session {
     /// # Panics
     /// If no keyring is held yet.
     pub fn read_locked_keyring(&self) -> Keyring {
-        match &*self.state() {
+        match &self.state().household {
             State::Locked(LockedHousehold { keyring, .. })
             | State::Open(OpenHousehold { keyring, .. }) => keyring.clone(),
             State::Empty => panic!("the keyring is loaded at the start"),
@@ -78,7 +99,9 @@ impl Session {
 
     /// Opens the household.
     pub fn open_session(&self, household: OpenHousehold) {
-        *self.state() = State::Open(household);
+        let mut state = self.state();
+        state.forget_vault();
+        state.household = State::Open(household);
     }
 
     /// A copy of the open household. Changes to it count once they are merged
@@ -87,21 +110,24 @@ impl Session {
     /// # Panics
     /// If the household is still locked.
     pub fn read_open_household(&self) -> OpenHousehold {
-        copy_household(open_household(&mut self.state()))
+        copy_household(open_household(&mut self.state().household))
     }
 
     /// A copy of what may be synced right now: every open area, or only the
     /// family area while the app is locked. `None` without a household.
     pub fn read_syncable_household(&self) -> Option<OpenHousehold> {
-        match &mut *self.state() {
-            State::Open(open) => Some(copy_household(open)),
-            State::Locked(LockedHousehold { keyring, documents }) => Some(OpenHousehold {
+        let mut syncable = match &mut self.state().household {
+            State::Open(open) => copy_household(open),
+            State::Locked(LockedHousehold { keyring, documents }) => OpenHousehold {
                 keyring: keyring.clone(),
                 area_keys: vec![keyring.family_key.clone()],
                 documents: vec![copy_area(documents.first_mut()?)],
-            }),
-            State::Empty => None,
-        }
+            },
+            State::Empty => return None,
+        };
+        syncable.keyring.vault = None;
+        syncable.keyring.vault_attempts = PinAttemptRecord::default();
+        Some(syncable)
     }
 
     /// Replaces an open area with what `change` makes of it, without letting
@@ -113,7 +139,7 @@ impl Session {
         change: impl FnOnce(AreaDocument) -> AreaDocument,
     ) -> Option<AreaDocument> {
         let mut state = self.state();
-        let open_areas = match &mut *state {
+        let open_areas = match &mut state.household {
             State::Open(open) => open.documents.as_mut_slice(),
             State::Locked(locked) => locked.documents.as_mut_slice(),
             State::Empty => &mut [],
@@ -134,7 +160,7 @@ impl Session {
     /// # Panics
     /// If no keyring is held yet.
     pub fn replace_keyring(&self, keyring: Keyring) {
-        match &mut *self.state() {
+        match &mut self.state().household {
             State::Locked(LockedHousehold { keyring: held, .. })
             | State::Open(OpenHousehold { keyring: held, .. }) => {
                 *held = keyring;
@@ -149,7 +175,7 @@ impl Session {
     /// If the household is still locked.
     pub fn open_private_area(&self, area: KeyedArea) {
         let mut state = self.state();
-        let open = open_household(&mut state);
+        let open = open_household(&mut state.household);
         let area_id = area.key.area_id;
         open.area_keys.retain(|key| key.area_id != area_id);
         open.documents
@@ -161,7 +187,7 @@ impl Session {
     /// Installs the saved family document and its active key together.
     pub fn install_family_area(&self, keyring: Keyring, area: AreaDocument) {
         let mut state = self.state();
-        match &mut *state {
+        match &mut state.household {
             State::Locked(locked) => {
                 locked.keyring = keyring;
                 locked.documents = vec![area];
@@ -182,7 +208,9 @@ impl Session {
     /// Drops every area but the family area, keys included. Does nothing
     /// while the household is locked.
     pub fn forget_private_area(&self) {
-        if let State::Open(open) = &mut *self.state() {
+        let mut state = self.state();
+        state.forget_vault();
+        if let State::Open(open) = &mut state.household {
             let family = open.keyring.family_key.area_id;
             // Dropping a key overwrites its secret.
             open.area_keys.retain(|key| key.area_id == family);
@@ -192,20 +220,58 @@ impl Session {
 
     /// Whether more than the family area is open.
     pub fn is_private_area_open(&self) -> bool {
-        match &*self.state() {
-            State::Open(open) => open.area_keys.len() > 1,
-            State::Empty | State::Locked(_) => false,
+        self.state().is_private_area_open()
+    }
+
+    pub fn lock_generation(&self) -> u64 {
+        self.state().lock_generation
+    }
+
+    /// Installs the vault only while the private area stays open and no
+    /// lock has intervened since this interaction started.
+    pub fn open_vault(&self, area: KeyedArea, generation: u64) -> bool {
+        let mut state = self.state();
+        if state.lock_generation != generation || !state.is_private_area_open() {
+            return false;
         }
+        state.open_vault = Some(area);
+        true
+    }
+
+    pub fn forget_vault(&self) {
+        self.state().forget_vault();
+    }
+
+    pub fn is_vault_open(&self) -> bool {
+        self.state().open_vault.is_some()
+    }
+
+    pub(crate) fn has_vault(&self) -> bool {
+        match &self.state().household {
+            State::Open(open) => open.keyring.vault.is_some(),
+            State::Locked(locked) => locked.keyring.vault.is_some(),
+            State::Empty => false,
+        }
+    }
+
+    pub(crate) fn block_vault_access(&self) {
+        let mut state = self.state();
+        state.vault_access_blocked = true;
+        state.forget_vault();
+    }
+
+    pub(crate) fn vault_access_blocked(&self) -> bool {
+        self.state().vault_access_blocked
     }
 
     /// Whether the household is unlocked.
     pub fn is_open(&self) -> bool {
-        matches!(*self.state(), State::Open(_))
+        matches!(self.state().household, State::Open(_))
     }
 
     /// The state stays consistent even if an interaction panicked: it is only
     /// ever replaced as a whole.
-    fn state(&self) -> MutexGuard<'_, State> {
+    fn state(&self) -> MutexGuard<'_, SessionState> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }

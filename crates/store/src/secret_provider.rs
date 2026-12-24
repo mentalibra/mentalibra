@@ -8,7 +8,9 @@ use mentalibra_core::household::{
 
 use crate::keys::{
     AreaKey, DeviceSecrets, HouseholdInvitationSecret, NewHouseholdKeys, PinParameters, Secret,
+    VaultSecrets,
 };
+use crate::pin_key_deriver::{PIN_ITERATIONS, PIN_LANES, PIN_MEMORY_KIB};
 
 /// Version of an area's first key.
 const FIRST_KEY_VERSION: u32 = 1;
@@ -21,6 +23,14 @@ const RECOVERY_DIGITS: usize = 75;
 pub struct SecretProvider;
 
 impl SecretProvider {
+    /// An independent area key and salt for a new vault.
+    pub fn draw_vault_secrets() -> VaultSecrets {
+        VaultSecrets {
+            area_key: draw_area_key(AreaId::from_bytes(draw_bytes())),
+            pin_parameters: Self::draw_pin_parameters(),
+        }
+    }
+
     /// New identifiers and keys for a household, its first member and device.
     pub fn draw_new_household_keys() -> NewHouseholdKeys {
         let device_secrets = Self::draw_device_secrets();
@@ -76,9 +86,9 @@ impl SecretProvider {
     pub fn draw_pin_parameters() -> PinParameters {
         PinParameters {
             salt: draw_bytes(),
-            memory_kib: 64 * 1024,
-            iterations: 3,
-            lanes: 4,
+            memory_kib: PIN_MEMORY_KIB,
+            iterations: PIN_ITERATIONS,
+            lanes: PIN_LANES,
         }
     }
 

@@ -75,4 +75,8 @@ pub enum InputProblem {
     MemberNameMissing,
     DeviceNameMissing,
     PinTooShort,
+    PasswordTooShort,
+    VaultLossNotConfirmed,
+    PrivateAreaLocked,
+    VaultAlreadyExists,
 }

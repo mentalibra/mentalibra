@@ -23,14 +23,18 @@ type Timers = {
 };
 
 /**
- * Calls `lock` once nothing was typed or tapped for `IDLE_MILLIS`, and at
+ * Calls `lock` once nothing was typed or tapped for `idleMillis`, and at
  * once when the app is hidden. `activity` restarts the wait.
  */
-export function createAutoLock(lock: () => void, timers: Timers) {
+export function createAutoLock(
+  lock: () => void,
+  timers: Timers,
+  idleMillis = IDLE_MILLIS,
+) {
   let timer: number | undefined;
   const restart = () => {
     if (timer !== undefined) timers.clearTimeout(timer);
-    timer = timers.setTimeout(lock, IDLE_MILLIS);
+    timer = timers.setTimeout(lock, idleMillis);
   };
   return {
     activity: restart,

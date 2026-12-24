@@ -29,6 +29,7 @@ pub(crate) const AREA_ID: &str = "area_id";
 pub(crate) const KIND: &str = "kind";
 pub(crate) const KIND_FAMILY: &str = "family";
 pub(crate) const KIND_PRIVATE: &str = "private";
+pub(crate) const KIND_VAULT: &str = "vault";
 
 pub(crate) const HOUSEHOLD: &str = "household";
 pub(crate) const MEMBERS: &str = "members";

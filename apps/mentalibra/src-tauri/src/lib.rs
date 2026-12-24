@@ -13,6 +13,7 @@ mod scan_spike;
 mod setup;
 mod sync;
 mod sync_spike;
+mod vault;
 mod wake_spike;
 
 /// Basic information for the UI.
@@ -73,6 +74,10 @@ pub fn run() {
             sync_spike::sync_spike_status,
             sync_spike::sync_spike_set_entry,
             sync_spike::sync_spike_sync,
+            vault::lock_vault,
+            vault::open_vault,
+            vault::set_up_vault,
+            vault::vault_status,
             wake_spike::wake_spike_send
         ])
         .run(tauri::generate_context!())
