@@ -21,6 +21,7 @@ use crate::{
     device_factory::DeviceFactory,
     join_rules::{HouseholdFit, JoinRules},
     session::Session,
+    sync_notices::SyncNotices,
     sync_queue::SyncQueue,
 };
 
@@ -43,10 +44,20 @@ pub struct RecoveredDevice {
 }
 
 impl RecoveredDevice {
-    pub fn new(folder: &Path, session: Session, sync_queue: SyncQueue) -> Self {
+    pub fn new(
+        folder: &Path,
+        session: Session,
+        sync_queue: SyncQueue,
+        notices: SyncNotices,
+    ) -> Self {
         let areas = AreaStore::new(HouseholdFileProvider::new(folder));
         Self {
-            area_changes: Arc::new(AreaChanges::new(session.clone(), areas, sync_queue)),
+            area_changes: Arc::new(AreaChanges::new(
+                session.clone(),
+                areas,
+                sync_queue,
+                notices,
+            )),
             session,
             unclear: Arc::default(),
         }
@@ -136,6 +147,7 @@ pub(crate) mod test_data {
             device.folder.path(),
             session,
             unheard_queue(),
+            SyncNotices::default(),
             mentalibra_sync::rendezvous_provider::RendezvousProvider::new(),
             crate::pending_join_approval::PendingJoinApproval::default(),
             std::sync::Arc::new(|_| {}),
@@ -192,7 +204,12 @@ mod tests {
     }
 
     fn admitter(device: &TestDevice, session: &Session) -> RecoveredDevice {
-        RecoveredDevice::new(device.folder.path(), session.clone(), unheard_queue())
+        RecoveredDevice::new(
+            device.folder.path(),
+            session.clone(),
+            unheard_queue(),
+            SyncNotices::default(),
+        )
     }
 
     #[test]

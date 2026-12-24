@@ -192,6 +192,7 @@ pub(crate) mod test_data {
     use crate::{
         pairing_interactors::{PairingInteractors, PairingListeners},
         private_interactors::PrivateInteractors,
+        sync_notices::SyncNotices,
         sync_queue::{SyncPauses, SyncQueue},
     };
 
@@ -245,6 +246,7 @@ pub(crate) mod test_data {
                 session.clone(),
                 rendezvous,
                 unheard_queue(),
+                SyncNotices::default(),
                 listeners,
             )
         }

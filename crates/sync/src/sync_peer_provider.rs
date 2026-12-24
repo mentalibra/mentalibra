@@ -40,6 +40,16 @@ const EXCHANGE_TIME: Duration = Duration::from_secs(120);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NotReachable;
 
+/// What an exchange with another device brought.
+#[derive(Debug, Default)]
+pub struct ExchangedAreas {
+    /// The areas the other device changed.
+    pub changed: Vec<KeyedArea>,
+    /// Areas whose history contradicts the one of the other device. Nothing
+    /// was taken over from there.
+    pub split: Vec<AreaId>,
+}
+
 /// A device that wants to sync. Nothing was exchanged yet; dropping it turns
 /// the device away.
 #[derive(Debug)]
@@ -130,13 +140,12 @@ impl SyncPeerProvider {
         });
     }
 
-    /// Syncs the areas with a device that listens. Returns those that the
-    /// other device changed.
+    /// Syncs the areas with a device that listens.
     pub fn exchange_areas(
         &self,
         endpoint_key: &[u8; 32],
         areas: Vec<KeyedArea>,
-    ) -> Result<Vec<KeyedArea>, NotReachable> {
+    ) -> Result<ExchangedAreas, NotReachable> {
         let current = self.current().clone();
         let endpoint_key = *endpoint_key;
         let reach_time = self.network.wait_at_most(REACH_TIME);
@@ -150,32 +159,32 @@ impl SyncPeerProvider {
                 };
                 let connection = timeout(reach_time, connecting).await.ok()??;
                 let exchange = call(&connection, areas);
-                let changed = timeout(exchange_time, exchange).await.ok()?.ok()?;
+                let exchanged = timeout(exchange_time, exchange).await.ok()?.ok()?;
                 connection.close(0u32.into(), b"synced");
-                Some(changed)
+                Some(exchanged)
             })
             .ok_or(NotReachable)
     }
 
-    /// The other side of [`SyncPeerProvider::exchange_areas`]. Returns the
-    /// areas the other device changed, none if the connection broke.
+    /// The other side of [`SyncPeerProvider::exchange_areas`]. Fails if the
+    /// connection broke.
     pub fn answer_exchange(
         &self,
         connection: SyncConnection,
         areas: Vec<KeyedArea>,
-    ) -> Vec<KeyedArea> {
+    ) -> Result<ExchangedAreas, NotReachable> {
         let reach_time = self.network.wait_at_most(REACH_TIME);
         let exchange_time = self.network.wait_at_most(EXCHANGE_TIME);
         self.background
             .run(async move {
                 let exchange = answer(&connection.connection, areas);
-                let changed = timeout(exchange_time, exchange).await.ok()?.ok()?;
+                let exchanged = timeout(exchange_time, exchange).await.ok()?.ok()?;
                 // The calling device closes the connection once it has read
                 // everything.
                 let _ = timeout(reach_time, connection.connection.closed()).await;
-                Some(changed)
+                Some(exchanged)
             })
-            .unwrap_or_default()
+            .ok_or(NotReachable)
     }
 
     fn current(&self) -> MutexGuard<'_, Arc<CurrentEndpoint>> {
@@ -224,29 +233,29 @@ async fn receive(incoming: Incoming, listener: ConnectionListener) {
     let _ = tokio::task::spawn_blocking(move || listener(connection)).await;
 }
 
-async fn call(connection: &Connection, areas: Vec<KeyedArea>) -> Result<Vec<KeyedArea>, SyncError> {
+async fn call(connection: &Connection, areas: Vec<KeyedArea>) -> Result<ExchangedAreas, SyncError> {
     let (mut send, mut receive) = connection.open_bi().await.map_err(broken)?;
     write_area_ids(&mut send, &areas).await?;
     let shared = read_area_ids(&mut receive).await?;
     let areas = keep_shared(areas, &shared);
-    let changed = sync_each(Role::Initiator, areas, &mut receive, &mut send).await?;
+    let exchanged = sync_each(Role::Initiator, areas, &mut receive, &mut send).await?;
     send.finish().map_err(broken)?;
     // Their end of the stream says that our last frame has arrived.
     receive.read_to_end(0).await.map_err(broken)?;
-    Ok(changed)
+    Ok(exchanged)
 }
 
 async fn answer(
     connection: &Connection,
     areas: Vec<KeyedArea>,
-) -> Result<Vec<KeyedArea>, SyncError> {
+) -> Result<ExchangedAreas, SyncError> {
     let (mut send, mut receive) = connection.accept_bi().await.map_err(broken)?;
     let offered = read_area_ids(&mut receive).await?;
     let areas = keep_shared(areas, &offered);
     write_area_ids(&mut send, &areas).await?;
-    let changed = sync_each(Role::Responder, areas, &mut receive, &mut send).await?;
+    let exchanged = sync_each(Role::Responder, areas, &mut receive, &mut send).await?;
     send.finish().map_err(broken)?;
-    Ok(changed)
+    Ok(exchanged)
 }
 
 /// The areas both sides allow, in the same order on both sides.
@@ -261,23 +270,25 @@ async fn sync_each(
     areas: Vec<KeyedArea>,
     receive: &mut RecvStream,
     send: &mut SendStream,
-) -> Result<Vec<KeyedArea>, SyncError> {
-    let mut changed = Vec::new();
+) -> Result<ExchangedAreas, SyncError> {
+    let mut exchanged = ExchangedAreas::default();
     for KeyedArea { document, key } in areas {
         let area_id = document.area_id;
         let document = Mutex::new(document.document);
         let outcome = sync_over(&document, role, SyncSession::new(), receive, send).await?;
-        if outcome.changed {
+        if outcome.is_split {
+            exchanged.split.push(area_id);
+        } else if outcome.changed {
             let document = document
                 .into_inner()
                 .unwrap_or_else(PoisonError::into_inner);
-            changed.push(KeyedArea {
+            exchanged.changed.push(KeyedArea {
                 document: AreaDocument { area_id, document },
                 key,
             });
         }
     }
-    Ok(changed)
+    Ok(exchanged)
 }
 
 async fn write_area_ids(send: &mut SendStream, areas: &[KeyedArea]) -> Result<(), SyncError> {
@@ -382,7 +393,7 @@ mod tests {
         host_key: [u8; 32],
         caller_key: [u8; 32],
         /// Who called, and what changed on the host.
-        answered: Receiver<([u8; 32], Vec<KeyedArea>)>,
+        answered: Receiver<([u8; 32], ExchangedAreas)>,
     }
 
     fn pair(host_areas: Vec<KeyedArea>) -> Pair {
@@ -397,7 +408,9 @@ mod tests {
             Arc::new(move |connection| {
                 let endpoint_key = connection.endpoint_key;
                 let host = answering.upgrade().unwrap();
-                let changed = host.answer_exchange(connection, host_areas.clone());
+                let changed = host
+                    .answer_exchange(connection, host_areas.clone())
+                    .unwrap();
                 let _ = sender.send((endpoint_key, changed));
             }),
             Arc::new(|| ()),
@@ -414,7 +427,7 @@ mod tests {
 
     impl Pair {
         /// Calls until the endpoint of the host is up.
-        fn exchange(&self, areas: &[KeyedArea]) -> Vec<KeyedArea> {
+        fn exchange(&self, areas: &[KeyedArea]) -> ExchangedAreas {
             try_for_a_while(|| {
                 self.caller
                     .exchange_areas(&self.host_key, areas.to_vec())
@@ -423,7 +436,7 @@ mod tests {
             .expect("the host is reachable")
         }
 
-        fn answered(&self) -> ([u8; 32], Vec<KeyedArea>) {
+        fn answered(&self) -> ([u8; 32], ExchangedAreas) {
             self.answered.recv_timeout(Duration::from_secs(5)).unwrap()
         }
     }
@@ -444,7 +457,7 @@ mod tests {
         let received = pair.exchange(&[family, private]);
         let (caller, sent) = pair.answered();
         assert_eq!(caller, pair.caller_key);
-        for side in [&received, &sent] {
+        for side in [&received.changed, &sent.changed] {
             assert_eq!(side.len(), 2);
             for notes in [["milk", "bread"], ["diary", "letter"]] {
                 assert!(
@@ -462,8 +475,8 @@ mod tests {
         let (_, theirs) = area_on_both("diary", "letter");
         let family_id = HashSet::from([family.document.area_id]);
         let pair = pair(vec![theirs, their_family]);
-        assert_eq!(area_ids(&pair.exchange(&[mine, family])), family_id);
-        assert_eq!(area_ids(&pair.answered().1), family_id);
+        assert_eq!(area_ids(&pair.exchange(&[mine, family]).changed), family_id);
+        assert_eq!(area_ids(&pair.answered().1.changed), family_id);
     }
 
     #[test]
@@ -473,8 +486,37 @@ mod tests {
         document.put(ROOT, "common", true).unwrap();
         let copy = keyed(&key, document.fork());
         let pair = pair(vec![copy]);
-        assert!(pair.exchange(&[keyed(&key, document)]).is_empty());
-        assert!(pair.answered().1.is_empty());
+        assert!(pair.exchange(&[keyed(&key, document)]).changed.is_empty());
+        assert!(pair.answered().1.changed.is_empty());
+    }
+
+    #[test]
+    fn a_split_area_does_not_stop_the_others() {
+        let key = SecretProvider::draw_personal_key();
+        let mut common = AutoCommit::new();
+        common.put(ROOT, "common", true).unwrap();
+        // A plain clone goes on as the same writer.
+        let (mut mine, mut theirs) = (common.clone(), common);
+        mine.put(ROOT, "milk", true).unwrap();
+        theirs.put(ROOT, "bread", true).unwrap();
+        let split = key.area_id;
+        let mut areas = vec![keyed(&key, mine)];
+        let mut their_areas = vec![keyed(&key, theirs)];
+        // Some of them are most likely synced after the split area.
+        while areas.len() < 5 {
+            let (area, their_area) = area_on_both("diary", "letter");
+            areas.push(area);
+            their_areas.push(their_area);
+        }
+        let others = &area_ids(&areas) - &HashSet::from([split]);
+        let pair = pair(their_areas);
+        let received = pair.exchange(&areas);
+        let (_, sent) = pair.answered();
+        for side in [&received, &sent] {
+            assert_eq!(area_ids(&side.changed), others);
+        }
+        assert!(received.split.contains(&split) || sent.split.contains(&split));
+        assert!(received.split.len() <= 1 && sent.split.len() <= 1);
     }
 
     #[test]

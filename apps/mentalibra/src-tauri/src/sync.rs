@@ -10,19 +10,22 @@ use std::{
 };
 
 use mentalibra_household::{
-    dialog::{DeviceSummary, HouseholdSummary},
+    dialog::{DeviceSummary, HouseholdSummary, SyncNoticeSummary},
     pending_join_approval::PendingJoinApproval,
     recovery_interactors::RecoveryInteractors,
     session::Session,
     setup_interactors::{SetupInteractors, StartOutcome},
     sync_interactors::SyncInteractors,
+    sync_notices::SyncNotices,
     sync_queue::{SyncPauses, SyncQueue, SyncRequests, SyncTrigger},
 };
 use mentalibra_store::keystore_provider::KeystoreProvider;
 use mentalibra_sync::{
     rendezvous_provider::RendezvousProvider, sync_peer_provider::SyncPeerProvider,
 };
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, State};
+
+use crate::interactors::SharedInteractors;
 
 static HOUSEHOLD: OnceLock<SyncedHousehold> = OnceLock::new();
 
@@ -34,6 +37,7 @@ static PAGES: OnceLock<AppHandle> = OnceLock::new();
 pub struct SyncedHousehold {
     pub session: Session,
     pub sync_queue: SyncQueue,
+    pub notices: SyncNotices,
     sync: Arc<SyncInteractors>,
     /// Android's one-time sync lets recovering devices in by itself.
     #[cfg(target_os = "android")]
@@ -51,12 +55,14 @@ impl SyncedHousehold {
     fn new(folder: &Path, keystore: KeystoreProvider) -> Self {
         let session = Session::default();
         let (sync_queue, requests) = SyncQueue::new(SyncPauses::default());
+        let notices = SyncNotices::default();
         let sync = Arc::new(SyncInteractors::new(
             folder,
             keystore,
             session.clone(),
             SyncPeerProvider::new(),
             sync_queue.clone(),
+            notices.clone(),
             Arc::new(|household| announce(&household)),
         ));
         // Lets in devices that hold the recovery sheet, also while locked.
@@ -64,6 +70,7 @@ impl SyncedHousehold {
             folder,
             session.clone(),
             sync_queue.clone(),
+            notices.clone(),
             RendezvousProvider::new(),
             PendingJoinApproval::default(),
             Arc::new(|_| {}),
@@ -72,6 +79,7 @@ impl SyncedHousehold {
         Self {
             session,
             sync_queue,
+            notices,
             sync,
             #[cfg(target_os = "android")]
             recovery,
@@ -93,6 +101,11 @@ impl SyncedHousehold {
     pub fn start_syncing(&self) {
         self.sync.start_answering();
         self.sync_queue.add(SyncTrigger::Started);
+    }
+
+    /// What keeps the devices from staying in sync right now.
+    pub fn list_notices(&self) -> Vec<SyncNoticeSummary> {
+        self.sync.list_notices()
     }
 
     /// Syncs once without any page and waits until it is done. Returns
@@ -123,6 +136,14 @@ impl SyncedHousehold {
             household.sync.check_network();
         }
     }
+}
+
+#[tauri::command(async)]
+pub fn list_sync_notices(
+    app: AppHandle,
+    interactors: State<'_, SharedInteractors>,
+) -> Vec<SyncNoticeSummary> {
+    interactors.run(&app, |interactors| interactors.list_sync_notices())
 }
 
 /// Passes what other devices bring on to the pages.

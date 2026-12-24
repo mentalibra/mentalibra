@@ -11,6 +11,7 @@
   } from "./recovery.ts";
   import SpikeLinks from "./SpikeLinks.svelte";
   import type { HouseholdSummary } from "./setup.ts";
+  import { listSyncNotices, syncNoticeText, type SyncNotice } from "./sync.ts";
 
   type AppInfo = { version: string; core_version: string };
 
@@ -20,6 +21,7 @@
   let info = $state<AppInfo | null>(null);
   let sheetAdvised = $state(false);
   let notices = $state<RecoveryNotices | null>(null);
+  let syncNotices = $state<SyncNotice[]>([]);
   const hasNotices = $derived(
     notices !== null &&
       (notices.sheet_joins.length > 0 || notices.sheet_replaced),
@@ -40,6 +42,9 @@
     showRecoveryNotices()
       .then((news) => (notices = news))
       .catch(() => (notices = null));
+    listSyncNotices()
+      .then((result) => (syncNotices = result))
+      .catch(() => (syncNotices = []));
   });
 
   const dismiss = (read: RecoveryNotices) =>
@@ -67,9 +72,12 @@
       </button>
     </section>
   {/if}
+  {#each syncNotices as notice, index (index)}
+    <p role="status">{syncNoticeText(locale, notice)}</p>
+  {/each}
   {#if sheetAdvised}
     <p role="status">{t(locale, "newSheetAdvised")}</p>
-  {:else if !hasNotices}
+  {:else if !hasNotices && syncNotices.length === 0}
     <p>{t(locale, "nothingToday")}</p>
   {/if}
   <button

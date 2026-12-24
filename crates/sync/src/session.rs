@@ -7,7 +7,7 @@
 //! the same exchange: one right after sending, the other right after receiving.
 
 use automerge::{
-    AutoCommit,
+    AutoCommit, AutomergeError,
     sync::{self, SyncDoc},
 };
 
@@ -32,6 +32,7 @@ pub struct SyncSession {
     state: sync::State,
     sent_quiet: bool,
     received_quiet: bool,
+    is_split: bool,
     sent_frames: usize,
     max_frames: usize,
 }
@@ -54,6 +55,7 @@ impl SyncSession {
             state: sync::State::new(),
             sent_quiet: false,
             received_quiet: false,
+            is_split: false,
             sent_frames: 0,
             max_frames,
         }
@@ -64,19 +66,30 @@ impl SyncSession {
         self.sent_quiet && self.received_quiet
     }
 
+    /// The peer contradicts the history of this document: both hold a
+    /// different change in the same place. They can never be merged again.
+    pub fn is_split(&self) -> bool {
+        self.is_split
+    }
+
     /// Number of frames this side has sent so far.
     pub fn sent_frames(&self) -> usize {
         self.sent_frames
     }
 
-    /// Produces the next frame to send.
+    /// Produces the next frame to send. After a split there is nothing more
+    /// to say, but the peer still gets its turns.
     pub fn next_frame(&mut self, doc: &mut AutoCommit) -> Result<Frame, SyncError> {
         if self.sent_frames >= self.max_frames {
             return Err(SyncError::TooManyFrames(self.max_frames));
         }
-        let frame = match doc.sync().generate_sync_message(&mut self.state) {
-            Some(message) => Frame::Message(message.encode()),
-            None => Frame::Quiet,
+        let frame = if self.is_split {
+            Frame::Quiet
+        } else {
+            match doc.sync().generate_sync_message(&mut self.state) {
+                Some(message) => Frame::Message(message.encode()),
+                None => Frame::Quiet,
+            }
         };
         self.sent_frames += 1;
         self.sent_quiet = frame.is_quiet();
@@ -91,9 +104,19 @@ impl SyncSession {
         };
         let message = sync::Message::decode(&bytes)
             .map_err(|error| SyncError::InvalidMessage(error.to_string()))?;
+        if self.is_split {
+            return Ok(false);
+        }
         let before = doc.get_heads();
-        doc.sync().receive_sync_message(&mut self.state, message)?;
-        Ok(doc.get_heads() != before)
+        let applied = doc.sync().receive_sync_message(&mut self.state, message);
+        match applied {
+            Ok(()) => Ok(doc.get_heads() != before),
+            Err(AutomergeError::DuplicateSeqNumber(..)) => {
+                self.is_split = true;
+                Ok(false)
+            }
+            Err(error) => Err(error.into()),
+        }
     }
 }
 
@@ -140,6 +163,44 @@ mod tests {
             }
             sender_is_a = !sender_is_a;
         }
+    }
+
+    #[test]
+    fn contradicting_histories_end_the_session_without_an_error() {
+        // Two clones go on as the same writer.
+        let mut a = doc_with("common", "yes");
+        let mut b = a.clone();
+        a.put(ROOT, "from_a", "hello").unwrap();
+        b.put(ROOT, "from_b", "hi").unwrap();
+        let (mut sa, mut sb) = (SyncSession::new(), SyncSession::new());
+        assert!(!sa.is_split());
+        for _ in 0..20 {
+            let frame = sa.next_frame(&mut a).unwrap();
+            sb.receive(&mut b, frame).unwrap();
+            if sb.is_finished() {
+                break;
+            }
+            let frame = sb.next_frame(&mut b).unwrap();
+            sa.receive(&mut a, frame).unwrap();
+            if sa.is_finished() {
+                break;
+            }
+        }
+        assert!(sa.is_finished() && sb.is_finished());
+        assert!(sa.is_split() || sb.is_split());
+    }
+
+    #[test]
+    fn after_a_split_nothing_is_sent_or_applied() {
+        let mut doc = doc_with("common", "yes");
+        let mut other = doc_with("from_other", "hi");
+        let mut session = SyncSession::new();
+        session.is_split = true;
+        assert!(session.next_frame(&mut doc).unwrap().is_quiet());
+        let frame = SyncSession::new().next_frame(&mut other).unwrap();
+        assert!(!frame.is_quiet());
+        assert!(!session.receive(&mut doc, frame).unwrap());
+        assert_eq!(session.sent_frames(), 1);
     }
 
     #[test]

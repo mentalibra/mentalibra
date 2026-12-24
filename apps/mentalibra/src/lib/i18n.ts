@@ -159,6 +159,17 @@ export const messages = {
     opening: "Opening …",
     lockNow: "Lock now",
     backToToday: "Back to today",
+    noticeAppUpdateNeeded:
+      "Another device uses a newer version of Mentalibra. Please update Mentalibra on this device. Until then, it keeps what it has.",
+    noticeInvalidChanges:
+      "Changes from “{device}” do not fit your household and were not taken over. Everything on this device is still there.",
+    noticeSplitHistory:
+      "This device and “{device}” can no longer be brought into line. Everything on this device is still there.",
+    noticeUnusableKey:
+      "A key from or for “{device}” cannot be used. Syncing goes on. If you do not know this device, remove it under “Devices”.",
+    noticeUnusableSheet:
+      "Your recovery sheet does not work any more. Please create a new one as soon as you can.",
+    noticeUnknownDevice: "unknown device",
     devicesTitle: "Devices",
     thisDeviceMark: "this device",
     unknownMember: "unknown person",
@@ -439,6 +450,17 @@ export const messages = {
     opening: "Wird geöffnet …",
     lockNow: "Jetzt sperren",
     backToToday: "Zurück zu Heute",
+    noticeAppUpdateNeeded:
+      "Ein anderes Gerät nutzt eine neuere Version von Mentalibra. Bitte aktualisiere Mentalibra auf diesem Gerät. Bis dahin behält es seinen Stand.",
+    noticeInvalidChanges:
+      "Änderungen von „{device}“ passen nicht zu eurem Haushalt und wurden nicht übernommen. Auf diesem Gerät ist noch alles da.",
+    noticeSplitHistory:
+      "Dieses Gerät und „{device}“ lassen sich nicht mehr abgleichen. Auf diesem Gerät ist noch alles da.",
+    noticeUnusableKey:
+      "Ein Schlüssel von oder für „{device}“ ist nicht nutzbar. Der Abgleich läuft weiter. Falls du dieses Gerät nicht kennst, entferne es unter „Geräte“.",
+    noticeUnusableSheet:
+      "Euer Notfallblatt funktioniert nicht mehr. Erstelle bitte bald ein neues.",
+    noticeUnknownDevice: "unbekanntes Gerät",
     devicesTitle: "Geräte",
     thisDeviceMark: "dieses Gerät",
     unknownMember: "unbekannte Person",

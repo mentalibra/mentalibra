@@ -668,3 +668,50 @@ fn unreadable_keyring_after_recording_error_blocks_access_for_this_session() {
         SetUpVaultOutcome::Created
     );
 }
+
+#[test]
+fn syncing_and_removing_a_device_keep_the_vault() {
+    use crate::{family_key_rotation::FamilyKeyRotation, sync_notices::SyncNotices};
+    use mentalibra_core::household_document_mapper::HouseholdDocumentMapper;
+
+    let (device, session) = founded();
+    let vault = vault(&device, &session);
+    assert_eq!(
+        vault.set_up_vault(PASSWORD, true, session.lock_generation()),
+        SetUpVaultOutcome::Created
+    );
+    let ciphertext = |ring: Keyring| ring.vault.map(|vault| vault.wrapped.ciphertext);
+    let expected = ciphertext(saved(&device));
+    assert!(expected.is_some());
+    let rotation = FamilyKeyRotation::new(
+        device.folder.path(),
+        device.keystore.clone(),
+        session.clone(),
+        unheard_queue(),
+        SyncNotices::default(),
+    );
+    let family = session.read_open_household().into_family_area();
+    let household = HouseholdDocumentMapper::read_household(std::slice::from_ref(&family.document));
+    let own_id = household.devices[0].device_id;
+    let other = mentalibra_store::secret_provider::SecretProvider::draw_new_household_keys();
+    let mut peer = household.devices[0].clone();
+    peer.device_id = other.ids.device_id;
+    peer.public_keys = other.ids.device_public_keys;
+    let received = HouseholdDocumentMapper::write_device(family.document, &peer);
+
+    rotation.receive(received, own_id).unwrap();
+    assert_eq!(ciphertext(session.read_locked_keyring()), expected);
+    assert_eq!(vault.status(), VaultStatus::Open);
+
+    let version = session.read_locked_keyring().family_key.version;
+    rotation.run(peer.device_id, None).unwrap();
+    assert!(session.read_locked_keyring().family_key.version > version);
+    assert_eq!(ciphertext(session.read_locked_keyring()), expected);
+    assert_eq!(ciphertext(saved(&device)), expected);
+
+    let session = restart(&device);
+    assert_eq!(
+        self::vault(&device, &session).open_vault(PASSWORD, session.lock_generation()),
+        OpenVaultOutcome::Opened
+    );
+}

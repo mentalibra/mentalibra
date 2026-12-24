@@ -31,7 +31,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        area_schema::{AREA_ID, HOUSEHOLD, KIND, KIND_PRIVATE, SCHEMA, SCHEMA_VERSION},
+        area_schema::{AREA_ID, HOUSEHOLD, KIND, KIND_PRIVATE, MEMBER_ID, SCHEMA, SCHEMA_VERSION},
         household_document_mapper::{HouseholdDocumentMapper, test_data},
     };
 
@@ -101,6 +101,30 @@ mod tests {
     fn family_document_without_household_is_rejected() {
         let mut area = family();
         area.document.delete(ROOT, HOUSEHOLD).unwrap();
+        assert_eq!(
+            AreaCodec::decode_area(&AreaCodec::encode_area(&mut area)).err(),
+            Some(StoreProblem::UnknownFormat)
+        );
+    }
+
+    #[test]
+    fn private_area_without_its_member_is_rejected() {
+        let private = || test_data::founding_documents().remove(1);
+        let decode = |mut area| AreaCodec::decode_area(&AreaCodec::encode_area(&mut area)).err();
+        let mut area = private();
+        area.document.delete(ROOT, MEMBER_ID).unwrap();
+        assert_eq!(decode(area), Some(StoreProblem::UnknownFormat));
+        let mut area = private();
+        area.document.put(ROOT, MEMBER_ID, "nobody").unwrap();
+        assert_eq!(decode(area), Some(StoreProblem::UnknownFormat));
+    }
+
+    #[test]
+    fn private_area_that_poses_as_a_household_is_rejected() {
+        let mut area = family();
+        let member = test_data::ids().member_id.to_string();
+        area.document.put(ROOT, KIND, KIND_PRIVATE).unwrap();
+        area.document.put(ROOT, MEMBER_ID, member).unwrap();
         assert_eq!(
             AreaCodec::decode_area(&AreaCodec::encode_area(&mut area)).err(),
             Some(StoreProblem::UnknownFormat)

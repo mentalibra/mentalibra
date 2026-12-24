@@ -18,6 +18,9 @@ pub struct SyncOutcome {
     pub sent_frames: usize,
     /// Whether the local document received changes from the peer.
     pub changed: bool,
+    /// Whether the histories contradict each other. The document must not be
+    /// used any more: it may hold a part of the peer's changes.
+    pub is_split: bool,
 }
 
 /// Syncs `doc` with the peer on the other end of `reader`/`writer` until both
@@ -52,6 +55,7 @@ where
     Ok(SyncOutcome {
         sent_frames: session.sent_frames(),
         changed,
+        is_split: session.is_split(),
     })
 }
 

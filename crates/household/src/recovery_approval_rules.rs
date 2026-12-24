@@ -34,7 +34,7 @@ impl RecoveryApprovalRules {
                 && device.removal.is_none()
         });
         let updates = HouseholdDocumentMapper::read_family_key_updates(family);
-        let selected = KeyRotationRules::select(&updates, &household);
+        let selected = KeyRotationRules::select(&updates, &household, approved.family_key.version);
         let opens_the_family_key = household.recovery.clone().is_some_and(|sheet| {
             let wrap = match selected.and_then(|update| update.recovery.clone()) {
                 Some((sheet_id, wrapped)) if sheet_id == sheet.sheet_id => RecoveryWrap {
@@ -59,9 +59,11 @@ impl RecoveryApprovalRules {
 
 #[cfg(test)]
 mod tests {
-    use mentalibra_core::household::{RecoveryRequest, Timestamp};
+    use mentalibra_core::household::{
+        DeviceId, FamilyKeyUpdate, Household, RecoveryRequest, Timestamp,
+    };
     use mentalibra_store::{
-        keys::{DeviceSecrets, JoinApproval},
+        keys::{AreaKey, DeviceSecrets, JoinApproval},
         secret_provider::SecretProvider,
     };
 
@@ -71,7 +73,14 @@ mod tests {
         join_approval_envelope::JoinApprovalEnvelope,
         recovered_device::{Admission, RecoveredDevice, test_data::locked_household_with_code},
         setup_interactors::test_data::unheard_queue,
+        sync_notices::SyncNotices,
     };
+
+    fn create_update(author: DeviceId, key: &AreaKey, household: &Household) -> FamilyKeyUpdate {
+        let usable = KeyWrapper::check_public_keys(household);
+        let recipients = KeyRotationRules::choose_recipients(household, &usable);
+        FamilyKeyUpdateFactory::create(author, key, &recipients)
+    }
 
     /// What a device of the household sends to a recovered device.
     fn approval() -> (
@@ -89,7 +98,12 @@ mod tests {
             requested_at: Timestamp { unix_millis: 7 },
             signature: [0; 64],
         };
-        let admitter = RecoveredDevice::new(device.folder.path(), session, unheard_queue());
+        let admitter = RecoveredDevice::new(
+            device.folder.path(),
+            session,
+            unheard_queue(),
+            SyncNotices::default(),
+        );
         let Admission::Admitted(area, admitted) = admitter.admit(&request, &sheet.proof_public_key)
         else {
             panic!("refused");
@@ -214,7 +228,7 @@ mod tests {
             .device_id;
         let area_id = approved.family_key.area_id;
         let new_key = SecretProvider::draw_rotated_key(area_id, approved.family_key.version + 1);
-        let update = FamilyKeyUpdateFactory::create(author, &new_key, &household).unwrap();
+        let update = create_update(author, &new_key, &household);
         assert!(
             update.recovery.is_some(),
             "the update wraps for the old sheet"
@@ -250,7 +264,7 @@ mod tests {
             .device_id;
         let area_id = approved.family_key.area_id;
         let new_key = SecretProvider::draw_rotated_key(area_id, approved.family_key.version + 1);
-        let update = FamilyKeyUpdateFactory::create(author, &new_key, &household).unwrap();
+        let update = create_update(author, &new_key, &household);
         approved.documents = vec![HouseholdDocumentMapper::write_family_key_update(
             family, &update,
         )];

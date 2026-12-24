@@ -4,6 +4,7 @@ use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use mentalibra_household::{
     area_access_interactors::AreaAccessInteractors,
+    dialog::SyncNoticeSummary,
     pairing_interactors::PairingInteractors,
     private_interactors::PrivateInteractors,
     recovery_interactors::RecoveryInteractors,
@@ -52,6 +53,7 @@ impl Interactors {
             session.clone(),
             RendezvousProvider::new(),
             household.sync_queue.clone(),
+            household.notices.clone(),
             listeners,
         );
         Self {
@@ -60,6 +62,7 @@ impl Interactors {
                 &folder,
                 session.clone(),
                 household.sync_queue.clone(),
+                household.notices.clone(),
                 RendezvousProvider::new(),
                 pairing.pending_join_approval(),
                 on_join_answer,
@@ -84,6 +87,11 @@ impl Interactors {
     /// Once this device has a household: the others reach it from now on.
     pub fn start_syncing(&self) {
         self.household.start_syncing();
+    }
+
+    /// What keeps the devices from staying in sync right now.
+    pub fn list_sync_notices(&self) -> Vec<SyncNoticeSummary> {
+        self.household.list_notices()
     }
 
     /// After unlocking there is more to sync than before.

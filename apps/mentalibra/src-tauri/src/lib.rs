@@ -71,6 +71,7 @@ pub fn run() {
             setup::create_household,
             setup::start_app,
             setup::unlock_app,
+            sync::list_sync_notices,
             sync_spike::sync_spike_status,
             sync_spike::sync_spike_set_entry,
             sync_spike::sync_spike_sync,

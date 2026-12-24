@@ -1,7 +1,7 @@
 //! Translates between the readable household and its area documents.
 
 use automerge::{
-    AutoCommit, ObjId, ObjType, ROOT, ReadDoc, ScalarValue, transaction::Transactable,
+    AutoCommit, ObjId, ObjType, ROOT, ReadDoc, ScalarValue, Value, transaction::Transactable,
 };
 
 use crate::{
@@ -168,28 +168,67 @@ impl HouseholdDocumentMapper {
     }
 }
 
-/// The identity of the area, if the document follows a layout we know.
+/// The identity of the area, if the document follows a layout we know and
+/// everything written only once has exactly one value.
 pub(crate) fn area_id_in(document: &AutoCommit) -> Option<AreaId> {
     if number(document, &ROOT, schema::SCHEMA)? != schema::SCHEMA_VERSION {
         return None;
     }
+    if fixed_writes_in(document).iter().any(|ids| ids.len() > 1) {
+        return None;
+    }
     let area_id = AreaId::parse(&text(document, &ROOT, schema::AREA_ID)?)?;
+    let is_household = household_in(document).is_some();
     let readable = match text(document, &ROOT, schema::KIND)?.as_str() {
-        schema::KIND_FAMILY => household_in(document).is_some(),
-        schema::KIND_PRIVATE | schema::KIND_VAULT => true,
+        schema::KIND_FAMILY => is_household,
+        schema::KIND_PRIVATE => {
+            let member_id = text(document, &ROOT, schema::MEMBER_ID)?;
+            MemberId::parse(&member_id).is_some() && !is_household
+        }
+        schema::KIND_VAULT => true,
         _ => false,
     };
     readable.then_some(area_id)
 }
 
-fn household_in(document: &AutoCommit) -> Option<Household> {
+/// Which writes gave the values that never change after founding: one list
+/// for each value, with more than one entry if devices contradict each other.
+pub(crate) fn fixed_writes_in(document: &AutoCommit) -> Vec<Vec<ObjId>> {
+    let household = child(document, &ROOT, schema::HOUSEHOLD);
+    let in_household = household
+        .iter()
+        .flat_map(|entry| [schema::ID, schema::FOUNDED_AT].map(|key| (entry, key)));
+    [
+        schema::SCHEMA,
+        schema::AREA_ID,
+        schema::KIND,
+        schema::MEMBER_ID,
+        schema::HOUSEHOLD,
+    ]
+    .map(|key| (&ROOT, key))
+    .into_iter()
+    .chain(in_household)
+    .map(|(map, key)| values(document, map, key).map(|(_, id)| id).collect())
+    .collect()
+}
+
+/// The highest number under `key`, hidden ones included.
+pub(crate) fn highest_number_in(document: &AutoCommit, key: &str) -> Option<i64> {
+    values(document, &ROOT, key)
+        .filter_map(|(value, _)| value.as_i64())
+        .max()
+}
+
+pub(crate) fn household_in(document: &AutoCommit) -> Option<Household> {
     if text(document, &ROOT, schema::KIND).as_deref() == Some(schema::KIND_VAULT) {
         return None;
     }
     let household = child(document, &ROOT, schema::HOUSEHOLD)?;
     Some(Household {
         household_id: HouseholdId::parse(&text(document, &household, schema::ID)?)?,
-        name: text(document, &household, schema::NAME)?,
+        // Whoever may rename the household can also break its name. That must
+        // not make everything else unreadable.
+        name: text(document, &household, schema::NAME).unwrap_or_default(),
         founded_at: Timestamp {
             unix_millis: number(document, &household, schema::FOUNDED_AT)?,
         },
@@ -538,6 +577,15 @@ fn entry_in(document: &mut AutoCommit, name: &str, id: &str) -> ObjId {
 fn scalar(document: &AutoCommit, map: &ObjId, key: &str) -> Option<ScalarValue> {
     let (value, _) = document.get(map, key).ok()??;
     value.into_scalar().ok()
+}
+
+/// Every value under `key`, also those that lost against another one.
+fn values<'a>(
+    document: &'a AutoCommit,
+    map: &ObjId,
+    key: &str,
+) -> impl Iterator<Item = (Value<'a>, ObjId)> {
+    document.get_all(map, key).unwrap_or_default().into_iter()
 }
 
 fn text(document: &AutoCommit, map: &ObjId, key: &str) -> Option<String> {
