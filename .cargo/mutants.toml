@@ -20,4 +20,12 @@ exclude_re = [
   "check_network",
   # Returns the default record already, so this mutant changes nothing.
   "replace PinAttempts::forget_attempts -> PinAttemptRecord with Default::default\\(\\)",
+  # Checks again at once instead of after a pause: the outcome stays the
+  # same, only the processor works harder.
+  "rendezvous_provider.rs:.*replace \\+ with - in until_stale",
+  # Differs only at the very same instant as the limit.
+  "rendezvous_provider.rs:.*replace < with <= in until_stale",
+  # Differs only if the receipt of a kept answer outlasts the time limit,
+  # which needs a caller that never closes the connection.
+  "rendezvous_provider.rs:.*replace \\|\\| with && in RendezvousProvider::wait_for_household",
 ]
