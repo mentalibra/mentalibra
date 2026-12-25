@@ -22,3 +22,4 @@ Every important decision lives in its own short file: context, decision, consequ
 | [0016](0016-family-key-rotation.md) | Family key rotation and recovery sheets | accepted |
 | [0017](0017-signed-device-log.md) | A signed device log decides who belongs to the household | accepted |
 | [0018](0018-offline-speech-recognition-per-device-class.md) | Offline speech recognition per device class | accepted |
+| [0019](0019-repair-of-contradicting-histories.md) | Repair of contradicting histories | accepted |

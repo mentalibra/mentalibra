@@ -68,7 +68,7 @@ pub struct RemovalDecision {
 pub enum SyncNoticeKind {
     AppUpdateNeeded,
     InvalidChanges,
-    SplitHistory,
+    HistoryRepaired,
     UnusableKey,
     NewerEntries,
     ManyEntries,

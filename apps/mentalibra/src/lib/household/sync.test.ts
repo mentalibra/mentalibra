@@ -21,7 +21,7 @@ describe("pageAfterSync", () => {
 describe("syncNoticeText", () => {
   it("names the device", () => {
     const text = syncNoticeText("en", {
-      kind: "SplitHistory",
+      kind: "InvalidChanges",
       device_name: "$& phone",
     });
     expect(text).toContain("“$& phone”");

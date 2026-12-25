@@ -11,8 +11,9 @@ pub enum SyncNotice {
     AppUpdateNeeded,
     /// Changes of this device were not taken over.
     InvalidChanges(DeviceId),
-    /// This device and that one can never be merged again.
-    SplitHistory(DeviceId),
+    /// Some device wrote contradicting changes, and they were brought together.
+    /// Which one is unknown: they often arrive through an honest device.
+    HistoryRepaired,
     /// A family key of this device, or for it, cannot be used.
     UnusableKey(DeviceId),
     /// This device wrote something about access that this app does not know.
@@ -27,7 +28,8 @@ pub enum SyncNotice {
 }
 
 /// Holds the notices while the app runs. Each sync finds them again as long as
-/// their cause remains. Clones share the same notices.
+/// their cause remains, except for a repair: that one is over. Clones share the
+/// same notices.
 #[derive(Debug, Clone, Default)]
 pub struct SyncNotices {
     notices: Arc<Mutex<Vec<SyncNotice>>>,
@@ -39,6 +41,13 @@ impl SyncNotices {
         let mut notices = self.notices();
         if !notices.contains(&notice) {
             notices.push(notice);
+        }
+    }
+
+    /// Mentions a repair if there was one.
+    pub fn add_repair(&self, is_repaired: bool) {
+        if is_repaired {
+            self.add(SyncNotice::HistoryRepaired);
         }
     }
 
@@ -65,12 +74,12 @@ mod tests {
     fn notices_are_kept_once_until_they_are_forgotten() {
         let notices = SyncNotices::default();
         let device = DeviceId::from_bytes([1; 16]);
-        let split = SyncNotice::SplitHistory(device);
-        notices.add(split);
+        let invalid = SyncNotice::InvalidChanges(device);
+        notices.add(invalid);
         notices.clone().add(SyncNotice::AppUpdateNeeded);
-        notices.add(split);
-        assert_eq!(notices.list(), [split, SyncNotice::AppUpdateNeeded]);
-        notices.forget(|notice| *notice == split);
+        notices.add(invalid);
+        assert_eq!(notices.list(), [invalid, SyncNotice::AppUpdateNeeded]);
+        notices.forget(|notice| *notice == invalid);
         assert_eq!(notices.list(), [SyncNotice::AppUpdateNeeded]);
     }
 }

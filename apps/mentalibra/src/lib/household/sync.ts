@@ -17,7 +17,7 @@ export type SyncNotice = {
   kind:
     | "AppUpdateNeeded"
     | "InvalidChanges"
-    | "SplitHistory"
+    | "HistoryRepaired"
     | "UnusableKey"
     | "NewerEntries"
     | "ManyEntries"
