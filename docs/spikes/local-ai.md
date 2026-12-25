@@ -135,6 +135,36 @@ Measured on 2026-12-18/19, one speaker in a quiet room.
 - Phone 1 small is just faster than real time; good enough for dictating
   a short note, but noticeably less accurate than large-v3-turbo on the PC.
 
+### Comparison with newer open models (#143)
+
+Same CPU, same audio: 40 German sentences from the FLEURS test set
+(CC-BY-4.0, read speech, about 15 s each, 587 s in total), cloud x86, 4
+threads, no GPU, measured 2026-12-25. Word error rate after lowercasing and
+removing punctuation. Time / audio excludes loading the model.
+
+| Model | Runtime | Size on disk | Word error rate | Time / audio | License |
+| --- | --- | --- | --- | --- | --- |
+| Whisper small | whisper.cpp | 488 MB (f16) | 10.5 % | 0.30 | MIT |
+| Whisper small, fitted window | whisper.cpp | 488 MB | 10.3 % | 0.22 | MIT |
+| Parakeet TDT 0.6B v3, int8 | ONNX Runtime (onnx-asr) | 630 MB | 5.2 % | 0.04 | CC-BY-4.0 |
+| Parakeet TDT 0.6B v3, fp32 | ONNX Runtime | 2.5 GB | 5.1 % | 0.08 | CC-BY-4.0 |
+| Cohere Transcribe 2 Nano | PyTorch (Transformers), fp32 | 870 MB (bf16) | 3.5 % | 0.08 | Apache-2.0 |
+
+- Both newer models make half or a third of Whisper small's errors and run
+  3–8× faster on the same CPU. Whisper small's 10.5 % matches what the
+  Motorola showed (≈ 11 %).
+- **Caveats:** FLEURS is read news-style text, not short household
+  commands; a cloud CPU is not a phone; FLEURS is a common benchmark, so
+  the newer models may be tuned towards it. Cohere's repository even ships
+  two FLEURS German samples as tests.
+- **Runtime is the real question.** Neither model runs on whisper.cpp.
+  Parakeet has ONNX exports (int8 included); running it in the app means
+  ONNX Runtime (MIT, C++) or getting it to load in tract, which already runs
+  the scan model. Cohere Nano is published for Transformers only; it would
+  need an ONNX or ggml conversion first.
+- Next step: run Parakeet int8 on the Motorola and the Mi 8 Lite with the
+  ten test sentences, through ONNX Runtime or tract.
+
 ## Recommendation per device class
 
 To be written from the tables (for #8). Rough target: a reminder text of
