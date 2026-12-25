@@ -239,7 +239,7 @@ fn change_task(
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::BTreeSet, num::NonZeroU16};
+    use std::{collections::BTreeSet, fs, num::NonZeroU16};
 
     use jiff::civil::{date, time};
     use mentalibra_core::{
@@ -745,5 +745,31 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(interactors.show_tasks(TaskFilter::All).rows.len(), 2);
+    }
+
+    #[test]
+    fn an_old_copy_goes_without_a_look_at_the_tasks() {
+        let (device, session, interactors) = founded();
+        interactors
+            .create_task(input("Buy a present", Visibility::Shared))
+            .unwrap();
+        let shown = interactors.show_tasks(TaskFilter::All).rows.remove(0);
+        // The family area cannot be saved while the task becomes private.
+        let folder = device.folder.path();
+        let family = session.read_locked_keyring().family_key.area_id;
+        let file = folder.join("areas").join(format!("{family}.area"));
+        fs::rename(&file, folder.join("aside")).unwrap();
+        fs::create_dir_all(file.join("in the way")).unwrap();
+        let edited = interactors.edit_task(TaskEditInput {
+            key: key(&shown.task_id, 1),
+            before: shown.draft,
+            after: input("Buy a present", Visibility::Private),
+        });
+        assert!(edited.is_err());
+        fs::remove_dir_all(&file).unwrap();
+        fs::rename(folder.join("aside"), &file).unwrap();
+        interactors.tidy_up();
+        session.forget_private_area();
+        assert!(interactors.show_tasks(TaskFilter::All).rows.is_empty());
     }
 }
