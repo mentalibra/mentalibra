@@ -9,6 +9,8 @@ pub enum SaveError {
     HouseholdExists,
     #[error("the system's key store refused: {0}")]
     Keystore(#[from] keyring_core::Error),
+    #[error("what is saved cannot be read right now")]
+    Unreadable,
     #[error("could not write to the device: {0}")]
     File(#[from] io::Error),
 }

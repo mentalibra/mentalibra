@@ -19,6 +19,7 @@ pub mod keys;
 pub mod keystore_provider;
 pub mod message_signer;
 pub mod pin_key_deriver;
+pub mod reminder_store;
 pub mod save_error;
 pub mod secret_provider;
 pub mod shown_notice_store;
