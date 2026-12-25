@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use crate::{
     household::MemberId,
     task::Rhythm,
-    task_draft::{EditProblem, RhythmDraft, TaskDraft, TaskEdit, TaskProblem},
+    task_draft::{EditProblem, EditStep, RhythmDraft, TaskDraft, TaskEdit, TaskProblem},
     task_occurrence::TaskOccurrence,
     visibility::Visibility,
 };
@@ -33,7 +33,7 @@ impl TaskRules {
         }
     }
 
-    /// What is in the way of an edit, if anything is. `current` is what the
+    /// What is left to do about an edit, or what is in the way. `current` is what the
     /// form would show now, `others` are the members except me.
     ///
     /// Whoever changes the date or shares a task must have seen what it is by
@@ -44,7 +44,7 @@ impl TaskRules {
         edit: &TaskEdit,
         current: &TaskDraft,
         others: &BTreeSet<MemberId>,
-    ) -> Result<(), EditProblem> {
+    ) -> Result<EditStep, EditProblem> {
         let TaskEdit {
             number,
             before,
@@ -57,14 +57,15 @@ impl TaskRules {
         if entry.task.trashed_at.is_some() {
             return Err(EditProblem::OutOfDate);
         }
+        // A date that was there and cannot be read by now is not the old one.
+        let is_lost = entry.has_unreadable_due && before.due.is_some() && before.due != after.due;
         let is_moved = before.visibility != after.visibility;
         if is_moved && entry.visibility == after.visibility {
             // The first try got that far. Whatever changed since then counts.
-            let is_unchanged = is_same(current, after);
-            return is_unchanged.then_some(()).ok_or(EditProblem::OutOfDate);
+            let is_unchanged = is_same(current, after) && !is_lost;
+            let step = is_unchanged.then_some(EditStep::AlreadyDone);
+            return step.ok_or(EditProblem::OutOfDate);
         }
-        // A date that was there and cannot be read by now is not the old one.
-        let is_lost = entry.has_unreadable_due && before.due.is_some();
         let is_same_date = [&before.due, &after.due].contains(&&current.due)
             && occurrence.number == *number
             && !occurrence.is_done
@@ -85,7 +86,7 @@ impl TaskRules {
         if becomes_private && assignees.iter().flatten().any(|id| others.contains(id)) {
             return Err(EditProblem::Invalid(TaskProblem::AssignedToSomeoneElse));
         }
-        Ok(())
+        Ok(EditStep::Apply)
     }
 
     /// Whether somebody else can take care of this occurrence. A private task
@@ -189,13 +190,16 @@ mod tests {
         }
     }
 
+    const APPLY: Result<EditStep, EditProblem> = Ok(EditStep::Apply);
+    const DONE: Result<EditStep, EditProblem> = Ok(EditStep::AlreadyDone);
+
     /// The edit of a form that shows `shown`, while `current` is what it
     /// would show now.
     fn check_shown(
         occurrence: &TaskOccurrence,
         edit: &TaskEdit,
         current: &TaskDraft,
-    ) -> Result<(), EditProblem> {
+    ) -> Result<EditStep, EditProblem> {
         TaskRules::check_edit(occurrence, edit, current, &BTreeSet::from([ROBIN]))
     }
 
@@ -208,15 +212,16 @@ mod tests {
         for has_new_due in [true, false] {
             for (before, after) in [(SHARED, SHARED), (SHARED, PRIVATE), (PRIVATE, SHARED)] {
                 let edit = edit(before, after, has_new_due);
-                assert_eq!(check(before, false, &edit), Ok(()));
+                assert_eq!(check(before, false, &edit), APPLY);
                 // Tried again after half of it was saved.
                 let saved = occurrence(after, false);
-                assert_eq!(check_shown(&saved, &edit, &edit.after), Ok(()));
+                let expected = if before == after { APPLY } else { DONE };
+                assert_eq!(check_shown(&saved, &edit, &edit.after), expected);
             }
             let edit = edit(SHARED, SHARED, has_new_due);
             assert_eq!(check(PRIVATE, false, &edit), outdated);
             // Whoever did it in the meantime meant the old date.
-            let expected = if has_new_due { outdated } else { Ok(()) };
+            let expected = if has_new_due { outdated } else { APPLY };
             assert_eq!(check(SHARED, true, &edit), expected);
             let earlier = TaskEdit { number: 1, ..edit };
             assert_eq!(check(SHARED, false, &earlier), expected);
@@ -235,7 +240,7 @@ mod tests {
         let check = |edit| check_shown(&occurrence(SHARED, false), edit, &current);
         assert_eq!(check(&with_new_date), Err(EditProblem::OutOfDate));
         // Whoever left the date alone changes nothing about it.
-        assert_eq!(check(&edit(SHARED, SHARED, false)), Ok(()));
+        assert_eq!(check(&edit(SHARED, SHARED, false)), APPLY);
     }
 
     #[test]
@@ -246,7 +251,7 @@ mod tests {
         };
         for (is_in, to, expected) in [
             (PRIVATE, SHARED, Err(EditProblem::OutOfDate)),
-            (PRIVATE, PRIVATE, Ok(())),
+            (PRIVATE, PRIVATE, APPLY),
             // It is shared already, by a first try for example, and somebody
             // changed it since.
             (SHARED, SHARED, Err(EditProblem::OutOfDate)),
@@ -266,7 +271,7 @@ mod tests {
             };
             // Done since then or not: there is nothing left to change.
             for is_done in [false, true] {
-                assert_eq!(check(&edit.after, is_done), Ok(()));
+                assert_eq!(check(&edit.after, is_done), DONE);
             }
             let mine = TaskDraft {
                 assignee: Some(ME),
@@ -274,13 +279,32 @@ mod tests {
             };
             let outdated = Err(EditProblem::OutOfDate);
             // A private task is mine, whatever the form said.
-            let expected = if to == PRIVATE { Ok(()) } else { outdated };
+            let expected = if to == PRIVATE { DONE } else { outdated };
             assert_eq!(check(&mine, false), expected);
             let renamed = TaskDraft {
                 title: "Buy sandals".into(),
                 ..edit.after.clone()
             };
             assert_eq!(check(&renamed, false), outdated);
+            // The date was removed, or it cannot be read by now.
+            let undated = |has_unreadable_due| {
+                let edit = TaskEdit {
+                    before: edit.after.clone(),
+                    ..self::edit(from, to, false)
+                };
+                let edit = TaskEdit {
+                    before: TaskDraft {
+                        visibility: from,
+                        ..edit.before
+                    },
+                    ..edit
+                };
+                let mut occurrence = occurrence(to, false);
+                occurrence.entry.has_unreadable_due = has_unreadable_due;
+                check_shown(&occurrence, &edit, &edit.after)
+            };
+            assert_eq!(undated(false), DONE);
+            assert_eq!(undated(true), outdated);
         }
     }
 
@@ -311,8 +335,8 @@ mod tests {
         };
         assert_eq!(check(&dated, &undated), Err(EditProblem::OutOfDate));
         // The form did not have one either, or leaves it alone.
-        assert_eq!(check(&undated, &dated), Ok(()));
-        assert_eq!(check(&dated, &dated), Ok(()));
+        assert_eq!(check(&undated, &dated), APPLY);
+        assert_eq!(check(&dated, &dated), APPLY);
     }
 
     #[test]
@@ -320,9 +344,9 @@ mod tests {
         let refused = Err(EditProblem::Invalid(TaskProblem::DateUnreadable));
         for (is_in, to, has_new_due, expected) in [
             (PRIVATE, SHARED, false, refused),
-            (PRIVATE, SHARED, true, Ok(())),
-            (PRIVATE, PRIVATE, false, Ok(())),
-            (SHARED, SHARED, false, Ok(())),
+            (PRIVATE, SHARED, true, APPLY),
+            (PRIVATE, PRIVATE, false, APPLY),
+            (SHARED, SHARED, false, APPLY),
         ] {
             let edit = edit(is_in, to, has_new_due);
             let mut occurrence = occurrence(is_in, false);
@@ -337,9 +361,9 @@ mod tests {
         let stranger = MemberId::from_bytes([9; 16]);
         let refused = Err(EditProblem::Invalid(TaskProblem::AssignedToSomeoneElse));
         for (usually, this_time, expected) in [
-            (None, None, Ok(())),
-            (Some(ME), Some(ME), Ok(())),
-            (Some(stranger), Some(stranger), Ok(())),
+            (None, None, APPLY),
+            (Some(ME), Some(ME), APPLY),
+            (Some(stranger), Some(stranger), APPLY),
             (Some(ROBIN), Some(ROBIN), refused),
             (Some(ME), Some(ROBIN), refused),
             (Some(ROBIN), Some(ME), refused),
@@ -352,7 +376,7 @@ mod tests {
                 check_shown(&occurrence, &edit, &edit.before)
             };
             assert_eq!(check(PRIVATE), expected);
-            assert_eq!(check(SHARED), Ok(()));
+            assert_eq!(check(SHARED), APPLY);
         }
     }
 

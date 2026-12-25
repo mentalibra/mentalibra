@@ -46,6 +46,15 @@ pub struct TaskEdit {
     pub after: TaskDraft,
 }
 
+/// What is left to do about an edit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditStep {
+    Apply,
+    /// An earlier try got that far. Applying it again would undo what
+    /// happened since.
+    AlreadyDone,
+}
+
 /// Why a change is not made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EditProblem {

@@ -61,7 +61,8 @@ impl TaskMove {
     /// and showed, neither what the task was before nor what a newer app
     /// wrote: its area keeps everything that ever was in it.
     ///
-    /// The private area is saved first: it says where the task went.
+    /// The private area is saved first: it says where the task went. Whatever
+    /// the family has under this key by now is replaced.
     ///
     pub fn to_family(areas: &MovedAreas, task: &Task) -> Vec<AreaDocument> {
         let MovedAreas {
@@ -92,12 +93,13 @@ impl TaskMove {
             // Only what the family really sees can replace the private copy.
             // Another member may have made it unreadable, or have put another
             // one in front of it.
-            let arrived = shared
-                .last()
+            let arrived = child(&family.document, &ROOT, &field)
                 .filter(|shared| text(&family.document, shared, schema::TITLE).is_some());
             let is_old = |hidden: &ObjId| {
                 let marks = marks_of(private, hidden, schema::MOVED_TO);
-                arrived.is_some_and(|arrived| marks.contains(&name(arrived)))
+                arrived
+                    .as_ref()
+                    .is_some_and(|arrived| marks.contains(&name(arrived)))
             };
             // Two own devices may have moved it at the same time. Then there
             // is one copy of each, and the last one is the one that shows.
@@ -489,6 +491,24 @@ mod tests {
             let finished = finish(&mine);
             let expected = if is_in_front { vec![task()] } else { vec![] };
             assert_eq!(list(&finished.private), expected);
+        }
+    }
+
+    #[test]
+    fn a_member_who_puts_a_plain_value_in_front_does_not_delete_the_private_one() {
+        for (actor, is_in_front) in [(1, false), (200, true)] {
+            let mut mine = areas();
+            mine.family.document.set_actor(vec![100].into());
+            mine.private = TaskDocumentMapper::write(mine.private, &task());
+            let mut theirs = fork(&mut mine);
+            theirs.family.document.set_actor(vec![actor].into());
+            put(&mut theirs.family.document, &ROOT, KEY, "no task");
+            mine = after(&mine, TaskMove::to_family(&mine, &task())[..2].to_vec());
+            receive_family(&mut mine, &mut theirs);
+            assert_eq!(list(&mine.family).is_empty(), is_in_front);
+            let finished = finish(&mine);
+            // In one of the two areas it can be seen.
+            assert_eq!(list(&finished.private).is_empty(), !is_in_front);
         }
     }
 

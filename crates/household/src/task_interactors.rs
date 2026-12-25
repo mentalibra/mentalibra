@@ -7,7 +7,9 @@ use mentalibra_core::{
     household::{MemberId, TaskId},
     task::Task,
     task_completions::TaskCompletions,
-    task_draft::{EditProblem, TaskAssignment, TaskDraft, TaskEdit, TaskEntry, TaskProblem},
+    task_draft::{
+        EditProblem, EditStep, TaskAssignment, TaskDraft, TaskEdit, TaskEntry, TaskProblem,
+    },
     task_factory::TaskFactory,
     task_occurrences::TaskOccurrences,
     task_rules::TaskRules,
@@ -136,9 +138,11 @@ impl TaskInteractors {
         self.tasks.edit(task_id, visibilities, |entry| {
             let occurrence = TaskOccurrences::find(entry, &local_time);
             let current = TaskInput::from(&occurrence).into();
-            TaskRules::check_edit(&occurrence, &edit, &current, &others)?;
-            TaskUpdate::apply(&occurrence, &edit, me, &local_time)
-                .map_err(|problem| EditProblem::Invalid(problem.into()))
+            match TaskRules::check_edit(&occurrence, &edit, &current, &others)? {
+                EditStep::Apply => TaskUpdate::apply(&occurrence, &edit, me, &local_time)
+                    .map_err(|problem| EditProblem::Invalid(problem.into())),
+                EditStep::AlreadyDone => Ok(occurrence.entry),
+            }
         })
     }
 
@@ -411,6 +415,38 @@ mod tests {
         assert_eq!(renamed, EditTaskOutcome::Saved);
         assert_eq!(edit(&shown.draft, "Buy boots"), EditTaskOutcome::Missing);
         assert_eq!(row().title, "Buy sandals");
+    }
+
+    #[test]
+    fn sharing_again_keeps_who_does_it_instead_by_now() {
+        let (_device, _session, interactors) = founded();
+        interactors
+            .create_task(input("Buy shoes", Visibility::Private))
+            .unwrap();
+        let row = || interactors.show_tasks(TaskFilter::All).rows.remove(0);
+        let shown = row();
+        let share = || {
+            let edit = TaskEditInput {
+                key: OccurrenceKey {
+                    is_private: true,
+                    ..key(&shown.task_id, 1)
+                },
+                before: shown.draft.clone(),
+                after: input("Buy shoes", Visibility::Shared),
+            };
+            interactors.edit_task(edit).unwrap()
+        };
+        assert_eq!(share(), EditTaskOutcome::Saved);
+        // Usually it is nobody's, but this time somebody takes it on.
+        let assignment = AssignmentInput {
+            key: key(&shown.task_id, 1),
+            assignee: shown.assignee.clone(),
+            scope: AssignmentScope::OnlyThisTime,
+        };
+        interactors.assign_task(&assignment).unwrap();
+        assert!(row().is_substituted);
+        assert_eq!(share(), EditTaskOutcome::Saved);
+        assert!(row().is_substituted);
     }
 
     #[test]

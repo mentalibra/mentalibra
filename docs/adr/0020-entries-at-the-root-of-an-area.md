@@ -32,7 +32,8 @@ Tasks also come back. If completing a task created the next one, two devices com
 - Listing one kind of entry reads all keys of the document.
 - Two devices that complete the same occurrence come to the same next one in whatever order they sync.
 - While both areas of a moved entry are on their way to another own device, the entry may be missing there for a moment.
-- What others change about an entry while somebody makes it private is lost.
-- Trying a move again changes nothing about an entry that has arrived. If somebody changed it since, the page says so instead.
+- What others change about an entry while somebody makes it private is lost, and what another own device changes about it while it is on its way to the family.
+- Sharing an entry replaces whatever the family has under the same key by then.
+- Trying a move again changes nothing about an entry that has arrived. If what the form asked for is not there any more, the page says so.
 - Of several private copies made at the same time on own devices, only the one that shows is kept when the entry is shared or tidied up.
 - Completions are not cleaned up. A daily task gathers about 365 a year.

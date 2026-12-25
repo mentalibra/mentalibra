@@ -136,11 +136,9 @@ fn change_due(
             let mut due = move_due(occurrence, old, recurrence, after, local_time);
             // Between two places the hour can differ by the season. The
             // following ones must not take that over.
-            let kept = old.time.as_ref().filter(|_| !has_new_time);
-            if let Some(time) = kept
-                && let Some(date) = find_date_there(due.date, time, after.date, local_time)
-            {
-                due.date = date;
+            if let Some(time) = old.time.as_ref().filter(|_| !has_new_time) {
+                let date = find_date_there(due.date, time, after.date, local_time);
+                due.date = date.unwrap_or(due.date);
                 due.time = Some(time.clone());
             }
             Ok(due)
@@ -150,7 +148,7 @@ fn change_due(
 }
 
 /// The day in the time zone of `time` on which it is `date` here at that time,
-/// close to `nearby`.
+/// close to `nearby`. `None` if the clock change left that day out.
 fn find_date_there(
     nearby: Date,
     time: &DueTime,
@@ -494,12 +492,19 @@ mod tests {
                 time: Some(at(time_here)),
                 ..day(date, Some(Rhythm::Months))
             };
-            let before = draft(&entry, Some(typed(day_in_march(1))));
-            let after = draft(&entry, Some(typed(day_in_march(17))));
-            let due = apply(&entry, before, after, here).task.due.unwrap();
+            let move_to = |day| {
+                let before = draft(&entry, Some(typed(day_in_march(1))));
+                let after = draft(&entry, Some(typed(day_in_march(day))));
+                apply(&entry, before, after, here).task.due.unwrap()
+            };
+            let due = move_to(17);
             let shown = TimeZoneConversion::to_local(due.date, due.time.as_ref().unwrap(), here);
             assert_eq!(shown.unwrap().date, day_in_march(17));
             assert_eq!(due.date, day_in_march(expected));
+            assert_eq!(due.time.unwrap().time, at(time_there));
+            // On the day of the clock change itself that is not always
+            // possible. The rhythm keeps its time even then.
+            let due = move_to(14);
             assert_eq!(due.time.unwrap().time, at(time_there));
         }
     }
