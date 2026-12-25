@@ -2,6 +2,7 @@
 
 pub mod area_access_interactors;
 pub mod area_changes;
+mod cared_for_person_summary_mapping;
 mod check_digit;
 pub mod clock_provider;
 pub mod device_log_changes;
@@ -12,11 +13,14 @@ pub mod family_key_rotation;
 mod family_key_update_factory;
 mod family_keys;
 pub mod household_devices;
+pub mod household_interactors;
 pub mod household_invitation_codec;
 pub mod household_invitation_factory;
 mod household_invitation_mapping;
 pub mod household_invitation_rules;
 pub mod household_invitations;
+pub mod household_members;
+pub mod household_persons;
 mod household_summary_mapping;
 pub mod join_approval_envelope;
 pub mod join_request_factory;

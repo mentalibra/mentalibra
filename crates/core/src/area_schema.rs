@@ -13,6 +13,7 @@
 //!   relays     { <url>: true }
 //!   family_key_update:<author>
 //!              signature (64 bytes) and signed bytes
+//!   person:<id> { name, birth_date }
 //! ```
 
 /// Version of this layout. Raise it only for changes older apps cannot read.
@@ -38,4 +39,8 @@ pub(crate) const FOUNDED_AT: &str = "founded_at";
 pub(crate) const CREATED_AT: &str = "created_at";
 pub(crate) const MEMBER_ID: &str = "member_id";
 
+pub(crate) const BIRTH_DATE: &str = "birth_date";
+
+/// Starts the key of a cared-for person.
+pub(crate) const PERSON: &str = "person:";
 pub(crate) const FAMILY_KEY_UPDATE_OF: &str = "family_key_update:";

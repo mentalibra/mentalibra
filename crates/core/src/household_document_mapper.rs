@@ -1,11 +1,10 @@
 //! Translates between the readable household and its area documents.
 
-use automerge::{
-    AutoCommit, ObjId, ObjType, ROOT, ReadDoc, ScalarValue, Value, transaction::Transactable,
-};
+use automerge::{AutoCommit, ObjId, ObjType, ROOT, ReadDoc, transaction::Transactable};
 
 use crate::{
     area_schema as schema,
+    document_fields::{child, map_in, number, put, text, values},
     household::{
         Area, AreaDocument, AreaId, DeviceId, Household, HouseholdId, Member, MemberId,
         RESTORED_PERSON_NAME, SignedKeyUpdate, Timestamp,
@@ -353,59 +352,10 @@ fn put_area(document: &mut AutoCommit, area: &Area) {
     );
 }
 
-// Writing: only ever to maps found or created here, which Automerge accepts.
-
-fn put(document: &mut AutoCommit, map: &ObjId, key: &str, value: impl Into<ScalarValue>) {
-    document
-        .put(map, key, value)
-        .expect("a map takes any value");
-}
-
-/// The map under `key`, created if it is missing.
-fn map_in(document: &mut AutoCommit, parent: &ObjId, key: &str) -> ObjId {
-    child(document, parent, key).unwrap_or_else(|| new_map(document, parent, key))
-}
-
-/// An empty map under `key`, in place of whatever was there.
-fn new_map(document: &mut AutoCommit, parent: &ObjId, key: &str) -> ObjId {
-    document
-        .put_object(parent, key, ObjType::Map)
-        .expect("a map takes any object")
-}
-
 /// The entry `id` of the collection `name`, created if it is missing.
 fn entry_in(document: &mut AutoCommit, name: &str, id: &str) -> ObjId {
     let collection = map_in(document, &ROOT, name);
     map_in(document, &collection, id)
-}
-
-// Reading: anything missing or of another type is `None`.
-
-fn scalar(document: &AutoCommit, map: &ObjId, key: &str) -> Option<ScalarValue> {
-    let (value, _) = document.get(map, key).ok()??;
-    value.into_scalar().ok()
-}
-
-/// Every value under `key`, also those that lost against another one.
-fn values<'a>(
-    document: &'a AutoCommit,
-    map: &ObjId,
-    key: &str,
-) -> impl Iterator<Item = (Value<'a>, ObjId)> {
-    document.get_all(map, key).unwrap_or_default().into_iter()
-}
-
-fn text(document: &AutoCommit, map: &ObjId, key: &str) -> Option<String> {
-    scalar(document, map, key)?.into_string().ok()
-}
-
-fn number(document: &AutoCommit, map: &ObjId, key: &str) -> Option<i64> {
-    scalar(document, map, key)?.as_i64()
-}
-
-fn child(document: &AutoCommit, parent: &ObjId, key: &str) -> Option<ObjId> {
-    let (value, id) = document.get(parent, key).ok()??;
-    (value.to_objtype() == Some(ObjType::Map)).then_some(id)
 }
 
 /// Every readable entry of the collection `name`, ordered by identifier.

@@ -10,6 +10,9 @@ import { sveltekit } from "@sveltejs/kit/vite";
 import process from "node:process";
 const host = process.env.TAURI_DEV_HOST;
 
+// Only a stable release gets a version without a suffix from release.yml.
+const isStable = /^\d+\.\d+\.\d+$/.test(process.env.MENTALIBRA_VERSION ?? "");
+
 // https://vite.dev/config/
 export default defineConfig(() => ({
   plugins: [
@@ -18,6 +21,8 @@ export default defineConfig(() => ({
       adapter: adapter({ fallback: "index.html" }),
     }),
   ],
+
+  define: { __TEST_BUILD__: JSON.stringify(!isStable) },
 
   // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
   //

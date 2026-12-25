@@ -1,0 +1,31 @@
+/** Which pages have the frame around them, and where "back" leads. */
+import type { Page } from "../household/setup.ts";
+
+/** The pages that are always one tap away. */
+export const tabs = ["today", "tasks", "calendar", "lists"] as const;
+
+export type Tab = (typeof tabs)[number];
+
+export type FramedPageName =
+  Tab | "more" | "household" | "private" | "vault" | "pairing" | "newSheet";
+
+/** From "today", back leaves the app. */
+const before: Record<FramedPageName, FramedPageName | null> = {
+  today: null,
+  tasks: "today",
+  calendar: "today",
+  lists: "today",
+  more: "today",
+  household: "more",
+  private: "more",
+  vault: "more",
+  pairing: "more",
+  newSheet: "more",
+};
+
+/**
+ * The page that "back" leads to, or null to leave the app. Setting up,
+ * unlocking and joining have no page to go back to.
+ */
+export const pageBefore = (name: Page["name"]): FramedPageName | null =>
+  name in before ? before[name as FramedPageName] : null;

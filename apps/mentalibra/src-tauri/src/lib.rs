@@ -5,6 +5,7 @@ use serde::Serialize;
 mod ai_spike;
 #[cfg(target_os = "android")]
 mod background_sync;
+mod household;
 mod interactors;
 mod pairing;
 mod private;
@@ -49,6 +50,9 @@ pub fn run() {
             ai_spike::ai_spike_download,
             ai_spike::ai_spike_llm,
             ai_spike::ai_spike_stt,
+            household::add_cared_for_person,
+            household::edit_cared_for_person,
+            household::show_household,
             pairing::agree_to_offer,
             pairing::confirm_join,
             pairing::finish_joining,

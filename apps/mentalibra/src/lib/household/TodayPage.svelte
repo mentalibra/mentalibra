@@ -1,7 +1,5 @@
 <script lang="ts">
-  import { invoke } from "@tauri-apps/api/core";
   import { greetingKey, pickLocale, t } from "#lib/i18n.ts";
-  import { current } from "./current-page.svelte.ts";
   import DisputedRemovalView from "./DisputedRemovalView.svelte";
   import {
     describeDevice,
@@ -15,16 +13,12 @@
     showRecoveryNotices,
     type RecoveryNotices,
   } from "./recovery.ts";
-  import SpikeLinks from "./SpikeLinks.svelte";
   import type { HouseholdSummary } from "./setup.ts";
   import { listSyncNotices, syncNoticeText, type SyncNotice } from "./sync.ts";
-
-  type AppInfo = { version: string; core_version: string };
 
   let { household }: { household: HouseholdSummary } = $props();
 
   const locale = pickLocale(navigator.language);
-  let info = $state<AppInfo | null>(null);
   let sheetAdvised = $state(false);
   let notices = $state<RecoveryNotices | null>(null);
   let syncNotices = $state<SyncNotice[]>([]);
@@ -38,12 +32,6 @@
         notices.dropped_devices.length > 0 ||
         notices.sheet_replaced),
   );
-
-  $effect(() => {
-    invoke<AppInfo>("app_info")
-      .then((result) => (info = result))
-      .catch(() => (info = null));
-  });
 
   $effect(() => {
     // Read again whenever a sync brings another household state.
@@ -113,43 +101,4 @@
   {:else if !hasNotices && syncNotices.length === 0 && unanswered.length === 0}
     <p>{t(locale, "nothingToday")}</p>
   {/if}
-  <button
-    class="quiet"
-    onclick={() => (current.page = { name: "private", household })}
-  >
-    {t(locale, "privateTitle")}
-  </button>
-  <button
-    class="quiet"
-    onclick={() => (current.page = { name: "vault", household })}
-  >
-    {t(locale, "vaultTitle")}
-  </button>
-  <button
-    class="quiet"
-    onclick={() => (current.page = { name: "pairing", household })}
-  >
-    {t(locale, "devicesTitle")}
-  </button>
-  <button
-    class="quiet"
-    onclick={() => (current.page = { name: "recoverySheet", household })}
-  >
-    {t(locale, "newSheet")}
-  </button>
-
-  <footer>
-    {#if info}
-      <p>{t(locale, "version")} {info.version}</p>
-    {/if}
-    <SpikeLinks />
-  </footer>
 </PageFrame>
-
-<style>
-  footer {
-    margin-top: 3rem;
-    font-size: 0.8rem;
-    opacity: 0.75;
-  }
-</style>

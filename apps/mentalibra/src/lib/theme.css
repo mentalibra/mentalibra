@@ -1,0 +1,31 @@
+/* Colours, spacing and sizes of the whole app. Light and dark follow the
+   system. */
+:root {
+  --text: #1f2a2e;
+  --ground: #f6f5f1;
+  --raised: #ffffff;
+  --accent: #24515c;
+  --on-accent: #ffffff;
+  --line: color-mix(in srgb, var(--text) 18%, transparent);
+
+  --content-width: 45rem;
+  --space: 1rem;
+  --touch-size: max(3rem, 48px);
+  --radius: 0.4rem;
+
+  font-family: system-ui, sans-serif;
+  color: var(--text);
+  background: var(--ground);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --text: #e8eaea;
+    --ground: #161a1c;
+    --raised: #1f2527;
+    --accent: #9fcdd8;
+    --on-accent: #10181a;
+
+    color-scheme: dark;
+  }
+}

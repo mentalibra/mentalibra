@@ -1,12 +1,23 @@
 <script lang="ts">
+  import { onBackButtonPress } from "@tauri-apps/api/app";
+  import AppFrame from "#lib/frame/AppFrame.svelte";
+  import EmptyPage from "#lib/frame/EmptyPage.svelte";
+  import { mayGoBack, mayLeave } from "#lib/frame/leaving.ts";
+  import MorePage from "#lib/frame/MorePage.svelte";
+  import { pageBefore, type FramedPageName } from "#lib/frame/navigation.ts";
+  import { leaving } from "#lib/frame/open-form.svelte.ts";
   import { current } from "#lib/household/current-page.svelte.ts";
   import { pageAfterStart, startApp } from "#lib/household/setup.ts";
+  import HouseholdPage from "#lib/household/HouseholdPage.svelte";
   import { joinRequest } from "#lib/household/join-request.svelte.ts";
   import JoinPage from "#lib/household/JoinPage.svelte";
   import { onJoinRequest } from "#lib/household/pairing.ts";
   import PairingPage from "#lib/household/PairingPage.svelte";
   import PrivatePage from "#lib/household/PrivatePage.svelte";
-  import { lockPrivate } from "#lib/household/private-area.svelte.ts";
+  import {
+    lockPrivate,
+    privateArea,
+  } from "#lib/household/private-area.svelte.ts";
   import { createAutoLock } from "#lib/household/private.ts";
   import RecoverySheetPage from "#lib/household/RecoverySheetPage.svelte";
   import RestorePage from "#lib/household/RestorePage.svelte";
@@ -20,6 +31,25 @@
   import { VAULT_IDLE_MILLIS } from "#lib/household/vault.ts";
 
   const page = $derived(current.page);
+  const canGoBack = $derived(pageBefore(page.name) !== null);
+
+  /** Leaves the household as it is. Does nothing without one. */
+  function openFramed(name: FramedPageName) {
+    if (name === current.page.name || !mayLeave(leaving)) return;
+    if ("household" in current.page) {
+      current.page = { name, household: current.page.household };
+    }
+  }
+
+  // The back button of Android. Without a listener it leaves the app.
+  $effect(() => {
+    if (!canGoBack) return;
+    const listening = onBackButtonPress(() => {
+      const before = pageBefore(current.page.name);
+      if (before && mayGoBack(leaving)) openFramed(before);
+    }).catch(() => null); // Only Android has one.
+    return () => void listening.then((listener) => listener?.unregister());
+  });
 
   // Both areas lock when the app is left, or after their own idle interval.
   $effect(() => {
@@ -93,12 +123,36 @@
   <StorageProblemPage problem={page.problem} />
 {:else if page.name === "recoverySheet"}
   <RecoverySheetPage household={page.household} />
-{:else if page.name === "today"}
-  <TodayPage household={page.household} />
-{:else if page.name === "private"}
-  <PrivatePage household={page.household} />
-{:else if page.name === "vault"}
-  <VaultPage household={page.household} />
-{:else if page.name === "pairing"}
-  <PairingPage household={page.household} />
+{:else if page.name !== "starting"}
+  <AppFrame
+    page={page.name}
+    privateOpen={privateArea.open}
+    onopen={openFramed}
+    onlock={lockPrivate}
+  >
+    {#if page.name === "today"}
+      <TodayPage household={page.household} />
+    {:else if page.name === "tasks"}
+      <EmptyPage title="tasksTitle" />
+    {:else if page.name === "calendar"}
+      <EmptyPage title="calendarTitle" />
+    {:else if page.name === "lists"}
+      <EmptyPage title="listsTitle" />
+    {:else if page.name === "more"}
+      <MorePage onopen={openFramed} />
+    {:else if page.name === "household"}
+      <HouseholdPage
+        household={page.household}
+        ondevices={() => openFramed("pairing")}
+      />
+    {:else if page.name === "private"}
+      <PrivatePage />
+    {:else if page.name === "vault"}
+      <VaultPage household={page.household} />
+    {:else if page.name === "pairing"}
+      <PairingPage />
+    {:else if page.name === "newSheet"}
+      <RecoverySheetPage household={page.household} />
+    {/if}
+  </AppFrame>
 {/if}
