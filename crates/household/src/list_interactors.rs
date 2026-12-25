@@ -622,6 +622,20 @@ mod tests {
     }
 
     #[test]
+    fn an_entry_of_a_shared_list_becomes_a_shared_task_whatever_the_form_says() {
+        let (fixture, key) = Fixture::with_item(Visibility::Shared);
+        let input = TaskInput {
+            visibility: Visibility::Private,
+            ..task("Soap")
+        };
+        let soap = fixture.item(&key);
+        fixture.lists.turn_item_into_task(&soap, input).unwrap();
+        let row = fixture.tasks(TaskFilter::All).remove(0);
+        // Only a private one would be mine without asking.
+        assert_eq!((row.is_private, row.assignee), (false, None));
+    }
+
+    #[test]
     fn a_task_from_an_entry_can_have_a_rhythm() {
         let (fixture, key) = Fixture::with_item(Visibility::Shared);
         let soap = fixture.item(&key);
