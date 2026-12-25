@@ -8,8 +8,8 @@ use jiff::civil::Weekday;
 use crate::{
     area_schema as schema,
     document_fields::{child, map_in, new_map, number, put, scalar, text},
-    household::{AreaDocument, MemberId, TaskId, Timestamp},
-    task::{DueTime, Recurrence, Rhythm, Task, TaskDue},
+    household::{AreaDocument, DeviceId, MemberId, TaskId, Timestamp},
+    task::{Completion, DueTime, Recurrence, Rhythm, Task, TaskDue},
     task_draft::TaskEntry,
     visibility::Visibility,
 };
@@ -50,6 +50,7 @@ impl TaskDocumentMapper {
         }
         write_persons(document, &entry, &task.person_ids);
         write_due(document, &entry, task.due.as_ref());
+        write_completions(document, &entry, &task.completions);
         if trashed_at_in(document, &entry) != task.trashed_at {
             match task.trashed_at {
                 Some(at) => put(document, &entry, schema::TRASHED_AT, at.unix_millis),
@@ -101,6 +102,38 @@ fn write_persons(document: &mut AutoCommit, entry: &ObjId, person_ids: &BTreeSet
     }
 }
 
+/// Each completion has a key of its own device, so that two devices never
+/// overwrite each other. What this app cannot read stays.
+fn write_completions(document: &mut AutoCommit, entry: &ObjId, completions: &[Completion]) {
+    let stored = completions_in(document, entry);
+    if stored == completions {
+        return;
+    }
+    let map = map_in(document, entry, schema::COMPLETIONS);
+    for removed in &stored {
+        let key = encode_completion_key(removed);
+        if !completions
+            .iter()
+            .any(|kept| encode_completion_key(kept) == key)
+        {
+            delete(document, &map, &key);
+        }
+    }
+    for completion in completions {
+        if !stored.contains(completion) {
+            let done = new_map(document, &map, &encode_completion_key(completion));
+            put(document, &done, schema::AT, completion.at.unix_millis);
+            put(document, &done, schema::ON, completion.on.to_string());
+            put(
+                document,
+                &done,
+                schema::BY,
+                completion.completed_by.to_string(),
+            );
+        }
+    }
+}
+
 /// Replaces the due date as a whole: the date of one device and the time of
 /// another must not come together.
 fn write_due(document: &mut AutoCommit, entry: &ObjId, due: Option<&TaskDue>) {
@@ -123,7 +156,11 @@ fn delete(document: &mut AutoCommit, map: &ObjId, key: &str) {
 }
 
 fn encode_due(due: &TaskDue) -> Vec<(&'static str, String)> {
-    let mut fields = vec![(schema::DATE, due.date.to_string())];
+    let mut fields = vec![
+        (schema::NUMBER, due.number.to_string()),
+        (schema::DATE, due.date.to_string()),
+        (schema::RHYTHM_DATE, due.rhythm_date.to_string()),
+    ];
     if let Some(DueTime { time, time_zone }) = &due.time {
         fields.push((schema::TIME, time.to_string()));
         fields.push((schema::TIME_ZONE, time_zone.clone()));
@@ -136,6 +173,10 @@ fn encode_due(due: &TaskDue) -> Vec<(&'static str, String)> {
         fields.extend(weekdays.map(|weekdays| (schema::WEEKDAYS, weekdays)));
     }
     fields
+}
+
+fn encode_completion_key(completion: &Completion) -> String {
+    format!("{}:{}", completion.number, completion.device_id)
 }
 
 /// The weekdays as numbers in a row, 1 for Monday.
@@ -169,6 +210,7 @@ fn task_in(
                 StoredDue::Readable(due) => Some(due),
                 StoredDue::Missing | StoredDue::Unreadable => None,
             },
+            completions: completions_in(document, entry),
             created_at: Timestamp {
                 unix_millis: number(document, entry, schema::CREATED_AT).unwrap_or_default(),
             },
@@ -230,12 +272,48 @@ fn decode_due(document: &AutoCommit, map: &ObjId) -> Option<TaskDue> {
         None
     };
     let due = TaskDue {
+        number: decode_number(&field(schema::NUMBER)?)?,
         date: field(schema::DATE)?.parse().ok()?,
+        rhythm_date: field(schema::RHYTHM_DATE)?.parse().ok()?,
         time,
         recurrence,
     };
     // Whatever this app would not write itself comes from a newer one.
     (encode_due(&due).len() == document.keys(map).count()).then_some(due)
+}
+
+/// Occurrences are counted from 1.
+fn decode_number(number: &str) -> Option<u32> {
+    number.parse().ok().filter(|&number| number > 0)
+}
+
+fn completions_in(document: &AutoCommit, entry: &ObjId) -> Vec<Completion> {
+    let Some(map) = child(document, entry, schema::COMPLETIONS) else {
+        return Vec::new();
+    };
+    let mut completions: Vec<_> = document
+        .keys(&map)
+        .filter_map(|key| decode_completion(document, &map, &key))
+        .collect();
+    completions.sort_by_key(|completion| (completion.number, completion.device_id));
+    completions
+}
+
+/// `None` if it is broken: then it does not count.
+fn decode_completion(document: &AutoCommit, map: &ObjId, key: &str) -> Option<Completion> {
+    let (occurrence, device_id) = key.split_once(':')?;
+    let done = child(document, map, key)?;
+    let completion = Completion {
+        number: decode_number(occurrence)?,
+        device_id: DeviceId::parse(device_id)?,
+        at: Timestamp {
+            unix_millis: number(document, &done, schema::AT)?,
+        },
+        on: text(document, &done, schema::ON)?.parse().ok()?,
+        completed_by: MemberId::parse(&text(document, &done, schema::BY)?)?,
+    };
+    // Another spelling of the same key would count twice.
+    (encode_completion_key(&completion) == key).then_some(completion)
 }
 
 fn decode_rhythm(name: &str, weekdays: Option<String>) -> Option<Rhythm> {
@@ -265,6 +343,7 @@ mod tests {
     use super::*;
     use crate::{
         household_document_mapper::{HouseholdDocumentMapper, test_data::*},
+        task::test_data::completion,
         task_draft::test_data::task_entry,
     };
 
@@ -320,7 +399,9 @@ mod tests {
 
     fn due(day: i8, time: Option<DueTime>, rhythm: Option<Rhythm>) -> Option<TaskDue> {
         Some(TaskDue {
+            number: 3,
             date: date(2026, 12, day),
+            rhythm_date: date(2026, 12, 22),
             time,
             recurrence: rhythm.map(|rhythm| Recurrence {
                 start: date(2026, 12, 1),
@@ -328,6 +409,10 @@ mod tests {
                 rhythm,
             }),
         })
+    }
+
+    fn done(number: u32) -> Completion {
+        completion(number, date(2026, 12, 24))
     }
 
     #[test]
@@ -348,6 +433,7 @@ mod tests {
         ]) {
             let task = Task {
                 due,
+                completions: (1..u32::from(number)).map(done).collect(),
                 assignee: (number % 2 == 0).then_some(ALEX),
                 person_ids: (1..number)
                     .map(|id| MemberId::from_bytes([id; 16]))
@@ -376,9 +462,11 @@ mod tests {
             assignee: Some(ROBIN),
             person_ids: BTreeSet::from([ALEX, ROBIN]),
             due: due(24, berlin(17), None),
+            completions: vec![done(1), done(2)],
             ..task(1)
         };
         let fewer = Task {
+            completions: vec![done(2)],
             person_ids: BTreeSet::from([ROBIN]),
             due: due(25, None, None),
             ..full.clone()
@@ -396,6 +484,7 @@ mod tests {
             assignee: Some(ALEX),
             person_ids: BTreeSet::from([ROBIN]),
             due: due(24, berlin(17), Some(Rhythm::Days)),
+            completions: vec![done(1)],
             ..task(1)
         };
         let mut area = Mapper::write(family(), &task);
@@ -501,6 +590,8 @@ mod tests {
     #[test]
     fn a_due_date_this_app_cannot_read_is_reported_and_stays_until_there_is_a_new_one() {
         let weekly = [
+            (schema::NUMBER, "1"),
+            (schema::RHYTHM_DATE, "2026-12-24"),
             (schema::DATE, "2026-12-24"),
             (schema::START, "2026-12-01"),
             (schema::EVERY, "1"),
@@ -508,6 +599,9 @@ mod tests {
             (schema::WEEKDAYS, "14"),
         ];
         let broken = [
+            (schema::NUMBER, "0"),
+            (schema::NUMBER, "first"),
+            (schema::RHYTHM_DATE, "Christmas"),
             (schema::DATE, "Christmas"),
             (schema::START, "early"),
             (schema::EVERY, "0"),
@@ -558,5 +652,59 @@ mod tests {
         let entry = entry_of(&area, 1);
         put(&mut area.document, &entry, schema::DUE, "tomorrow");
         assert!(Mapper::list(&area, Visibility::Shared)[0].has_unreadable_due);
+    }
+
+    #[test]
+    fn completions_of_two_devices_are_both_kept_and_undone_one_by_one() {
+        let mut area = Mapper::write(family(), &task(1));
+        let mine = done(1);
+        let theirs = Completion {
+            device_id: DeviceId::from_bytes([6; 16]),
+            ..mine
+        };
+        let with = |completions| Task {
+            completions,
+            ..task(1)
+        };
+        let mut other = Mapper::write(fork(&mut area), &with(vec![theirs]));
+        let mut area = Mapper::write(area, &with(vec![mine]));
+        let both = tasks_after_merge(fork(&mut area), fork(&mut other));
+        assert_eq!(both, [with(vec![mine, theirs])]);
+        // Undone here while the other device did the same: it stays done.
+        let area = Mapper::write(area, &with(vec![]));
+        assert_eq!(tasks_after_merge(area, other), [with(vec![theirs])]);
+    }
+
+    #[test]
+    fn broken_completions_of_another_device_do_not_count() {
+        let device = done(1).device_id;
+        let write = |key: &str, fields: &[(&str, &str)]| {
+            let mut area = Mapper::write(family(), &task(1));
+            let entry = entry_of(&area, 1);
+            let document = &mut area.document;
+            let map = child(document, &entry, schema::COMPLETIONS).unwrap();
+            let done = new_map(document, &map, key);
+            put(document, &done, schema::AT, 5);
+            for (key, value) in fields {
+                put(document, &done, key, *value);
+            }
+            put(document, &map, "7", "text");
+            tasks(&area).remove(0).completions
+        };
+        let by = done(1).completed_by.to_string();
+        let intact = [(schema::ON, "2026-12-24"), (schema::BY, by.as_str())];
+        assert_eq!(write(&format!("1:{device}"), &intact), [done(1)]);
+        for number in ["0", "-1", "+1", "01", "4294967296", ""] {
+            assert_eq!(write(&format!("{number}:{device}"), &intact), []);
+        }
+        assert_eq!(write("1:no id", &intact), []);
+        for broken in [
+            &intact[..1],
+            &intact[1..],
+            &[intact[0], (schema::BY, "nobody")],
+            &[intact[1], (schema::ON, "Christmas")],
+        ] {
+            assert_eq!(write(&format!("1:{device}"), broken), []);
+        }
     }
 }

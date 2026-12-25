@@ -58,7 +58,8 @@ impl AreaChanges {
     }
 
     /// Takes the change from the current household and publishes it only
-    /// after saving. A failed write leaves the interaction safe to retry.
+    /// after saving. If a failed write still replaced the file, the open area
+    /// has the change, too.
     ///
     /// While the app is locked, `change` sees only the family area. Without
     /// a household nothing happens.
@@ -70,12 +71,12 @@ impl AreaChanges {
         let Some(household) = self.session.read_syncable_household() else {
             return Ok(false);
         };
-        let Some(mut changed) = change(household) else {
+        let Some(KeyedArea { document, key }) = change(household) else {
             return Ok(false);
         };
-        self.areas.save_area(&mut changed)?;
+        let document = self.save(document, key)?;
         self.session
-            .change_open_area(changed.document.area_id, |_| changed.document);
+            .change_open_area(document.area_id, |_| document);
         drop(saving);
         self.sync_queue.add(SyncTrigger::Changed);
         Ok(true)

@@ -5,7 +5,8 @@ use std::path::Path;
 use mentalibra_core::{
     household::TaskId,
     task::Task,
-    task_draft::{TaskDraft, TaskProblem},
+    task_completions::TaskCompletions,
+    task_draft::{TaskDraft, TaskEntry, TaskProblem},
     task_factory::TaskFactory,
     task_occurrences::TaskOccurrences,
     task_rules::TaskRules,
@@ -39,7 +40,7 @@ pub enum CreateTaskOutcome {
     PrivateAreaLocked,
 }
 
-/// Shows, creates and deletes tasks.
+/// Shows, creates, completes and deletes tasks.
 #[derive(Debug)]
 pub struct TaskInteractors {
     session: Session,
@@ -81,10 +82,10 @@ impl TaskInteractors {
     /// # Panics
     /// If the household is locked.
     pub fn create_task(&self, input: TaskInput) -> Result<CreateTaskOutcome, SaveError> {
-        let draft = match TaskRules::check(&TaskDraft::from(input)) {
-            Ok(draft) => draft,
-            Err(problem) => return Ok(CreateTaskOutcome::Invalid(problem)),
-        };
+        let draft = TaskDraft::from(input);
+        if let Err(problem) = TaskRules::check(&draft) {
+            return Ok(CreateTaskOutcome::Invalid(problem));
+        }
         let entry = TaskFactory::create(
             draft,
             self.persons.find_own(),
@@ -100,14 +101,42 @@ impl TaskInteractors {
     /// Moves a task to the trash.
     pub fn delete_task(&self, task_id: &str) -> Result<ChangeTaskOutcome, SaveError> {
         let local_time = ClockProvider::read_local_time();
-        change_task(&self.tasks, task_id, |task| {
-            TaskUpdate::trash(task, &local_time)
+        change_task(&self.tasks, task_id, |entry| {
+            Some(TaskUpdate::trash(entry.task, &local_time))
         })
     }
 
     /// Brings a task back from the trash.
     pub fn restore_task(&self, task_id: &str) -> Result<ChangeTaskOutcome, SaveError> {
-        change_task(&self.tasks, task_id, TaskUpdate::restore)
+        change_task(&self.tasks, task_id, |entry| {
+            Some(TaskUpdate::restore(entry.task))
+        })
+    }
+
+    /// Records that this occurrence is done, by whoever uses this device. The
+    /// next one follows from it.
+    ///
+    /// # Panics
+    /// If the household does not know this device. It cannot be open then.
+    pub fn complete_task(
+        &self,
+        task_id: &str,
+        number: u32,
+    ) -> Result<ChangeTaskOutcome, SaveError> {
+        let local_time = ClockProvider::read_local_time();
+        let me = self.persons.find_own();
+        let device_id = self.session.read_locked_keyring().device_id;
+        change_task(&self.tasks, task_id, |entry| {
+            TaskCompletions::complete(entry, number, &local_time, me, device_id)
+        })
+    }
+
+    /// Takes back that this occurrence was done.
+    pub fn reopen_task(&self, task_id: &str, number: u32) -> Result<ChangeTaskOutcome, SaveError> {
+        let local_time = ClockProvider::read_local_time();
+        change_task(&self.tasks, task_id, |entry| {
+            TaskCompletions::reopen(entry, number, &local_time)
+        })
     }
 }
 
@@ -115,7 +144,7 @@ impl TaskInteractors {
 fn change_task(
     tasks: &HouseholdTasks,
     task_id: &str,
-    change: impl FnOnce(Task) -> Task,
+    change: impl FnOnce(TaskEntry) -> Option<Task>,
 ) -> Result<ChangeTaskOutcome, SaveError> {
     match TaskId::parse(task_id) {
         Some(task_id) => tasks.change(task_id, change),
@@ -125,8 +154,15 @@ fn change_task(
 
 #[cfg(test)]
 mod tests {
+    use std::{collections::BTreeSet, num::NonZeroU16};
+
     use jiff::civil::{date, time};
-    use mentalibra_core::{task_draft::TaskDueDraft, visibility::Visibility};
+    use mentalibra_core::{
+        household::Timestamp,
+        task::{Recurrence, Rhythm, TaskDue},
+        task_draft::TaskDueDraft,
+        visibility::Visibility,
+    };
 
     use super::*;
     use crate::{dialog::TaskGroup, setup_interactors::test_data::*};
@@ -248,6 +284,69 @@ mod tests {
             assert_eq!(interactors.delete_task(unknown).unwrap(), missing);
             assert_eq!(interactors.restore_task(unknown).unwrap(), missing);
         }
+    }
+
+    #[test]
+    fn a_completed_task_is_under_done_and_can_be_reopened() {
+        let (_device, _session, interactors) = founded();
+        interactors
+            .create_task(input("Buy milk", Visibility::Shared))
+            .unwrap();
+        let before = interactors.show_tasks(TaskFilter::All);
+        let task_id = &before.rows[0].task_id;
+        let saved = ChangeTaskOutcome::Saved;
+        assert_eq!(interactors.complete_task(task_id, 1).unwrap(), saved);
+        assert_eq!(interactors.show_tasks(TaskFilter::All).rows, []);
+        let done = interactors.show_tasks(TaskFilter::Done).rows;
+        let completion = done[0].completion.as_ref().unwrap();
+        assert!(completion.can_reopen);
+        assert_eq!(
+            completion.completed_by.as_ref(),
+            Some(&before.persons[0].name)
+        );
+        assert_eq!(interactors.reopen_task(task_id, 1).unwrap(), saved);
+        assert_eq!(interactors.show_tasks(TaskFilter::All), before);
+        let missing = ChangeTaskOutcome::Missing;
+        assert_eq!(interactors.reopen_task(task_id, 1).unwrap(), missing);
+        assert_eq!(interactors.complete_task(task_id, 2).unwrap(), missing);
+        assert_eq!(interactors.complete_task("no id", 1).unwrap(), missing);
+    }
+
+    #[test]
+    fn after_a_recurring_task_the_next_one_appears() {
+        let (_device, _session, interactors) = founded();
+        let day = date(9990, 1, 1);
+        let entry = TaskEntry {
+            task: Task {
+                task_id: TaskId::from_bytes([7; 16]),
+                title: "Water the plants".into(),
+                assignee: None,
+                person_ids: BTreeSet::new(),
+                due: Some(TaskDue {
+                    number: 1,
+                    date: day,
+                    rhythm_date: day,
+                    time: None,
+                    recurrence: Some(Recurrence {
+                        start: day,
+                        every: NonZeroU16::new(3).unwrap(),
+                        rhythm: Rhythm::Days,
+                    }),
+                }),
+                completions: Vec::new(),
+                created_at: Timestamp { unix_millis: 1 },
+                trashed_at: None,
+            },
+            visibility: Visibility::Private,
+            has_unreadable_due: false,
+        };
+        interactors.tasks.save(&entry).unwrap();
+        let task_id = entry.task.task_id.to_string();
+        interactors.complete_task(&task_id, 1).unwrap();
+        let rows = interactors.show_tasks(TaskFilter::All).rows;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].date, Some(date(9990, 1, 4)));
+        assert_eq!(rows[0].number, 2);
     }
 
     #[test]

@@ -25,7 +25,8 @@ pub enum SaveTaskOutcome {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum ChangeTaskOutcome {
     Saved,
-    /// It is gone, or private and locked by now.
+    /// It is gone, private and locked by now, or no longer as the page shows
+    /// it.
     Missing,
 }
 
@@ -46,15 +47,11 @@ impl HouseholdTasks {
 
     /// Saves a new task.
     pub fn save(&self, entry: &TaskEntry) -> Result<SaveTaskOutcome, SaveError> {
-        let is_saved = self.area_changes.save_and_commit(|open| {
+        let saved = self.area_changes.save_and_commit(|open| {
             let area = AreaSelection::choose(AreaSelection::list(open), entry.visibility)?;
             Some(write_task(area, &entry.task))
-        })?;
-        Ok(if is_saved {
-            SaveTaskOutcome::Saved
-        } else {
-            SaveTaskOutcome::PrivateAreaLocked
-        })
+        });
+        self.finish_saving(entry.task.task_id, saved)
     }
 
     /// Finds a task and saves what `change` makes of it, in the area it is
@@ -62,15 +59,17 @@ impl HouseholdTasks {
     pub fn change(
         &self,
         task_id: TaskId,
-        change: impl FnOnce(Task) -> Task,
+        change: impl FnOnce(TaskEntry) -> Option<Task>,
     ) -> Result<ChangeTaskOutcome, SaveError> {
         let is_saved = self.area_changes.save_and_commit(|open| {
             let areas = AreaSelection::list(open);
-            let TaskEntry {
-                task, visibility, ..
-            } = TaskEntries::find(list_tasks(&areas), task_id)?;
-            let area = AreaSelection::choose(areas, visibility)?;
-            Some(write_task(area, &change(task)))
+            let entry = TaskEntries::find(list_tasks(&areas), task_id)?;
+            let area = AreaSelection::choose(areas, entry.visibility)?;
+            let task = Task {
+                task_id,
+                ..change(entry)?
+            };
+            Some(write_task(area, &task))
         })?;
         Ok(if is_saved {
             ChangeTaskOutcome::Saved
@@ -85,6 +84,23 @@ impl HouseholdTasks {
     /// If the household is locked.
     pub fn list(&self) -> Vec<TaskEntry> {
         list_tasks(&AreaSelection::list(self.session.read_open_household()))
+    }
+
+    /// A write can fail after the file was replaced. Then the task is there,
+    /// and trying again would create a second one.
+    fn finish_saving(
+        &self,
+        task_id: TaskId,
+        saved: Result<bool, SaveError>,
+    ) -> Result<SaveTaskOutcome, SaveError> {
+        match saved {
+            Ok(true) => Ok(SaveTaskOutcome::Saved),
+            Ok(false) => Ok(SaveTaskOutcome::PrivateAreaLocked),
+            Err(error) => match TaskEntries::find(self.list(), task_id) {
+                Some(_) => Ok(SaveTaskOutcome::Saved),
+                None => Err(error),
+            },
+        }
     }
 }
 
@@ -162,9 +178,13 @@ mod tests {
         }
 
         fn rename(&self, entry: &TaskEntry, title: &str) -> ChangeTaskOutcome {
-            let change = |task| Task {
-                title: title.into(),
-                ..task
+            let change = |entry: TaskEntry| {
+                Some(Task {
+                    title: title.into(),
+                    // Whatever comes back is written to the task that was found.
+                    task_id: TaskId::from_bytes([8; 16]),
+                    ..entry.task
+                })
             };
             self.tasks.change(entry.task.task_id, change).unwrap()
         }
@@ -199,6 +219,7 @@ mod tests {
                 assignee: None,
                 person_ids: BTreeSet::from([MemberId::from_bytes([3; 16])]),
                 due: None,
+                completions: Vec::new(),
                 created_at: Timestamp { unix_millis: 7 },
                 trashed_at: None,
             },
@@ -252,6 +273,30 @@ mod tests {
         assert_eq!(fixture.tasks.list(), []);
         assert_eq!(fixture.tasks.save(&entry).unwrap(), SAVED);
         assert_eq!(fixture.after_restart(), [entry]);
+    }
+
+    #[test]
+    fn a_task_that_reached_the_disk_despite_an_error_is_not_created_twice() {
+        let fixture = founded();
+        let entry = entry(Visibility::Shared, "Buy shoes");
+        let task_id = entry.task.task_id;
+        let error = || Err(std::io::Error::other("simulated failure after replacement").into());
+        assert!(fixture.tasks.finish_saving(task_id, error()).is_err());
+        fixture.tasks.save(&entry).unwrap();
+        let outcome = fixture.tasks.finish_saving(task_id, error());
+        assert_eq!(outcome.unwrap(), SAVED);
+    }
+
+    #[test]
+    fn a_change_that_is_refused_saves_nothing() {
+        let fixture = founded();
+        let entry = entry(Visibility::Shared, "Buy shoes");
+        fixture.tasks.save(&entry).unwrap();
+        let family = fixture.file(fixture.family());
+        let before = fs::read(&family).unwrap();
+        let outcome = fixture.tasks.change(entry.task.task_id, |_| None).unwrap();
+        assert_eq!(outcome, ChangeTaskOutcome::Missing);
+        assert_eq!(fs::read(&family).unwrap(), before);
     }
 
     #[test]

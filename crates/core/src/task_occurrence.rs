@@ -2,13 +2,21 @@
 
 use jiff::civil::{Date, Time};
 
-use crate::task_draft::TaskEntry;
+use crate::{task::Completion, task_draft::TaskEntry};
 
 /// The occurrence of a task that is up now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskOccurrence {
     pub entry: TaskEntry,
+    /// Counted from 1.
+    pub number: u32,
     pub due: Option<LocalDue>,
+    /// It was the last one.
+    pub is_done: bool,
+    /// The one that counts for each occurrence done so far, oldest first.
+    pub completions: Vec<Completion>,
+    /// Whether the last of them can be undone.
+    pub can_reopen: bool,
 }
 
 /// When something is due, as the clock of this device shows it.

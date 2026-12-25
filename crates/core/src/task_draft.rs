@@ -56,6 +56,7 @@ pub(crate) mod test_data {
                 assignee: None,
                 person_ids: BTreeSet::new(),
                 due: None,
+                completions: Vec::new(),
                 created_at: Timestamp { unix_millis: 7 },
                 trashed_at: None,
             },

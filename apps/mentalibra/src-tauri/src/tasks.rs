@@ -50,3 +50,31 @@ pub fn restore_task(
         .run(&app, |interactors| interactors.tasks.restore_task(&task_id))
         .map_err(|error| error.to_string())
 }
+
+#[tauri::command(async)]
+pub fn complete_task(
+    app: AppHandle,
+    interactors: State<'_, SharedInteractors>,
+    task_id: String,
+    number: u32,
+) -> Result<ChangeTaskOutcome, String> {
+    interactors
+        .run(&app, |interactors| {
+            interactors.tasks.complete_task(&task_id, number)
+        })
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(async)]
+pub fn reopen_task(
+    app: AppHandle,
+    interactors: State<'_, SharedInteractors>,
+    task_id: String,
+    number: u32,
+) -> Result<ChangeTaskOutcome, String> {
+    interactors
+        .run(&app, |interactors| {
+            interactors.tasks.reopen_task(&task_id, number)
+        })
+        .map_err(|error| error.to_string())
+}

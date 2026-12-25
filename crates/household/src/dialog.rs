@@ -72,6 +72,8 @@ pub enum TaskFilter {
     Mine,
     All,
     Private,
+    /// What was done lately, the latest first.
+    Done,
     /// Deleted ones, the latest first.
     Trash,
 }
@@ -92,6 +94,8 @@ pub enum TaskGroup {
 pub struct TaskRow {
     /// Hexadecimal.
     pub task_id: String,
+    /// Which occurrence of the task it is. The page hands both back.
+    pub number: u32,
     pub title: String,
     pub is_private: bool,
     pub group: TaskGroup,
@@ -104,6 +108,17 @@ pub struct TaskRow {
     pub person_names: Vec<String>,
     /// Another app wrote a due date that this one cannot read.
     pub has_unreadable_due: bool,
+    /// Only for what was done.
+    pub completion: Option<CompletionSummary>,
+}
+
+/// When an occurrence was done and by whom.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CompletionSummary {
+    pub on: Date,
+    /// Missing if the person does not belong to the household any more.
+    pub completed_by: Option<String>,
+    pub can_reopen: bool,
 }
 
 /// The tasks that match a filter, and what a new one needs.

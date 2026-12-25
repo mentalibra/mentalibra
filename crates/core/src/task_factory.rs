@@ -26,7 +26,9 @@ impl TaskFactory {
             Visibility::Private => Some(creator),
         };
         let due = draft.due.map(|due| TaskDue {
+            number: 1,
             date: due.date,
+            rhythm_date: due.date,
             time: due.time.map(|time| DueTime {
                 time,
                 time_zone: local_time.time_zone.clone(),
@@ -40,6 +42,7 @@ impl TaskFactory {
                 assignee,
                 person_ids: draft.person_ids.into_iter().collect(),
                 due,
+                completions: Vec::new(),
                 created_at: local_time.now,
                 trashed_at: None,
             },
@@ -94,6 +97,7 @@ mod tests {
                         assignee,
                         person_ids: BTreeSet::from([ROBIN, MIA]),
                         due: None,
+                        completions: Vec::new(),
                         created_at: Timestamp { unix_millis: 5 },
                         trashed_at: None,
                     },
@@ -127,7 +131,9 @@ mod tests {
             .unwrap()
         };
         let expected = TaskDue {
+            number: 1,
             date: date(2026, 12, 31),
+            rhythm_date: date(2026, 12, 31),
             time: None,
             recurrence: None,
         };

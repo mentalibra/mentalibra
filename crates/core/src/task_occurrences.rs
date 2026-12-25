@@ -1,7 +1,13 @@
 //! Which occurrence of a task is up now.
 
+use std::collections::BTreeMap;
+
+use jiff::civil::Date;
+
 use crate::{
+    completion_rules::CompletionRules,
     local_time::LocalTime,
+    recurrence_schedule::RecurrenceSchedule,
     task::TaskDue,
     task_draft::TaskEntry,
     task_occurrence::{LocalDue, TaskOccurrence},
@@ -18,22 +24,45 @@ impl TaskOccurrences {
         entries.map(|entry| Self::find(entry, local_time)).collect()
     }
 
+    /// A task whose date this app cannot read has no occurrence that could be
+    /// done here: it may be any of them.
     pub fn find(entry: TaskEntry, local_time: &LocalTime) -> TaskOccurrence {
+        let mut completions = match entry.has_unreadable_due {
+            true => BTreeMap::new(),
+            false => CompletionRules::select_valid(&entry.task.completions),
+        };
         let due = entry.task.due.as_ref();
-        let due = due.map(|due| find_local_due(due, local_time));
-        TaskOccurrence { entry, due }
+        let current = due.map(|due| RecurrenceSchedule::find_current(due, &completions));
+        let number = current.map_or(1, |current| current.number);
+        let is_done = match current {
+            Some(current) => current.is_done,
+            None => completions.contains_key(&number),
+        };
+        // Another device may claim to have done occurrences yet to come.
+        completions.retain(|&done, _| done < number || (is_done && done == number));
+        let completions: Vec<_> = completions.into_values().collect();
+        let local_due = due
+            .zip(current)
+            .map(|(due, current)| find_local_due(due, current.date, local_time));
+        TaskOccurrence {
+            number,
+            due: local_due,
+            is_done,
+            can_reopen: CompletionRules::can_reopen(due, &completions),
+            completions,
+            entry,
+        }
     }
 }
 
 /// A time in a time zone this device does not know stays as it is.
-fn find_local_due(due: &TaskDue, local_time: &LocalTime) -> LocalDue {
-    let converted = due
-        .time
-        .as_ref()
-        .and_then(|time| TimeZoneConversion::to_local(due.date, time, &local_time.time_zone).ok());
+fn find_local_due(due: &TaskDue, date: Date, local_time: &LocalTime) -> LocalDue {
+    let time = due.time.as_ref();
+    let converted =
+        time.and_then(|time| TimeZoneConversion::to_local(date, time, &local_time.time_zone).ok());
     converted.unwrap_or(LocalDue {
-        date: due.date,
-        time: due.time.as_ref().map(|due| due.time),
+        date,
+        time: time.map(|due| due.time),
     })
 }
 
@@ -43,7 +72,9 @@ mod tests {
 
     use super::*;
     use crate::{
-        household::Timestamp, task::DueTime, task_draft::test_data::task_entry,
+        household::Timestamp,
+        task::{DueTime, test_data::once},
+        task_draft::test_data::task_entry,
         visibility::Visibility,
     };
 
@@ -51,12 +82,11 @@ mod tests {
     fn found(due: Option<(Time, &str)>) -> LocalDue {
         let mut entry = task_entry(1, Visibility::Shared);
         entry.task.due = Some(TaskDue {
-            date: date(2026, 12, 24),
             time: due.map(|(time, time_zone)| DueTime {
                 time,
                 time_zone: time_zone.into(),
             }),
-            recurrence: None,
+            ..once(date(2026, 12, 24))
         });
         let local_time = LocalTime {
             now: Timestamp { unix_millis: 0 },

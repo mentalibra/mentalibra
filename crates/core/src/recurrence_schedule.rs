@@ -1,11 +1,13 @@
 //! The dates of a recurring task.
 
+use std::collections::BTreeMap;
+
 use jiff::{
     Span,
     civil::{Date, Weekday},
 };
 
-use crate::task::{Recurrence, RecurrenceProblem, Rhythm};
+use crate::task::{Completion, CurrentDue, Recurrence, RecurrenceProblem, Rhythm, TaskDue};
 
 const DAYS_PER_WEEK: i64 = 7;
 const MONTHS_PER_YEAR: i64 = 12;
@@ -33,6 +35,44 @@ impl RecurrenceSchedule {
         let earliest = choose_earliest_date(recurrence, due_date, completed_on)?;
         find_date_from(recurrence, earliest)
     }
+
+    /// The occurrence that comes after all that were done, `completions`
+    /// having one for each. It takes one step for each of them at most.
+    pub fn find_current(due: &TaskDue, completions: &BTreeMap<u32, Completion>) -> CurrentDue {
+        let mut current = CurrentDue {
+            number: due.number,
+            date: due.date,
+            is_done: false,
+        };
+        while let Some(done) = completions.get(&current.number) {
+            let Some(following) = find_following(due, &current, done) else {
+                return CurrentDue {
+                    is_done: true,
+                    ..current
+                };
+            };
+            current = following;
+        }
+        current
+    }
+}
+
+/// The date after the current one, unless the task does not come back or the
+/// calendar ends.
+fn find_following(due: &TaskDue, current: &CurrentDue, done: &Completion) -> Option<CurrentDue> {
+    // A moved occurrence keeps its place in the rhythm: neither that day nor
+    // the one it was moved to comes again.
+    let due_date = if current.number == due.number {
+        due.date.max(due.rhythm_date)
+    } else {
+        current.date
+    };
+    let recurrence = due.recurrence.as_ref()?;
+    Some(CurrentDue {
+        number: current.number.checked_add(1)?,
+        date: RecurrenceSchedule::find_next(recurrence, due_date, done.on).ok()?,
+        is_done: false,
+    })
 }
 
 /// Checked first, so that the same mistake is always reported the same way.

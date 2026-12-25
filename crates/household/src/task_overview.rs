@@ -8,7 +8,10 @@ use mentalibra_core::{
     visibility::Visibility,
 };
 
-use crate::dialog::{PersonName, TaskFilter, TaskGroup, TaskRow};
+use crate::dialog::{CompletionSummary, PersonName, TaskFilter, TaskGroup, TaskRow};
+
+/// "Done" goes back 30 days. Older ones stay stored.
+const DONE_MILLIS: i64 = 30 * 24 * 60 * 60 * 1000;
 
 /// Selects, groups and sorts tasks.
 #[derive(Debug)]
@@ -16,7 +19,8 @@ pub struct TaskOverview;
 
 impl TaskOverview {
     /// The tasks that match the filter: by group, then by when they are due,
-    /// then by when they were created. The trash begins with the latest one.
+    /// then by when they were created. Trash and what was done begin with the
+    /// latest one.
     pub fn build(
         filter: TaskFilter,
         mut occurrences: Vec<TaskOccurrence>,
@@ -25,21 +29,65 @@ impl TaskOverview {
     ) -> Vec<TaskRow> {
         let own = persons.iter().find(|person| person.is_me);
         let own = own.map(|person| person.person_id.as_str());
+        let names: Names<'_> = persons
+            .iter()
+            .map(|person| (person.person_id.as_str(), person))
+            .collect();
         occurrences.retain(|occurrence| matches(filter, occurrence, own));
-        occurrences.sort_by_key(|TaskOccurrence { entry, due }| {
+        if filter == TaskFilter::Done {
+            return list_done(&occurrences, &names, local_time);
+        }
+        occurrences.sort_by_key(|TaskOccurrence { entry, due, .. }| {
             let created = (entry.task.created_at, entry.task.task_id);
             // Only tasks in the trash have been trashed.
             (Reverse(entry.task.trashed_at), due.is_none(), *due, created)
         });
-        let names: BTreeMap<_, _> = persons
-            .iter()
-            .map(|person| (person.person_id.as_str(), person))
-            .collect();
         occurrences
-            .into_iter()
+            .iter()
             .map(|occurrence| create_row(occurrence, &names, local_time.today))
             .collect()
     }
+}
+
+type Names<'a> = BTreeMap<&'a str, &'a PersonName>;
+
+/// One row for each occurrence that was done in the last days.
+fn list_done(
+    occurrences: &[TaskOccurrence],
+    names: &Names<'_>,
+    local_time: &LocalTime,
+) -> Vec<TaskRow> {
+    let since = local_time.now.unix_millis.saturating_sub(DONE_MILLIS);
+    let mut rows: Vec<_> = occurrences
+        .iter()
+        .flat_map(|occurrence| {
+            let last = occurrence.completions.last().map(|last| last.number);
+            let completions = occurrence.completions.iter();
+            completions.map(move |done| (occurrence, done, last == Some(done.number)))
+        })
+        .filter(|(_, done, _)| done.at.unix_millis >= since)
+        .map(|(occurrence, done, is_last)| {
+            let completed_by = find_person(names, done.completed_by);
+            let row = TaskRow {
+                number: done.number,
+                date: None,
+                time: None,
+                completion: Some(CompletionSummary {
+                    on: done.on,
+                    completed_by: completed_by.map(|person| person.name.clone()),
+                    can_reopen: is_last && occurrence.can_reopen,
+                }),
+                ..create_row(occurrence, names, local_time.today)
+            };
+            (done.at, row)
+        })
+        .collect();
+    rows.sort_by_key(|(at, _)| Reverse(*at));
+    rows.into_iter().map(|(_, row)| row).collect()
+}
+
+fn find_person<'a>(names: &Names<'a>, id: MemberId) -> Option<&'a PersonName> {
+    names.get(id.to_string().as_str()).copied()
 }
 
 fn matches(filter: TaskFilter, occurrence: &TaskOccurrence, own: Option<&str>) -> bool {
@@ -48,27 +96,26 @@ fn matches(filter: TaskFilter, occurrence: &TaskOccurrence, own: Option<&str>) -
         return false;
     }
     match filter {
+        TaskFilter::Mine | TaskFilter::All | TaskFilter::Private if occurrence.is_done => false,
         TaskFilter::Mine => {
             let assignee = entry.task.assignee.map(|assignee| assignee.to_string());
             assignee.is_some() && assignee.as_deref() == own
         }
-        TaskFilter::All | TaskFilter::Trash => true,
+        TaskFilter::All | TaskFilter::Done | TaskFilter::Trash => true,
         TaskFilter::Private => entry.visibility == Visibility::Private,
     }
 }
 
 /// Nobody is named who does not belong to the household any more.
-fn create_row(
-    TaskOccurrence { entry, due }: TaskOccurrence,
-    names: &BTreeMap<&str, &PersonName>,
-    today: Date,
-) -> TaskRow {
-    let find_person = |id: MemberId| names.get(id.to_string().as_str()).copied();
-    let assignee = entry.task.assignee.and_then(find_person);
-    let persons = entry.task.person_ids.iter().copied();
+fn create_row(occurrence: &TaskOccurrence, names: &Names<'_>, today: Date) -> TaskRow {
+    let TaskOccurrence { entry, due, .. } = occurrence;
+    let task = &entry.task;
+    let assignee = task.assignee.and_then(|id| find_person(names, id));
+    let persons = task.person_ids.iter();
     TaskRow {
-        task_id: entry.task.task_id.to_string(),
-        title: entry.task.title,
+        task_id: task.task_id.to_string(),
+        number: occurrence.number,
+        title: task.title.clone(),
         is_private: entry.visibility == Visibility::Private,
         group: choose_group(due.map(|due| due.date), today),
         date: due.map(|due| due.date),
@@ -77,10 +124,11 @@ fn create_row(
             .filter(|person| person.is_member)
             .map(|person| person.name.clone()),
         person_names: persons
-            .filter_map(find_person)
+            .filter_map(|&id| find_person(names, id))
             .map(|person| person.name.clone())
             .collect(),
         has_unreadable_due: entry.has_unreadable_due,
+        completion: None,
     }
 }
 
@@ -105,8 +153,8 @@ mod tests {
 
     use jiff::civil::{date, time};
     use mentalibra_core::{
-        household::{TaskId, Timestamp},
-        task::Task,
+        household::{DeviceId, TaskId, Timestamp},
+        task::{Completion, Task},
         task_draft::TaskEntry,
         task_occurrence::LocalDue,
     };
@@ -138,13 +186,18 @@ mod tests {
                     assignee,
                     person_ids: BTreeSet::new(),
                     due: None,
+                    completions: Vec::new(),
                     created_at: Timestamp { unix_millis: 1 },
                     trashed_at: None,
                 },
                 visibility,
                 has_unreadable_due: false,
             },
+            number: 1,
             due: None,
+            is_done: false,
+            completions: Vec::new(),
+            can_reopen: false,
         }
     }
 
@@ -215,6 +268,67 @@ mod tests {
         for filter in [TaskFilter::Mine, TaskFilter::All, TaskFilter::Private] {
             assert_eq!(titles(&build(filter, tasks(), TODAY)), ["c there"]);
         }
+    }
+
+    #[test]
+    fn done_shows_each_occurrence_of_the_last_30_days_the_latest_first() {
+        const DAY: i64 = 24 * 60 * 60 * 1000;
+        let now = 100 * DAY;
+        let done = |number, at, completed_by| Completion {
+            number,
+            device_id: DeviceId::from_bytes([1; 16]),
+            at: Timestamp { unix_millis: at },
+            on: TODAY,
+            completed_by,
+        };
+        let recurring = TaskOccurrence {
+            number: 4,
+            completions: vec![
+                done(1, now - 30 * DAY - 1, ALEX),
+                done(2, now - 30 * DAY, GONE),
+                done(3, now, ROBIN),
+            ],
+            can_reopen: true,
+            ..due("a recurring", TODAY, Some(9))
+        };
+        let once = TaskOccurrence {
+            is_done: true,
+            completions: vec![done(1, now - 1, ALEX)],
+            ..task("b once", Visibility::Private, Some(ALEX))
+        };
+        let mut trashed = once.clone();
+        trashed.entry.task.trashed_at = Some(Timestamp { unix_millis: 1 });
+        let tasks = vec![recurring, once, trashed];
+        let local_time = LocalTime {
+            now: Timestamp { unix_millis: now },
+            today: TODAY,
+            time_zone: "UTC".into(),
+        };
+        let build = |filter| TaskOverview::build(filter, tasks.clone(), &persons(), &local_time);
+
+        let rows: Vec<_> = build(TaskFilter::Done)
+            .into_iter()
+            .map(|row| (row.title, row.number, row.date, row.completion.unwrap()))
+            .collect();
+        let summary = |by: Option<&str>, can_reopen| CompletionSummary {
+            on: TODAY,
+            completed_by: by.map(Into::into),
+            can_reopen,
+        };
+        assert_eq!(
+            rows,
+            [
+                ("a recurring".into(), 3, None, summary(Some("Robin"), true)),
+                ("b once".into(), 1, None, summary(Some("Alex"), false)),
+                ("a recurring".into(), 2, None, summary(None, false)),
+            ]
+        );
+        // The next occurrence is open, the task done once is not.
+        let open = build(TaskFilter::All);
+        assert_eq!(titles(&open), ["a recurring"]);
+        assert_eq!((open[0].number, open[0].completion.as_ref()), (4, None));
+        assert_eq!(build(TaskFilter::Mine), []);
+        assert_eq!(build(TaskFilter::Private), []);
     }
 
     #[test]

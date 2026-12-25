@@ -6,6 +6,8 @@
 pub mod area_codec;
 pub mod area_merge;
 mod area_schema;
+pub mod completion_factory;
+pub mod completion_rules;
 pub mod device_log;
 pub mod device_log_codec;
 pub mod device_log_merge;
@@ -31,6 +33,7 @@ pub mod received_area_rules;
 pub mod recovery_request_codec;
 pub mod recurrence_schedule;
 pub mod task;
+pub mod task_completions;
 pub mod task_document_mapper;
 pub mod task_draft;
 pub mod task_entries;
