@@ -52,6 +52,9 @@ pub struct Completion {
     /// The occurrence, counted from 1.
     pub number: u32,
     pub device_id: DeviceId,
+    /// The date the occurrence had. What is done keeps it, whatever happens
+    /// to the rhythm or to the occurrences before.
+    pub due: Option<Date>,
     pub at: Timestamp,
     /// The day in the time zone of the task if it is due at a time, otherwise
     /// the day the device showed.
@@ -117,6 +120,7 @@ pub(crate) mod test_data {
         Completion {
             number,
             device_id: DeviceId::from_bytes([5; 16]),
+            due: None,
             at: Timestamp { unix_millis: 5 },
             on,
             completed_by: MemberId::from_bytes([1; 16]),

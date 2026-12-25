@@ -2,7 +2,10 @@
 
 use std::{cmp::Reverse, collections::BTreeMap};
 
-use jiff::civil::{Date, Weekday};
+use jiff::{
+    ToSpan,
+    civil::{Date, Weekday},
+};
 use mentalibra_core::{
     household::MemberId, local_time::LocalTime, task_occurrence::TaskOccurrence,
     visibility::Visibility,
@@ -10,8 +13,8 @@ use mentalibra_core::{
 
 use crate::dialog::{CompletionSummary, PersonName, TaskFilter, TaskGroup, TaskRow};
 
-/// "Done" goes back 30 days. Older ones stay stored.
-const DONE_MILLIS: i64 = 30 * 24 * 60 * 60 * 1000;
+/// How many days "done" goes back. Older ones stay stored.
+const DONE_DAYS: i64 = 30;
 
 /// Selects, groups and sorts tasks.
 #[derive(Debug)]
@@ -57,7 +60,7 @@ fn list_done(
     names: &Names<'_>,
     local_time: &LocalTime,
 ) -> Vec<TaskRow> {
-    let since = local_time.now.unix_millis.saturating_sub(DONE_MILLIS);
+    let since = local_time.today.saturating_sub(DONE_DAYS.days());
     let mut rows: Vec<_> = occurrences
         .iter()
         .flat_map(|occurrence| {
@@ -65,7 +68,9 @@ fn list_done(
             let completions = occurrence.completions.iter();
             completions.map(move |done| (occurrence, done, last == Some(done.number)))
         })
-        .filter(|(_, done, _)| done.at.unix_millis >= since)
+        // A date far ahead, from a wrong clock for example, moves the task
+        // there. It stays in the list, so that it can be undone.
+        .filter(|(_, done, _)| Some(done.on).max(done.due) >= Some(since))
         .map(|(occurrence, done, is_last)| {
             let completed_by = find_person(names, done.completed_by);
             let row = TaskRow {
@@ -196,6 +201,7 @@ mod tests {
             number: 1,
             due: None,
             is_done: false,
+            date: None,
             completions: Vec::new(),
             can_reopen: false,
         }
@@ -272,35 +278,38 @@ mod tests {
 
     #[test]
     fn done_shows_each_occurrence_of_the_last_30_days_the_latest_first() {
-        const DAY: i64 = 24 * 60 * 60 * 1000;
-        let now = 100 * DAY;
-        let done = |number, at, completed_by| Completion {
+        let done = |number, on, at, completed_by| Completion {
             number,
             device_id: DeviceId::from_bytes([1; 16]),
+            due: None,
             at: Timestamp { unix_millis: at },
-            on: TODAY,
+            on,
             completed_by,
         };
+        let (last_day, day_before) = (date(2026, 11, 23), date(2026, 11, 22));
         let recurring = TaskOccurrence {
             number: 4,
             completions: vec![
-                done(1, now - 30 * DAY - 1, ALEX),
-                done(2, now - 30 * DAY, GONE),
-                done(3, now, ROBIN),
+                done(1, day_before, 1, ALEX),
+                done(2, last_day, 2, GONE),
+                done(3, TODAY, 4, ROBIN),
             ],
             can_reopen: true,
             ..due("a recurring", TODAY, Some(9))
         };
         let once = TaskOccurrence {
             is_done: true,
-            completions: vec![done(1, now - 1, ALEX)],
+            completions: vec![Completion {
+                due: Some(TODAY),
+                ..done(1, day_before, 3, ALEX)
+            }],
             ..task("b once", Visibility::Private, Some(ALEX))
         };
         let mut trashed = once.clone();
         trashed.entry.task.trashed_at = Some(Timestamp { unix_millis: 1 });
         let tasks = vec![recurring, once, trashed];
         let local_time = LocalTime {
-            now: Timestamp { unix_millis: now },
+            now: Timestamp { unix_millis: 0 },
             today: TODAY,
             time_zone: "UTC".into(),
         };
@@ -310,17 +319,32 @@ mod tests {
             .into_iter()
             .map(|row| (row.title, row.number, row.date, row.completion.unwrap()))
             .collect();
-        let summary = |by: Option<&str>, can_reopen| CompletionSummary {
-            on: TODAY,
+        let summary = |on, by: Option<&str>, can_reopen| CompletionSummary {
+            on,
             completed_by: by.map(Into::into),
             can_reopen,
         };
         assert_eq!(
             rows,
             [
-                ("a recurring".into(), 3, None, summary(Some("Robin"), true)),
-                ("b once".into(), 1, None, summary(Some("Alex"), false)),
-                ("a recurring".into(), 2, None, summary(None, false)),
+                (
+                    "a recurring".into(),
+                    3,
+                    None,
+                    summary(TODAY, Some("Robin"), true)
+                ),
+                (
+                    "b once".into(),
+                    1,
+                    None,
+                    summary(day_before, Some("Alex"), false)
+                ),
+                (
+                    "a recurring".into(),
+                    2,
+                    None,
+                    summary(last_day, None, false)
+                ),
             ]
         );
         // The next occurrence is open, the task done once is not.

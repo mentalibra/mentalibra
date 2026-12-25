@@ -1,7 +1,5 @@
 //! The dates of a recurring task.
 
-use std::collections::BTreeMap;
-
 use jiff::{
     Span,
     civil::{Date, Weekday},
@@ -36,41 +34,36 @@ impl RecurrenceSchedule {
         find_date_from(recurrence, earliest)
     }
 
-    /// The occurrence that comes after all that were done, `completions`
-    /// having one for each. It takes one step for each of them at most.
-    pub fn find_current(due: &TaskDue, completions: &BTreeMap<u32, Completion>) -> CurrentDue {
-        let mut current = CurrentDue {
-            number: due.number,
-            date: due.date,
-            is_done: false,
-        };
-        while let Some(done) = completions.get(&current.number) {
-            let Some(following) = find_following(due, &current, done) else {
-                return CurrentDue {
-                    is_done: true,
-                    ..current
-                };
+    /// The occurrence that comes after the last one that was done. Missing
+    /// ones before that do not come back: whoever got further counts.
+    pub fn find_current(due: &TaskDue, last: Option<&Completion>) -> CurrentDue {
+        let Some(last) = last.filter(|last| last.number >= due.number) else {
+            return CurrentDue {
+                number: due.number,
+                date: due.date,
+                is_done: false,
             };
-            current = following;
-        }
-        current
+        };
+        find_following(due, last).unwrap_or(CurrentDue {
+            number: last.number,
+            date: last.due.unwrap_or(due.date),
+            is_done: true,
+        })
     }
 }
 
-/// The date after the current one, unless the task does not come back or the
-/// calendar ends.
-fn find_following(due: &TaskDue, current: &CurrentDue, done: &Completion) -> Option<CurrentDue> {
-    // A moved occurrence keeps its place in the rhythm: neither that day nor
-    // the one it was moved to comes again.
-    let due_date = if current.number == due.number {
-        due.date.max(due.rhythm_date)
-    } else {
-        current.date
-    };
+/// `None` if the task does not come back or the calendar ends.
+fn find_following(due: &TaskDue, last: &Completion) -> Option<CurrentDue> {
+    let mut due_date = last.due.unwrap_or(last.on);
+    if last.number == due.number {
+        // It may have been moved while somebody did it. Neither that day nor
+        // the one it had by its rhythm comes again.
+        due_date = due_date.max(due.date).max(due.rhythm_date);
+    }
     let recurrence = due.recurrence.as_ref()?;
     Some(CurrentDue {
-        number: current.number.checked_add(1)?,
-        date: RecurrenceSchedule::find_next(recurrence, due_date, done.on).ok()?,
+        number: last.number.checked_add(1)?,
+        date: RecurrenceSchedule::find_next(recurrence, due_date, last.on).ok()?,
         is_done: false,
     })
 }

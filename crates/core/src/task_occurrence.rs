@@ -10,6 +10,8 @@ pub struct TaskOccurrence {
     pub entry: TaskEntry,
     /// Counted from 1.
     pub number: u32,
+    /// Where the task is due, not converted to this device.
+    pub date: Option<Date>,
     pub due: Option<LocalDue>,
     /// It was the last one.
     pub is_done: bool,

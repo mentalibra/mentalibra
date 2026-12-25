@@ -1,7 +1,5 @@
 //! Which occurrence of a task is up now.
 
-use std::collections::BTreeMap;
-
 use jiff::civil::Date;
 
 use crate::{
@@ -27,28 +25,22 @@ impl TaskOccurrences {
     /// A task whose date this app cannot read has no occurrence that could be
     /// done here: it may be any of them.
     pub fn find(entry: TaskEntry, local_time: &LocalTime) -> TaskOccurrence {
-        let mut completions = match entry.has_unreadable_due {
-            true => BTreeMap::new(),
+        let completions = match entry.has_unreadable_due {
+            true => Vec::new(),
             false => CompletionRules::select_valid(&entry.task.completions),
         };
         let due = entry.task.due.as_ref();
-        let current = due.map(|due| RecurrenceSchedule::find_current(due, &completions));
-        let number = current.map_or(1, |current| current.number);
-        let is_done = match current {
-            Some(current) => current.is_done,
-            None => completions.contains_key(&number),
-        };
-        // Another device may claim to have done occurrences yet to come.
-        completions.retain(|&done, _| done < number || (is_done && done == number));
-        let completions: Vec<_> = completions.into_values().collect();
+        let last = completions.last();
+        let current = due.map(|due| RecurrenceSchedule::find_current(due, last));
         let local_due = due
             .zip(current)
             .map(|(due, current)| find_local_due(due, current.date, local_time));
         TaskOccurrence {
-            number,
+            number: current.map_or(last.map_or(1, |last| last.number), |current| current.number),
+            date: current.map(|current| current.date),
             due: local_due,
-            is_done,
-            can_reopen: CompletionRules::can_reopen(due, &completions),
+            is_done: current.map_or(last.is_some(), |current| current.is_done),
+            can_reopen: CompletionRules::can_reopen(due, last),
             completions,
             entry,
         }

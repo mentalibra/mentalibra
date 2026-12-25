@@ -17,7 +17,7 @@
 //!
 //! family area and private area
 //!   task:<id>  { title, created_at, assignee, persons { <id>: true },
-//!                completions { <number>:<device>: { at, on, by } }, due,
+//!                completions { <number>:<device>: { at, on, by, due } }, due,
 //!                trashed_at }
 //!   due        { number, date, rhythm_date, time, time_zone, start, every,
 //!                rhythm, weekdays }, always replaced as a whole

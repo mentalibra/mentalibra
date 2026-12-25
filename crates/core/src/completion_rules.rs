@@ -1,7 +1,5 @@
 //! Which completions of a task count.
 
-use std::collections::BTreeMap;
-
 use crate::{
     task::{Completion, TaskDue},
     task_occurrence::TaskOccurrence,
@@ -23,30 +21,29 @@ pub struct CompletionRules;
 impl CompletionRules {
     /// One completion for each occurrence that was done. If several devices
     /// did the same one, the latest day counts, then the later time, then the
-    /// larger device identifier: every device comes to the same answer.
-    pub fn select_valid(completions: &[Completion]) -> BTreeMap<u32, Completion> {
-        let mut valid = BTreeMap::new();
-        for completion in completions {
-            let best = valid.entry(completion.number).or_insert(*completion);
-            if rank(completion) > rank(best) {
-                *best = *completion;
-            }
-        }
-        valid
+    /// larger device identifier: every device comes to the same answer. The
+    /// occurrences are in order. They begin at one, so nothing before counts.
+    pub fn select_valid(completions: &[Completion]) -> Vec<Completion> {
+        let mut completions = completions.to_vec();
+        completions.sort_by_key(|completion| (completion.number, rank(completion)));
+        // Keeps the first of its kind, so the best has to come first.
+        completions.reverse();
+        completions.dedup_by_key(|completion| completion.number);
+        completions.retain(|completion| completion.number != 0);
+        completions.reverse();
+        completions
     }
 
     /// Only the last occurrence can be undone, and not once the one after it
     /// was given a date of its own.
-    pub fn can_reopen(due: Option<&TaskDue>, completions: &[Completion]) -> bool {
-        let first_open = due.map_or(1, |due| due.number);
-        completions
-            .last()
-            .is_some_and(|last| last.number >= first_open)
+    pub fn can_reopen(due: Option<&TaskDue>, last: Option<&Completion>) -> bool {
+        let anchor = due.map_or(1, |due| due.number);
+        last.is_some_and(|last| last.number >= anchor)
     }
 
     pub fn find_state(occurrence: &TaskOccurrence, number: u32) -> OccurrenceState {
         let current = occurrence.number;
-        if occurrence.entry.has_unreadable_due || number > current {
+        if occurrence.entry.has_unreadable_due || number == 0 || number > current {
             OccurrenceState::Unknown
         } else if number < current || occurrence.is_done {
             OccurrenceState::Done
@@ -56,7 +53,7 @@ impl CompletionRules {
     }
 }
 
-fn rank(completion: &Completion) -> impl Ord {
+fn rank(completion: &Completion) -> impl Ord + use<> {
     (completion.on, completion.at, completion.device_id)
 }
 
@@ -88,15 +85,18 @@ mod tests {
         for winner in [later_day, later_time, other_device] {
             for completions in [[first, winner], [winner, first]] {
                 let valid = CompletionRules::select_valid(&completions);
-                assert_eq!(valid, BTreeMap::from([(1, winner)]));
+                assert_eq!(valid, [winner]);
             }
         }
     }
 
     #[test]
     fn each_occurrence_has_its_own_completion() {
-        let completions = [1, 2].map(|number| completion(number, date(2026, 12, 22)));
-        let expected = BTreeMap::from([(1, completions[0]), (2, completions[1])]);
-        assert_eq!(CompletionRules::select_valid(&completions), expected);
+        let [first, second] = [1, 2].map(|number| completion(number, date(2026, 12, 22)));
+        let zero = completion(0, date(2026, 12, 22));
+        for completions in [[zero, first, second], [second, first, zero]] {
+            let valid = CompletionRules::select_valid(&completions);
+            assert_eq!(valid, [first, second]);
+        }
     }
 }

@@ -17,6 +17,7 @@ impl CompletionFactory {
     /// Otherwise the day of this device counts.
     pub fn create(
         number: u32,
+        due: Option<Date>,
         local_time: &LocalTime,
         day_there: Option<Date>,
         completed_by: MemberId,
@@ -25,6 +26,7 @@ impl CompletionFactory {
         Completion {
             number,
             device_id,
+            due,
             at: local_time.now,
             on: day_there.unwrap_or(local_time.today),
             completed_by,
@@ -46,12 +48,15 @@ mod tests {
             today: date(2026, 12, 23),
             time_zone: "Europe/Berlin".into(),
         };
+        let due = date(2026, 12, 20);
         let member_id = MemberId::from_bytes([1; 16]);
         let device_id = DeviceId::from_bytes([2; 16]);
-        let create = |day| CompletionFactory::create(3, &local_time, day, member_id, device_id);
+        let create =
+            |day| CompletionFactory::create(3, Some(due), &local_time, day, member_id, device_id);
         let expected = Completion {
             number: 3,
             device_id,
+            due: Some(due),
             at: Timestamp { unix_millis: 5 },
             on: date(2026, 12, 22),
             completed_by: member_id,

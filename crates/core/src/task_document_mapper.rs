@@ -1,6 +1,9 @@
 //! Translates between tasks and the document of the area they are kept in.
 
-use std::{collections::BTreeSet, num::NonZeroU16};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    num::NonZeroU16,
+};
 
 use automerge::{AutoCommit, ObjId, ROOT, ReadDoc, transaction::Transactable};
 use jiff::civil::Weekday;
@@ -109,19 +112,20 @@ fn write_completions(document: &mut AutoCommit, entry: &ObjId, completions: &[Co
     if stored == completions {
         return;
     }
+    let by_key = |completions: &[Completion]| -> BTreeMap<String, Completion> {
+        let completions = completions.iter();
+        completions
+            .map(|completion| (encode_completion_key(completion), *completion))
+            .collect()
+    };
+    let (stored, wanted) = (by_key(&stored), by_key(completions));
     let map = map_in(document, entry, schema::COMPLETIONS);
-    for removed in &stored {
-        let key = encode_completion_key(removed);
-        if !completions
-            .iter()
-            .any(|kept| encode_completion_key(kept) == key)
-        {
-            delete(document, &map, &key);
-        }
+    for key in stored.keys().filter(|key| !wanted.contains_key(*key)) {
+        delete(document, &map, key);
     }
-    for completion in completions {
-        if !stored.contains(completion) {
-            let done = new_map(document, &map, &encode_completion_key(completion));
+    for (key, completion) in &wanted {
+        if stored.get(key) != Some(completion) {
+            let done = new_map(document, &map, key);
             put(document, &done, schema::AT, completion.at.unix_millis);
             put(document, &done, schema::ON, completion.on.to_string());
             put(
@@ -130,6 +134,9 @@ fn write_completions(document: &mut AutoCommit, entry: &ObjId, completions: &[Co
                 schema::BY,
                 completion.completed_by.to_string(),
             );
+            if let Some(due) = completion.due {
+                put(document, &done, schema::DUE, due.to_string());
+            }
         }
     }
 }
@@ -311,6 +318,7 @@ fn decode_completion(document: &AutoCommit, map: &ObjId, key: &str) -> Option<Co
         },
         on: text(document, &done, schema::ON)?.parse().ok()?,
         completed_by: MemberId::parse(&text(document, &done, schema::BY)?)?,
+        due: text(document, &done, schema::DUE).and_then(|due| due.parse().ok()),
     };
     // Another spelling of the same key would count twice.
     (encode_completion_key(&completion) == key).then_some(completion)
@@ -412,7 +420,10 @@ mod tests {
     }
 
     fn done(number: u32) -> Completion {
-        completion(number, date(2026, 12, 24))
+        Completion {
+            due: (number > 1).then_some(date(2026, 12, 20)),
+            ..completion(number, date(2026, 12, 24))
+        }
     }
 
     #[test]

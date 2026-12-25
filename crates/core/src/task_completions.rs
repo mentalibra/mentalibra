@@ -42,6 +42,7 @@ impl TaskCompletions {
                 });
                 let completion = CompletionFactory::create(
                     number,
+                    occurrence.date,
                     local_time,
                     day_there,
                     completed_by,
@@ -52,8 +53,9 @@ impl TaskCompletions {
         }
     }
 
-    /// The task with this occurrence open again. `None` if it is not the last
-    /// one that was done.
+    /// The task with this occurrence open again. What another device
+    /// does at the same time stays done. `None` if it is not the last one that
+    /// was done.
     pub fn reopen(entry: TaskEntry, number: u32, local_time: &LocalTime) -> Option<Task> {
         let occurrence = TaskOccurrences::find(entry, local_time);
         let last = occurrence.completions.last()?;
@@ -216,8 +218,7 @@ mod tests {
         for number in [0, 3, u32::MAX] {
             let complete =
                 |number| TaskCompletions::complete(entry.clone(), number, &days_later, ALEX, PHONE);
-            // Zero comes before everything that was done.
-            assert_eq!(complete(number).is_some(), number == 0);
+            assert_eq!(complete(number), None);
         }
         for number in [0, 2, 3] {
             assert_eq!(
@@ -326,23 +327,58 @@ mod tests {
     }
 
     #[test]
-    fn invented_completions_of_another_device_do_no_lasting_harm() {
-        let mut entry = daily();
-        // Occurrences yet to come do not count.
-        entry.task.completions = vec![completion(5, DAY), completion(u32::MAX, date(2026, 12, 23))];
-        assert_eq!(open(&entry), Some((1, Some(DAY))));
-        assert_eq!(find(&entry).completions, []);
-        assert!(!find(&entry).can_reopen);
-        // A day at the end of the calendar ends the series until it is undone.
-        entry.task.completions = vec![completion(1, Date::MAX)];
-        assert_eq!(open(&entry), None);
-        assert_eq!(open(&reopened(&entry, 1)), Some((1, Some(DAY))));
-        // The last number there is.
-        let due = entry.task.due.as_mut().unwrap();
-        due.number = u32::MAX;
-        entry.task.completions = vec![completion(u32::MAX, DAY)];
-        assert_eq!(open(&entry), None);
-        assert_eq!(find(&entry).completions.len(), 1);
+    fn who_got_further_counts_and_no_day_is_left_out() {
+        let before = daily();
+        let (monday, tuesday) = (noon(DAY), noon(date(2026, 12, 23)));
+        let further = done(&done(&before, 1, &monday, PHONE), 2, &tuesday, PHONE);
+        // Without a connection, the other one still sees the first.
+        let behind = done(&before, 1, &tuesday, LAPTOP);
+        let both = synced(&before, &further, &behind);
+        // The 23rd was done, the 24th was not.
+        assert_eq!(open(&both), Some((3, Some(date(2026, 12, 24)))));
+        assert_eq!(
+            open(&reopened(&both, 2)),
+            Some((2, Some(date(2026, 12, 24))))
+        );
+    }
+
+    #[test]
+    fn done_after_an_undone_one_stays_done() {
+        let before = done(&daily(), 1, &noon(DAY), PHONE);
+        let undone = reopened(&before, 1);
+        let further = done(&before, 2, &noon(date(2026, 12, 23)), LAPTOP);
+        let both = synced(&before, &undone, &further);
+        assert_eq!(open(&both), Some((3, Some(date(2026, 12, 24)))));
+        assert_eq!(find(&both).completions.len(), 1);
+        // Undoing that one as well goes back to the first.
+        assert_eq!(open(&reopened(&both, 2)), Some((1, Some(DAY))));
+    }
+
+    #[test]
+    fn invented_completions_of_another_device_can_be_undone() {
+        // A gap, the last number there is and the end of the calendar.
+        let far_ahead = Completion {
+            due: Some(Date::MAX),
+            ..completion(5, DAY)
+        };
+        for (invented, next) in [
+            (completion(5, DAY), Some((6, Some(date(2026, 12, 23))))),
+            (completion(u32::MAX, DAY), None),
+            (completion(1, Date::MAX), None),
+            (far_ahead, None),
+        ] {
+            let mut entry = daily();
+            entry.task.completions = vec![invented];
+            assert_eq!(open(&entry), next);
+            assert!(find(&entry).can_reopen);
+            assert_eq!(reopened(&entry, invented.number), daily());
+        }
+        // Nothing comes before the first.
+        for before in [daily(), with(None)] {
+            let mut entry = before.clone();
+            entry.task.completions = vec![completion(0, DAY)];
+            assert_eq!(open(&entry), open(&before));
+        }
     }
 
     #[test]
