@@ -21,4 +21,4 @@ Every important decision lives in its own short file: context, decision, consequ
 | [0015](0015-local-reminders-with-exact-alarms.md) | Local reminders with exact alarms and a high-importance channel | accepted |
 | [0016](0016-family-key-rotation.md) | Family key rotation and recovery sheets | accepted |
 | [0017](0017-signed-device-log.md) | A signed device log decides who belongs to the household | accepted |
-| [0018](0018-offline-speech-recognition-per-device-class.md) | Offline speech recognition per device class | accepted |
+| [0020](0020-entries-at-the-root-of-an-area.md) | Every entry has a key of its own at the root of its area | accepted |
