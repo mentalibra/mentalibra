@@ -110,10 +110,30 @@ Findings from the test, fixed in the spike page:
 
 | Device | Model | Avg. word error rate | Time / audio | Load (ms) | RAM (MB) |
 | --- | --- | --- | --- | --- | --- |
-| Phone 1 | base | | | | |
-| Phone 1 | small | | | | |
+| Phone 1 (Motorola Edge 50 Neo) | base, full window | 33–75 % (4 sentences) | 1.10–1.79 | ~170 | ~660 |
+| Phone 1 (Motorola Edge 50 Neo) | small, fitted window | 0–25 % (4 sentences, ≈ 11 %) | 0.84–0.94 | ~430 | ~960 |
 | Low-end test phone | base | | | | |
-| Dell XPS | large-v3-turbo | | | | |
+| Dell XPS | large-v3-turbo, full window | 6 % (≈ 1 % with number words counted as digits) | 4.6–8.3 | 500–1150 | ~1003 |
+| Dell XPS | large-v3-turbo, fitted window, 8 threads | ≈ 2 % without repetitions | 0.56–0.79 | ~500 | ~710 |
+
+Measured on 2026-12-18/19, one speaker in a quiet room.
+
+- **Full window:** Whisper always encodes 30 s of audio, so a 4 s sentence
+  took 5–8× its length on the Dell. Fitting the encoder context to the
+  sentence (`audio_ctx`) and using 8 threads made it 10× faster.
+- **Repetitions:** with the fitted window (64-frame margin) Whisper repeated
+  4 of 10 sentences on the Dell, one of them nine times. The spike now uses a
+  128-frame margin, one segment per recording, no carried-over context, and
+  drops a sentence that repeats the one before it. To be checked with the
+  next spike build.
+- **Spelling:** Whisper writes numbers as digits ("12. März", "9 Uhr") and
+  some compounds with a hyphen. The word error rate now counts these as
+  correct.
+- **Real errors:** names ("Mia" → "mir") and "halb vier" → "Het 4" with
+  small on the phone. Names from the household can be passed to Whisper as
+  an initial prompt later.
+- Phone 1 small is just faster than real time; good enough for dictating
+  a short note, but noticeably less accurate than large-v3-turbo on the PC.
 
 ## Recommendation per device class
 

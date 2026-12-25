@@ -10,13 +10,18 @@ authors.workspace = true
 publish = false
 
 [dependencies]
+ed25519-dalek.workspace = true
 mentalibra-core.workspace = true
 mentalibra-store.workspace = true
+mentalibra-sync.workspace = true
 serde.workspace = true
+tracing = "0.1"
 qrcode = { version = "0.15", default-features = false }
 
 [dev-dependencies]
+automerge.workspace = true
 mentalibra-store = { workspace = true, features = ["test-data"] }
+mentalibra-sync = { workspace = true, features = ["test-data"] }
 tempfile = "3"
 rqrr = { version = "0.11", default-features = false }
 

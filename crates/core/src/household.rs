@@ -59,6 +59,10 @@ id_type!(
     /// Identifies a printed recovery sheet.
     SheetId
 );
+id_type!(
+    /// Identifies a task.
+    TaskId
+);
 
 /// A point in time in milliseconds since 1970-01-01 UTC.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -85,6 +89,14 @@ pub struct NewHouseholdIds {
     pub device_public_keys: DevicePublicKeys,
 }
 
+/// The identifiers drawn when a device joins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JoiningIds {
+    /// Only used if a new person joins.
+    pub member_id: MemberId,
+    pub device_id: DeviceId,
+}
+
 /// The public halves of a device's two key pairs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DevicePublicKeys {
@@ -92,6 +104,26 @@ pub struct DevicePublicKeys {
     pub endpoint: [u8; 32],
     /// Others wrap area keys for the device with it (X25519).
     pub sealing: [u8; 32],
+}
+
+/// What a new device sends to the one that invited it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JoinRequest {
+    pub device_name: String,
+    pub public_keys: DevicePublicKeys,
+}
+
+/// What a device that holds the recovery sheet sends to a device of the
+/// household that called it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecoveryRequest {
+    pub person_name: String,
+    pub device_name: String,
+    pub public_keys: DevicePublicKeys,
+    pub requested_at: Timestamp,
+    /// Ed25519 with the future endpoint key, over the caller and the sheet
+    /// (see `RecoveryRequestCodec`).
+    pub signature: [u8; 64],
 }
 
 /// The readable state of a household, taken from its family document.
@@ -104,6 +136,9 @@ pub struct Household {
     pub devices: Vec<Device>,
     /// The private area of each member. The family area is not listed.
     pub areas: Vec<Area>,
+    /// Relays that help the devices reach each other. Empty means the
+    /// default ones.
+    pub relay_urls: Vec<String>,
     /// Set once a recovery sheet was confirmed.
     pub recovery: Option<RecoveryWrap>,
 }
@@ -151,7 +186,32 @@ pub struct RecoveryWrap {
     pub wrapped_key: Vec<u8>,
     /// Checks a proof that someone holds the sheet (Ed25519).
     pub proof_public_key: [u8; 32],
+    /// The public encryption key derived separately from the same printed code.
+    pub sealing_public_key: Option<[u8; 32]>,
+    /// A more recent wrapping of the family key for this very sheet.
+    pub rotated_key: Option<WrappedKey>,
     pub created_at: Timestamp,
+    /// The device that confirmed the sheet. Empty for sheets from before.
+    pub created_by: Option<DeviceId>,
+}
+
+/// An area key sealed for a recipient.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WrappedKey {
+    pub area_id: AreaId,
+    pub version: u32,
+    pub ephemeral_public: [u8; 32],
+    pub nonce: [u8; 24],
+    pub ciphertext: Vec<u8>,
+}
+
+/// A change of family key distributed through the family document.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FamilyKeyUpdate {
+    pub author: DeviceId,
+    pub version: u32,
+    pub devices: Vec<(DeviceId, WrappedKey)>,
+    pub recovery: Option<(SheetId, WrappedKey)>,
 }
 
 /// A person with access to the household.
@@ -161,6 +221,12 @@ pub struct Member {
     pub name: String,
 }
 
+/// The name a restoring device asks under, instead of the person's own:
+/// whoever knows the address of the sheet hears the request.
+pub const RESTORED_PERSON_NAME: &str = "New person";
+/// The name a restoring device asks under, instead of its own.
+pub const RESTORED_DEVICE_NAME: &str = "New device";
+
 /// A device and the person it belongs to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Device {
@@ -168,6 +234,23 @@ pub struct Device {
     pub member_id: MemberId,
     pub name: String,
     pub public_keys: DevicePublicKeys,
+    pub removal: Option<DeviceRemoval>,
+    /// Set if the device joined with a recovery sheet instead of an invitation.
+    pub joined_with_sheet: Option<SheetJoin>,
+}
+
+/// Which recovery sheet let a device in, and when.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SheetJoin {
+    pub sheet_id: SheetId,
+    pub joined_at: Timestamp,
+}
+
+/// The record of when a device was removed and by whom.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeviceRemoval {
+    pub removed_at: Timestamp,
+    pub removed_by: MemberId,
 }
 
 /// A private area and its owner.

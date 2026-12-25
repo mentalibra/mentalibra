@@ -33,6 +33,8 @@
     rss_mb: number | null;
     text: string;
     word_error_rate: number | null;
+    threads: number;
+    audio_ctx: number;
   };
   type Progress = {
     file: string;
@@ -76,6 +78,8 @@
   let batteryDrop = $state<string | null>(null);
 
   let sttModel = $state("");
+  // Fit Whisper's 30 s window to the sentence (much faster for short audio).
+  let fitWindow = $state(true);
   let recorder: MediaRecorder | null = null;
   let recordingIndex = $state<number | null>(null);
   let sttReports = $state<(SttReport | null)[]>(sentences.map(() => null));
@@ -204,6 +208,7 @@
         samples,
         reference: sentences[index],
         threads: null,
+        fitWindow,
       });
     } catch (e) {
       error = String(e);
@@ -343,6 +348,10 @@
             <option value={model}>{model}</option>
           {/each}
         </select>
+        <label class="inline">
+          <input type="checkbox" bind:checked={fitWindow} />
+          {t(locale, "fitWindow")}
+        </label>
         <ol>
           {#each sentences as sentence, index (sentence)}
             {@const report = sttReports[index]}
@@ -366,7 +375,9 @@
                   )} ·
                   {t(locale, "realTime")}: {report.real_time_factor.toFixed(2)} ·
                   {t(locale, "loadTime")}: {report.load_ms} ms · {report.rss_mb ??
-                    "–"} MB
+                    "–"} MB · {report.threads}
+                  {t(locale, "threadsShort")} · {t(locale, "window")}
+                  {report.audio_ctx}
                 </p>
               {/if}
             </li>

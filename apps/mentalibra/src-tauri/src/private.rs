@@ -18,7 +18,14 @@ pub fn open_private_area(
         .map_err(|error| error.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn lock_private_area(app: AppHandle, interactors: State<'_, SharedInteractors>) {
-    interactors.run(&app, |interactors| interactors.private.lock_private_area());
+    if let Some(access) = interactors.area_access() {
+        access.lock_private_area();
+    }
+    interactors.run(&app, |_| {
+        if let Some(access) = interactors.area_access() {
+            access.finish_private_area_lock();
+        }
+    });
 }

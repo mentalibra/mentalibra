@@ -1,26 +1,11 @@
-//! How the code on a recovery sheet is built and checked.
+//! Checks what somebody typed from a recovery sheet.
 
 use mentalibra_core::household::{CodeLine, RecoveryCode, TestLine};
 
-/// Random digits of a line. One check digit follows.
-const RANDOM_DIGITS_PER_LINE: usize = 15;
+use crate::{check_digit::check_digit, recovery_code_factory::RANDOM_DIGITS_PER_LINE};
+
 const DIGITS_PER_LINE: usize = RANDOM_DIGITS_PER_LINE + 1;
 const LINES: u8 = 5;
-
-/// The quasigroup by H. Michael Damm. It detects every single wrong digit and
-/// every swap of two neighbours.
-const DAMM: [[u8; 10]; 10] = [
-    [0, 3, 1, 7, 5, 9, 8, 6, 4, 2],
-    [7, 0, 9, 2, 1, 5, 4, 8, 6, 3],
-    [4, 2, 0, 6, 8, 7, 1, 3, 5, 9],
-    [1, 7, 5, 0, 9, 8, 3, 4, 2, 6],
-    [6, 1, 2, 3, 0, 4, 5, 9, 7, 8],
-    [3, 6, 7, 4, 2, 0, 9, 5, 8, 1],
-    [5, 8, 6, 9, 7, 2, 0, 1, 3, 4],
-    [8, 9, 4, 5, 3, 6, 2, 0, 1, 7],
-    [9, 4, 3, 8, 6, 1, 7, 2, 0, 5],
-    [2, 5, 8, 1, 4, 3, 6, 7, 9, 0],
-];
 
 /// A line that cannot have been copied correctly from any sheet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,30 +13,11 @@ pub struct Typo {
     pub line_number: u8,
 }
 
-/// Builds recovery codes and finds typos in them.
+/// Finds typos in recovery codes.
 #[derive(Debug)]
 pub struct RecoveryCodeRules;
 
 impl RecoveryCodeRules {
-    /// Splits random digits into numbered lines, each with a check digit.
-    pub fn build_recovery_code(digits: &[u8]) -> RecoveryCode {
-        let lines = (1..)
-            .zip(digits.chunks(RANDOM_DIGITS_PER_LINE))
-            .map(|(line_number, digits)| {
-                let check = check_digit(line_number, digits);
-                CodeLine {
-                    line_number,
-                    digits: digits
-                        .iter()
-                        .chain([&check])
-                        .map(|&digit| char::from(b'0' + digit))
-                        .collect(),
-                }
-            })
-            .collect();
-        RecoveryCode { lines }
-    }
-
     /// The line without spaces, if its check digit fits its digits and number.
     pub fn check_line(line: &TestLine) -> Result<TestLine, Typo> {
         let line_number = line.line_number;
@@ -71,16 +37,38 @@ impl RecoveryCodeRules {
             _ => Err(Typo { line_number }),
         }
     }
-}
 
-/// The digit that brings the checksum to zero. Starts with the line number, so
-/// that a line is only valid in its own place.
-fn check_digit(line_number: u8, digits: &[u8]) -> u8 {
-    digits
-        .iter()
-        .fold(DAMM[0][usize::from(line_number)], |checksum, &digit| {
-            DAMM[usize::from(checksum)][usize::from(digit)]
-        })
+    /// The whole code, or the numbers of all lines that are wrong, missing or
+    /// one too many.
+    pub fn check_lines(lines: &[String]) -> Result<RecoveryCode, Vec<u8>> {
+        let mut code = Vec::new();
+        let mut wrong = Vec::new();
+        for line_number in 1..=LINES {
+            let typed = lines.get(usize::from(line_number - 1)).cloned();
+            let checked = typed.and_then(|digits| {
+                Self::check_line(&TestLine {
+                    line_number,
+                    digits,
+                })
+                .ok()
+            });
+            match checked {
+                Some(line) => code.push(CodeLine {
+                    line_number,
+                    digits: line.digits,
+                }),
+                None => wrong.push(line_number),
+            }
+        }
+        let extra = (usize::from(LINES)..lines.len())
+            .map(|index| u8::try_from(index + 1).unwrap_or(u8::MAX));
+        wrong.extend(extra);
+        if wrong.is_empty() {
+            Ok(RecoveryCode { lines: code })
+        } else {
+            Err(wrong)
+        }
+    }
 }
 
 fn digit(character: char) -> Option<u8> {
@@ -92,9 +80,10 @@ mod tests {
     use mentalibra_store::secret_provider::SecretProvider;
 
     use super::*;
+    use crate::recovery_code_factory::RecoveryCodeFactory;
 
     fn lines() -> Vec<TestLine> {
-        RecoveryCodeRules::build_recovery_code(&SecretProvider::draw_recovery_digits())
+        RecoveryCodeFactory::create(&SecretProvider::draw_recovery_digits())
             .lines
             .into_iter()
             .map(|line| TestLine {
@@ -104,32 +93,45 @@ mod tests {
             .collect()
     }
 
+    #[test]
+    fn a_whole_code_needs_all_five_lines_in_order() {
+        let mut typed: Vec<String> = lines().into_iter().map(|line| line.digits).collect();
+        let code = RecoveryCodeRules::check_lines(&typed).unwrap();
+        let digits: Vec<&String> = code.lines.iter().map(|line| &line.digits).collect();
+        assert_eq!(digits, typed.iter().collect::<Vec<_>>());
+        assert_eq!(RecoveryCodeRules::check_lines(&typed[..4]), Err(vec![5]));
+        typed[0] = "0123".into();
+        assert_eq!(RecoveryCodeRules::check_lines(&typed), Err(vec![1]));
+    }
+
+    #[test]
+    fn every_wrong_line_is_named_at_once() {
+        let mut typed: Vec<String> = lines().into_iter().map(|line| line.digits).collect();
+        typed.swap(1, 3);
+        assert_eq!(RecoveryCodeRules::check_lines(&typed), Err(vec![2, 4]));
+        assert_eq!(
+            RecoveryCodeRules::check_lines(&typed[..2]),
+            Err(vec![2, 3, 4, 5])
+        );
+        assert_eq!(
+            RecoveryCodeRules::check_lines(&[]),
+            Err(vec![1, 2, 3, 4, 5])
+        );
+    }
+
+    #[test]
+    fn lines_beyond_the_fifth_are_wrong() {
+        let mut typed: Vec<String> = lines().into_iter().map(|line| line.digits).collect();
+        typed.push(typed[0].clone());
+        assert_eq!(RecoveryCodeRules::check_lines(&typed), Err(vec![6]));
+    }
+
     fn is_typo(line_number: u8, digits: String) -> bool {
         let line = TestLine {
             line_number,
             digits,
         };
         RecoveryCodeRules::check_line(&line) == Err(Typo { line_number })
-    }
-
-    #[test]
-    fn code_has_five_numbered_lines_with_the_drawn_digits() {
-        let drawn = SecretProvider::draw_recovery_digits();
-        let code = RecoveryCodeRules::build_recovery_code(&drawn);
-        let numbers: Vec<_> = code.lines.iter().map(|line| line.line_number).collect();
-        assert_eq!(numbers, [1, 2, 3, 4, 5]);
-        let digits: String = code.lines.iter().map(|line| &line.digits[..15]).collect();
-        let expected: String = drawn.iter().map(ToString::to_string).collect();
-        assert_eq!(digits, expected);
-        assert!(code.lines.iter().all(|line| line.digits.len() == 16));
-    }
-
-    /// Guards sheets already printed: "572" has the check digit 4 in Damm's own
-    /// example, so line 0 of it would end in 4.
-    #[test]
-    fn check_digit_follows_damm() {
-        assert_eq!(check_digit(0, &[5, 7, 2]), 4);
-        assert_eq!(check_digit(0, &[5, 7, 2, 4]), 0);
     }
 
     #[test]

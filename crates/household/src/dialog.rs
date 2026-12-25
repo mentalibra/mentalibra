@@ -18,6 +18,39 @@ pub struct DeviceSummary {
     pub device_name: String,
     pub member_name: String,
     pub is_this_device: bool,
+    /// When it joined with the recovery sheet, without anybody confirming it.
+    pub joined_with_sheet_at: Option<Timestamp>,
+}
+
+/// What "Today" tells about the recovery sheet until it was read.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct RecoveryNotices {
+    /// Devices that joined with the sheet since the last read.
+    pub sheet_joins: Vec<DeviceSummary>,
+    /// Another device confirmed a new sheet since the last read.
+    pub sheet_replaced: bool,
+    /// The sheet valid when the notices were read, hexadecimal. The page
+    /// hands it back with the joins it showed, so that only these count as
+    /// read.
+    pub sheet_id: Option<String>,
+}
+
+/// Why devices do not stay in sync.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum SyncNoticeKind {
+    AppUpdateNeeded,
+    InvalidChanges,
+    SplitHistory,
+    UnusableKey,
+    UnusableSheet,
+}
+
+/// A notice about syncing as the page shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SyncNoticeSummary {
+    pub kind: SyncNoticeKind,
+    /// Missing if no known device is concerned.
+    pub device_name: Option<String>,
 }
 
 /// A recovery sheet to print or copy by hand.
@@ -31,10 +64,19 @@ pub struct RecoverySheet {
 
 /// An invitation to show to the invited device.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct ShareableInvitation {
+pub struct ShareableHouseholdInvitation {
     pub invitation_code: String,
     pub qr_image: QrImage,
     pub expires_at: Timestamp,
+}
+
+/// Who wants to join, shown to the one who invited.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct JoinRequestSummary {
+    pub request_id: u32,
+    pub device_name: String,
+    /// Missing if it is another device of the same member.
+    pub person_name: Option<String>,
 }
 
 /// A QR code: `size` rows of `size` modules, `true` for dark ones.
@@ -51,4 +93,8 @@ pub enum InputProblem {
     MemberNameMissing,
     DeviceNameMissing,
     PinTooShort,
+    PasswordTooShort,
+    VaultLossNotConfirmed,
+    PrivateAreaLocked,
+    VaultAlreadyExists,
 }

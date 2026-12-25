@@ -3,6 +3,7 @@
   import { current } from "./current-page.svelte.ts";
   import Field from "./Field.svelte";
   import PageFrame from "./PageFrame.svelte";
+  import SpikeLinks from "./SpikeLinks.svelte";
   import { privateArea } from "./private-area.svelte.ts";
   import {
     createHousehold,
@@ -92,4 +93,28 @@
       {t(locale, busy ? "creatingHousehold" : "createHousehold")}
     </button>
   </form>
+
+  <p class="other">{t(locale, "joinInstead")}</p>
+  <button
+    class="quiet"
+    disabled={busy}
+    onclick={() => (current.page = { name: "join" })}
+  >
+    {t(locale, "joinTitle")}
+  </button>
+  <button
+    class="quiet"
+    disabled={busy}
+    onclick={() => (current.page = { name: "restore" })}
+  >
+    {t(locale, "restoreTitle")}
+  </button>
+
+  <SpikeLinks />
 </PageFrame>
+
+<style>
+  .other {
+    margin-top: 2.5rem;
+  }
+</style>

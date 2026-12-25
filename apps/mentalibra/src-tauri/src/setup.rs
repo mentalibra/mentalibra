@@ -4,13 +4,14 @@
 
 use mentalibra_core::household::HouseholdDraft;
 use mentalibra_household::setup_interactors::{CreateOutcome, StartOutcome, UnlockOutcome};
+use mentalibra_store::save_error::SaveError;
 use tauri::{AppHandle, State};
 
-use crate::interactors::SharedInteractors;
+use crate::interactors::{Interactors, SharedInteractors};
 
 #[tauri::command(async)]
 pub fn start_app(app: AppHandle, interactors: State<'_, SharedInteractors>) -> StartOutcome {
-    interactors.run(&app, |interactors| interactors.setup.start())
+    interactors.run(&app, Interactors::start)
 }
 
 #[tauri::command(async)]
@@ -22,9 +23,13 @@ pub fn create_household(
 ) -> Result<CreateOutcome, String> {
     interactors
         .run(&app, |interactors| {
-            interactors.setup.create_household(&draft, &pin)
+            let outcome = interactors.setup.create_household(&draft, &pin)?;
+            if matches!(outcome, CreateOutcome::Created(_)) {
+                interactors.start_syncing();
+            }
+            Ok(outcome)
         })
-        .map_err(|error| error.to_string())
+        .map_err(|error: SaveError| error.to_string())
 }
 
 #[tauri::command(async)]
@@ -34,6 +39,15 @@ pub fn unlock_app(
     pin: String,
 ) -> Result<UnlockOutcome, String> {
     interactors
-        .run(&app, |interactors| interactors.setup.unlock_app(&pin))
-        .map_err(|error| error.to_string())
+        .run(&app, |interactors| {
+            let outcome = interactors.setup.unlock_app(&pin)?;
+            if matches!(
+                outcome,
+                UnlockOutcome::Ready(_) | UnlockOutcome::SheetMissing(_)
+            ) {
+                interactors.sync_after_unlocking();
+            }
+            Ok(outcome)
+        })
+        .map_err(|error: SaveError| error.to_string())
 }

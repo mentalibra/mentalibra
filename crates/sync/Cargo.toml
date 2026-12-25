@@ -12,13 +12,24 @@ publish = false
 [lints]
 workspace = true
 
+[features]
+# Devices that meet on one computer, for tests of other crates.
+test-data = []
+
 [dependencies]
 automerge.workspace = true
+hkdf.workspace = true
 # Default features minus the Apple-only datapath; ring with ML-KEM keeps the
 # build free of C toolchains beyond what Android and Windows already need.
 iroh = { version = "1.7", default-features = false, features = ["portmapper", "tls-ring-ml-kem"] }
+iroh-mdns-address-lookup = "0.6"
+mentalibra-core.workspace = true
+mentalibra-store.workspace = true
+postcard.workspace = true
+serde.workspace = true
+sha2.workspace = true
 thiserror = "2"
-tokio = { version = "1.54", features = ["io-util", "sync", "time"] }
+tokio = { version = "1.54", features = ["io-util", "rt-multi-thread", "sync", "time"] }
 tracing = "0.1"
 
 [dev-dependencies]

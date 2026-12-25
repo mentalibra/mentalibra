@@ -6,11 +6,11 @@ use crate::dialog::RecoverySheet;
 
 /// Puts together the sheet the user prints or copies by hand.
 #[derive(Debug)]
-pub struct SheetComposer;
+pub struct SheetLayout;
 
-impl SheetComposer {
+impl SheetLayout {
     /// The sheet with everything needed to tell it from others.
-    pub fn compose_sheet(
+    pub fn compose(
         household: &Household,
         code: &RecoveryCode,
         wrap: &RecoveryWrap,

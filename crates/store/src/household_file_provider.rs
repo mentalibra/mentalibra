@@ -2,6 +2,7 @@
 //!
 //! ```text
 //! <folder>/keyring               format (1) nonce (24) ciphertext
+//! <folder>/notices               format (1) nonce (24) ciphertext
 //! <folder>/areas/<area id>.area  format (1) area id (16) key version (4)
 //!                                nonce (24) ciphertext
 //! ```
@@ -78,6 +79,21 @@ impl HouseholdFileProvider {
             Err(error) if error.kind() == ErrorKind::NotFound => KeyringFile::Missing,
             Err(_) => KeyringFile::Unreadable(StoreProblem::KeyringDamaged),
         }
+    }
+
+    /// Replaces the file of what "Today" has shown on this device.
+    pub fn write_notices_file(&self, blob: &ProtectedBlob) -> io::Result<()> {
+        let content = [&[blob.format][..], &blob.nonce, &blob.ciphertext];
+        replace_file(&self.notices_path(), &content.concat())
+    }
+
+    /// That file, if there is one and it can be parsed.
+    pub fn read_notices_file(&self) -> Option<ProtectedBlob> {
+        parse_blob(&fs::read(self.notices_path()).ok()?)
+    }
+
+    fn notices_path(&self) -> PathBuf {
+        self.folder.join("notices")
     }
 
     fn keyring_path(&self) -> PathBuf {

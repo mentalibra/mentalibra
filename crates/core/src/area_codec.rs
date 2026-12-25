@@ -31,17 +31,12 @@ mod tests {
 
     use super::*;
     use crate::{
-        area_schema::{AREA_ID, HOUSEHOLD, KIND, KIND_PRIVATE, SCHEMA, SCHEMA_VERSION},
+        area_schema::{AREA_ID, HOUSEHOLD, KIND, KIND_PRIVATE, MEMBER_ID, SCHEMA, SCHEMA_VERSION},
         household_document_mapper::{HouseholdDocumentMapper, test_data},
     };
 
     fn family() -> AreaDocument {
-        HouseholdDocumentMapper::create_household_documents(
-            &test_data::draft(),
-            &test_data::ids(),
-            test_data::NOW,
-        )
-        .remove(0)
+        test_data::founding_documents().remove(0)
     }
 
     #[test]
@@ -113,15 +108,72 @@ mod tests {
     }
 
     #[test]
+    fn private_area_without_its_member_is_rejected() {
+        let private = || test_data::founding_documents().remove(1);
+        let decode = |mut area| AreaCodec::decode_area(&AreaCodec::encode_area(&mut area)).err();
+        let mut area = private();
+        area.document.delete(ROOT, MEMBER_ID).unwrap();
+        assert_eq!(decode(area), Some(StoreProblem::UnknownFormat));
+        let mut area = private();
+        area.document.put(ROOT, MEMBER_ID, "nobody").unwrap();
+        assert_eq!(decode(area), Some(StoreProblem::UnknownFormat));
+    }
+
+    #[test]
+    fn private_area_that_poses_as_a_household_is_rejected() {
+        let mut area = family();
+        let member = test_data::ids().member_id.to_string();
+        area.document.put(ROOT, KIND, KIND_PRIVATE).unwrap();
+        area.document.put(ROOT, MEMBER_ID, member).unwrap();
+        assert_eq!(
+            AreaCodec::decode_area(&AreaCodec::encode_area(&mut area)).err(),
+            Some(StoreProblem::UnknownFormat)
+        );
+    }
+
+    #[test]
     fn private_area_is_read_back() {
-        let mut private = HouseholdDocumentMapper::create_household_documents(
-            &test_data::draft(),
-            &test_data::ids(),
-            test_data::NOW,
-        )
-        .remove(1);
+        let mut private = test_data::founding_documents().remove(1);
         let decoded = AreaCodec::decode_area(&AreaCodec::encode_area(&mut private)).unwrap();
         assert_eq!(decoded.area_id, test_data::ids().private_area_id);
+    }
+
+    #[test]
+    fn vault_has_its_own_kind_and_is_ignored_when_reading_the_household() {
+        use automerge::ReadDoc;
+
+        let id = test_data::ids().private_area_id;
+        let mut vault = HouseholdDocumentMapper::write_vault_document(id);
+        assert_eq!(
+            vault.document.get(ROOT, KIND).unwrap().unwrap().0.as_str(),
+            Some("vault")
+        );
+        assert_eq!(vault.document.keys(ROOT).count(), 3);
+        let decoded = AreaCodec::decode_area(&AreaCodec::encode_area(&mut vault)).unwrap();
+        assert_eq!(decoded.area_id, id);
+
+        let family = family();
+        let expected = HouseholdDocumentMapper::read_household(std::slice::from_ref(&family));
+        // Even a vault with a well-formed household object is not a family area.
+        let mut other = family.clone();
+        other.document.put(ROOT, KIND, "vault").unwrap();
+        other
+            .document
+            .delete(ROOT, crate::area_schema::MEMBERS)
+            .unwrap();
+        other.area_id = id;
+        assert_eq!(
+            HouseholdDocumentMapper::find_family_area(&[
+                decoded.clone(),
+                other.clone(),
+                family.clone()
+            ]),
+            Some(family.area_id)
+        );
+        assert_eq!(
+            HouseholdDocumentMapper::read_household(&[decoded, other, family]),
+            expected
+        );
     }
 
     #[test]

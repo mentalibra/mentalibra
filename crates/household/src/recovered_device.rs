@@ -1,0 +1,361 @@
+//! Lets in a device that holds the recovery sheet.
+
+use std::{
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+use mentalibra_core::{
+    household::{Device, RecoveryRequest},
+    household_document_mapper::HouseholdDocumentMapper,
+};
+use mentalibra_store::{
+    area_store::AreaStore, household_file_provider::HouseholdFileProvider, keys::KeyedArea,
+};
+
+use crate::{
+    area_changes::AreaChanges,
+    device_factory::DeviceFactory,
+    join_rules::{HouseholdFit, JoinRules},
+    session::Session,
+    sync_notices::SyncNotices,
+    sync_queue::SyncQueue,
+};
+
+/// What became of a recovery request.
+#[derive(Debug)]
+pub enum Admission {
+    /// The family area as saved with the device, to be sealed for it.
+    Admitted(Box<KeyedArea>, Device),
+    /// The device hears a rejection.
+    Refused,
+}
+
+/// Admits recovered devices into the family area, also while the app is
+/// locked. Clones share whether the last save left the disk unclear.
+#[derive(Debug, Clone)]
+pub struct RecoveredDevice {
+    session: Session,
+    area_changes: Arc<AreaChanges>,
+    unclear: Arc<AtomicBool>,
+}
+
+impl RecoveredDevice {
+    pub fn new(
+        folder: &Path,
+        session: Session,
+        sync_queue: SyncQueue,
+        notices: SyncNotices,
+    ) -> Self {
+        let areas = AreaStore::new(HouseholdFileProvider::new(folder));
+        Self {
+            area_changes: Arc::new(AreaChanges::new(
+                session.clone(),
+                areas,
+                sync_queue,
+                notices,
+            )),
+            session,
+            unclear: Arc::default(),
+        }
+    }
+
+    /// Checks the request against the household as it is under the lock for
+    /// saving and saves the new device before anybody hears of it. A device
+    /// that is there already gets the current state again.
+    ///
+    /// A failed write may still have replaced the file. Until the family
+    /// area was read again from disk, nobody is let in.
+    pub fn admit(&self, request: &RecoveryRequest, proof_public_key: &[u8; 32]) -> Admission {
+        if self.unclear.load(Ordering::SeqCst) && !self.reload_family_area() {
+            return Admission::Refused;
+        }
+        let mut admission = Admission::Refused;
+        let saved = self.area_changes.save_and_commit(|open| {
+            let household = HouseholdDocumentMapper::read_household(&open.documents);
+            let this_device = open.keyring.device_id;
+            let fit = JoinRules::check_against_household(
+                request,
+                proof_public_key,
+                this_device,
+                household.recovery.as_ref(),
+                &household.devices,
+            );
+            match fit {
+                HouseholdFit::Conflict => None,
+                HouseholdFit::Known(device_id) => {
+                    let known = household
+                        .devices
+                        .into_iter()
+                        .find(|device| device.device_id == device_id)?;
+                    admission = Admission::Admitted(Box::new(open.into_family_area()), known);
+                    None
+                }
+                HouseholdFit::New(sheet_id) => {
+                    let (member, device) = DeviceFactory::create_recovered(request, sheet_id);
+                    let mut area = open.into_family_area();
+                    area.document = HouseholdDocumentMapper::write_member(area.document, &member);
+                    area.document = HouseholdDocumentMapper::write_device(area.document, &device);
+                    admission = Admission::Admitted(Box::new(area.clone()), device);
+                    Some(area)
+                }
+            }
+        });
+        if let Err(error) = saved {
+            tracing::warn!("could not save a recovered device: {error}");
+            self.unclear.store(true, Ordering::SeqCst);
+            self.reload_family_area();
+            return Admission::Refused;
+        }
+        admission
+    }
+
+    fn reload_family_area(&self) -> bool {
+        let key = self.session.read_locked_keyring().family_key;
+        let reloaded = self.area_changes.reload_area(&key).is_ok();
+        if reloaded {
+            self.unclear.store(false, Ordering::SeqCst);
+        }
+        reloaded
+    }
+}
+
+/// A household for tests of recovering devices.
+#[cfg(test)]
+pub(crate) mod test_data {
+    use mentalibra_core::household::{RecoveryCode, RecoveryWrap, TestLine};
+
+    use super::*;
+    use crate::{
+        recovery_interactors::RecoveryInteractors,
+        setup_interactors::{StartOutcome, test_data::*},
+    };
+
+    /// A household with a confirmed sheet and its code, locked after a
+    /// restart.
+    pub fn locked_household_with_code() -> (TestDevice, Session, RecoveryWrap, RecoveryCode) {
+        let device = TestDevice::new();
+        let session = Session::default();
+        device
+            .launch_app(&session)
+            .create_household(&draft(), PIN)
+            .unwrap();
+        let mut sheets = RecoveryInteractors::new(
+            device.folder.path(),
+            session,
+            unheard_queue(),
+            SyncNotices::default(),
+            mentalibra_sync::rendezvous_provider::RendezvousProvider::new(),
+            crate::pending_join_approval::PendingJoinApproval::default(),
+            std::sync::Arc::new(|_| {}),
+        );
+        let printed = sheets.create_recovery_sheet();
+        let line = printed.lines[0].clone();
+        sheets
+            .verify_test_line(&TestLine {
+                line_number: line.line_number,
+                digits: line.digits,
+            })
+            .unwrap();
+        let session = Session::default();
+        assert_eq!(device.launch_app(&session).start(), StartOutcome::Locked);
+        let household = session.read_syncable_household().unwrap();
+        let sheet = HouseholdDocumentMapper::read_household(&household.documents)
+            .recovery
+            .unwrap();
+        let code = RecoveryCode {
+            lines: printed.lines,
+        };
+        (device, session, sheet, code)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use mentalibra_core::household::{RecoveryWrap, Timestamp};
+    use mentalibra_store::secret_provider::SecretProvider;
+
+    use super::{test_data::*, *};
+    use crate::setup_interactors::test_data::*;
+
+    fn locked_household() -> (TestDevice, Session, RecoveryWrap) {
+        let (device, session, sheet, _) = locked_household_with_code();
+        (device, session, sheet)
+    }
+
+    fn read(session: &Session) -> mentalibra_core::household::Household {
+        let household = session.read_syncable_household().unwrap();
+        HouseholdDocumentMapper::read_household(&household.documents)
+    }
+
+    fn request() -> RecoveryRequest {
+        RecoveryRequest {
+            person_name: "Alex".into(),
+            device_name: "Old phone".into(),
+            public_keys: SecretProvider::draw_device_secrets().public_keys(),
+            requested_at: Timestamp { unix_millis: 7 },
+            signature: [0; 64],
+        }
+    }
+
+    fn admitter(device: &TestDevice, session: &Session) -> RecoveredDevice {
+        RecoveredDevice::new(
+            device.folder.path(),
+            session.clone(),
+            unheard_queue(),
+            SyncNotices::default(),
+        )
+    }
+
+    #[test]
+    fn a_locked_household_saves_the_new_person_before_answering() {
+        let (device, session, sheet) = locked_household();
+        let request = request();
+        let Admission::Admitted(area, admitted) =
+            admitter(&device, &session).admit(&request, &sheet.proof_public_key)
+        else {
+            panic!("refused");
+        };
+        assert_eq!(admitted.public_keys, request.public_keys);
+        assert_eq!(admitted.joined_with_sheet.unwrap().sheet_id, sheet.sheet_id);
+        let household = read(&session);
+        assert!(household.devices.contains(&admitted));
+        let member = household
+            .members
+            .iter()
+            .find(|member| member.member_id == admitted.member_id)
+            .unwrap();
+        assert_eq!(member.name, "Alex");
+        assert_eq!(household.members.len(), 2, "always a new person");
+        let saved = HouseholdDocumentMapper::read_household(std::slice::from_ref(&area.document));
+        assert!(saved.devices.contains(&admitted));
+        assert_eq!(area.key.area_id, sheet.area_id);
+
+        // Saved on disk, too: it is there after the next start.
+        let again = Session::default();
+        device.launch_app(&again).start();
+        assert!(read(&again).devices.contains(&admitted));
+    }
+
+    #[test]
+    fn the_same_device_again_gets_the_same_entry() {
+        let (device, session, sheet) = locked_household();
+        let request = request();
+        let admitter = admitter(&device, &session);
+        let Admission::Admitted(_, first) = admitter.admit(&request, &sheet.proof_public_key)
+        else {
+            panic!("refused");
+        };
+        let Admission::Admitted(area, second) = admitter.admit(&request, &sheet.proof_public_key)
+        else {
+            panic!("refused");
+        };
+        assert_eq!(first, second);
+        assert_eq!(read(&session).devices.len(), 2);
+        let current = HouseholdDocumentMapper::read_household(std::slice::from_ref(&area.document));
+        assert!(current.devices.contains(&first));
+    }
+
+    #[test]
+    fn another_sheet_lets_nobody_in() {
+        let (device, session, _) = locked_household();
+        let admission = admitter(&device, &session).admit(&request(), &[9; 32]);
+        assert!(matches!(admission, Admission::Refused));
+        assert_eq!(read(&session).devices.len(), 1);
+    }
+
+    #[test]
+    fn nobody_is_let_in_until_the_disk_is_clear_again() {
+        let (device, session, sheet) = locked_household();
+        let admitter = admitter(&device, &session);
+        let areas = device.folder.path().join("areas");
+        let moved = device.folder.path().join("moved");
+        fs::rename(&areas, &moved).unwrap();
+        fs::write(&areas, b"in the way").unwrap();
+        let admission = admitter.admit(&request(), &sheet.proof_public_key);
+        assert!(matches!(admission, Admission::Refused));
+        let admission = admitter.admit(&request(), &sheet.proof_public_key);
+        assert!(matches!(admission, Admission::Refused), "still unclear");
+        assert_eq!(read(&session).devices.len(), 1);
+
+        fs::remove_file(&areas).unwrap();
+        fs::rename(&moved, &areas).unwrap();
+        let admission = admitter.admit(&request(), &sheet.proof_public_key);
+        assert!(matches!(admission, Admission::Admitted(..)));
+    }
+
+    fn family_area_file(device: &TestDevice, session: &Session) -> std::path::PathBuf {
+        let area_id = session.read_locked_keyring().family_key.area_id;
+        device
+            .folder
+            .path()
+            .join("areas")
+            .join(format!("{area_id}.area"))
+    }
+
+    #[test]
+    fn a_damaged_file_does_not_matter_while_nothing_failed() {
+        let (device, session, sheet) = locked_household();
+        let admitter = admitter(&device, &session);
+        fs::write(family_area_file(&device, &session), b"damaged").unwrap();
+        let admission = admitter.admit(&request(), &sheet.proof_public_key);
+        assert!(matches!(admission, Admission::Admitted(..)), "saved anew");
+    }
+
+    #[test]
+    fn after_a_failed_save_a_damaged_file_keeps_everyone_out() {
+        let (device, session, sheet) = locked_household();
+        let admitter = admitter(&device, &session);
+        let areas = device.folder.path().join("areas");
+        let moved = device.folder.path().join("moved");
+        fs::rename(&areas, &moved).unwrap();
+        fs::write(&areas, b"in the way").unwrap();
+        let admission = admitter.admit(&request(), &sheet.proof_public_key);
+        assert!(matches!(admission, Admission::Refused));
+
+        fs::remove_file(&areas).unwrap();
+        fs::rename(&moved, &areas).unwrap();
+        fs::write(family_area_file(&device, &session), b"damaged").unwrap();
+        let admission = admitter.admit(&request(), &sheet.proof_public_key);
+        assert!(
+            matches!(admission, Admission::Refused),
+            "the disk is not clear yet"
+        );
+    }
+
+    #[test]
+    fn the_sealed_approval_holds_only_the_saved_family_area() {
+        use mentalibra_store::keys::JoinApproval;
+
+        use crate::join_approval_envelope::JoinApprovalEnvelope;
+
+        let (device, session, sheet) = locked_household();
+        let secrets = SecretProvider::draw_device_secrets();
+        let request = RecoveryRequest {
+            public_keys: secrets.public_keys(),
+            ..request()
+        };
+        let Admission::Admitted(area, admitted) =
+            admitter(&device, &session).admit(&request, &sheet.proof_public_key)
+        else {
+            panic!("refused");
+        };
+        let JoinApproval::Approved(sealed) = JoinApprovalEnvelope::seal_family(&area, &admitted)
+        else {
+            panic!("rejected");
+        };
+        let opened = JoinApprovalEnvelope::open(&sealed, secrets).unwrap();
+        assert_eq!(opened.device_id, admitted.device_id);
+        assert_eq!(opened.member_id, admitted.member_id);
+        assert!(opened.personal_key.is_none());
+        assert_eq!(opened.documents.len(), 1);
+        assert_eq!(opened.family_key.secret.expose(), area.key.secret.expose());
+        let household = HouseholdDocumentMapper::read_household(&opened.documents);
+        assert!(household.devices.contains(&admitted));
+    }
+}

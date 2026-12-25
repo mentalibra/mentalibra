@@ -1,7 +1,7 @@
 # 0014 – Offline speech recognition per device class
 
-- Status: proposed
-- Date: 2026-12-19
+- Status: accepted
+- Date: 2026-12-25
 
 ## Context
 
@@ -26,7 +26,7 @@ and a filter for repeated sentences.
 Voice input in v1 is short commands and notes; the app never depends on it
 (typing always works, ADR 0004).
 
-## Proposed decision
+## Decision
 
 - **Engine:** whisper.cpp, built with the shared ggml (ADR 0009), always with
   the fitted window, single segment and the repetition filter.
@@ -48,6 +48,11 @@ Voice input in v1 is short commands and notes; the app never depends on it
 - Mi 8 Lite measurement (small, or a quantized small).
 - Confirm the repetition fix with the next spike build.
 - Whether a German fine-tuned small model lowers the error rate on phones.
+- Newer open models may beat Whisper small on phones and are worth a
+  comparison: NVIDIA Parakeet TDT 0.6B v3 (CC-BY-4.0, 25 European
+  languages, ONNX exports exist) and Cohere Transcribe 2 Nano (about 450M
+  parameters, Apache-2.0, December 2026). Neither runs on whisper.cpp, so
+  switching would need another runtime (for example ONNX via tract).
 
 ## Consequences
 

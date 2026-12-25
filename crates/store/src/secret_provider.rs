@@ -2,15 +2,15 @@
 
 use std::iter;
 
-use ed25519_dalek::SigningKey;
 use mentalibra_core::household::{
-    AreaId, DeviceId, DevicePublicKeys, HouseholdId, MemberId, NewHouseholdIds,
+    AreaId, DeviceId, HouseholdId, JoiningIds, MemberId, NewHouseholdIds,
 };
-use x25519_dalek::{PublicKey, StaticSecret};
 
 use crate::keys::{
-    AreaKey, DeviceSecrets, InvitationSecret, NewHouseholdKeys, PinParameters, Secret,
+    AreaKey, DeviceSecrets, HouseholdInvitationSecret, NewHouseholdKeys, PinParameters, Secret,
+    VaultSecrets,
 };
+use crate::pin_key_deriver::{PIN_ITERATIONS, PIN_LANES, PIN_MEMORY_KIB};
 
 /// Version of an area's first key.
 const FIRST_KEY_VERSION: u32 = 1;
@@ -23,29 +23,60 @@ const RECOVERY_DIGITS: usize = 75;
 pub struct SecretProvider;
 
 impl SecretProvider {
+    /// An independent area key and salt for a new vault.
+    pub fn draw_vault_secrets() -> VaultSecrets {
+        VaultSecrets {
+            area_key: draw_area_key(AreaId::from_bytes(draw_bytes())),
+            pin_parameters: Self::draw_pin_parameters(),
+        }
+    }
+
     /// New identifiers and keys for a household, its first member and device.
     pub fn draw_new_household_keys() -> NewHouseholdKeys {
-        let endpoint = Secret::new(draw_bytes());
-        let sealing = Secret::new(draw_bytes());
+        let device_secrets = Self::draw_device_secrets();
         let ids = NewHouseholdIds {
             household_id: HouseholdId::from_bytes(draw_bytes()),
             member_id: MemberId::from_bytes(draw_bytes()),
             device_id: DeviceId::from_bytes(draw_bytes()),
             family_area_id: AreaId::from_bytes(draw_bytes()),
             private_area_id: AreaId::from_bytes(draw_bytes()),
-            device_public_keys: DevicePublicKeys {
-                endpoint: SigningKey::from_bytes(endpoint.expose())
-                    .verifying_key()
-                    .to_bytes(),
-                sealing: PublicKey::from(&StaticSecret::from(*sealing.expose())).to_bytes(),
-            },
+            device_public_keys: device_secrets.public_keys(),
         };
         NewHouseholdKeys {
             family_key: draw_area_key(ids.family_area_id),
             personal_key: draw_area_key(ids.private_area_id),
-            device_secrets: DeviceSecrets { endpoint, sealing },
+            device_secrets,
             ids,
         }
+    }
+
+    /// The two key pairs of a new device.
+    pub fn draw_device_secrets() -> DeviceSecrets {
+        DeviceSecrets {
+            endpoint: Secret::new(draw_bytes()),
+            sealing: Secret::new(draw_bytes()),
+        }
+    }
+
+    /// Identifiers for a device that joins, and for its member if new.
+    pub fn draw_joining_ids() -> JoiningIds {
+        JoiningIds {
+            member_id: MemberId::from_bytes(draw_bytes()),
+            device_id: DeviceId::from_bytes(draw_bytes()),
+        }
+    }
+
+    /// Draws a new independent key for an existing area.
+    pub fn draw_rotated_key(area_id: AreaId, version: u32) -> AreaKey {
+        AreaKey {
+            version,
+            ..draw_area_key(area_id)
+        }
+    }
+
+    /// The key of a private area that does not exist yet.
+    pub fn draw_personal_key() -> AreaKey {
+        draw_area_key(AreaId::from_bytes(draw_bytes()))
     }
 
     /// A new salt with the current cost of guessing a PIN.
@@ -55,15 +86,15 @@ impl SecretProvider {
     pub fn draw_pin_parameters() -> PinParameters {
         PinParameters {
             salt: draw_bytes(),
-            memory_kib: 64 * 1024,
-            iterations: 3,
-            lanes: 4,
+            memory_kib: PIN_MEMORY_KIB,
+            iterations: PIN_ITERATIONS,
+            lanes: PIN_LANES,
         }
     }
 
     /// The secret of a new invitation.
-    pub fn draw_invitation_secret() -> InvitationSecret {
-        InvitationSecret::new(draw_bytes().map(|byte| byte % 32))
+    pub fn draw_invitation_secret() -> HouseholdInvitationSecret {
+        HouseholdInvitationSecret::new(draw_bytes().map(|byte| byte % 32))
     }
 
     /// Random digits for a recovery code: 75 of them hold 249 bits.
@@ -107,7 +138,18 @@ pub(crate) fn draw_bytes<const N: usize>() -> [u8; N] {
 mod tests {
     use std::collections::HashSet;
 
+    use ed25519_dalek::SigningKey;
+
     use super::*;
+
+    #[test]
+    fn a_rotated_key_keeps_its_area_and_version_but_not_its_secret() {
+        let area_id = AreaId::from_bytes([7; 16]);
+        let one = SecretProvider::draw_rotated_key(area_id, 5);
+        let two = SecretProvider::draw_rotated_key(area_id, 5);
+        assert_eq!((one.area_id, one.version), (area_id, 5));
+        assert_ne!(one.secret.expose(), two.secret.expose());
+    }
 
     #[test]
     fn each_digit_has_the_same_number_of_bytes() {

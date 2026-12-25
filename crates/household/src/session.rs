@@ -2,10 +2,8 @@
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use mentalibra_core::{
-    household::AreaDocument, household_document_mapper::HouseholdDocumentMapper,
-};
-use mentalibra_store::keys::{AreaKey, KeyedArea, Keyring};
+use mentalibra_core::household::{AreaDocument, AreaId};
+use mentalibra_store::keys::{AreaKey, KeyedArea, Keyring, PinAttemptRecord};
 
 /// An unlocked household.
 #[derive(Debug)]
@@ -20,7 +18,7 @@ impl OpenHousehold {
     ///
     /// # Panics
     /// If the family document is not open. It always is, see
-    /// [`HouseholdDocumentMapper::read_household`].
+    /// `HouseholdDocumentMapper::read_household`.
     pub fn into_family_area(self) -> KeyedArea {
         let key = self.keyring.family_key;
         let document = self
@@ -36,21 +34,55 @@ impl OpenHousehold {
 /// same household, so that all interactions see each other's changes.
 #[derive(Debug, Clone, Default)]
 pub struct Session {
-    state: Arc<Mutex<State>>,
+    state: Arc<Mutex<SessionState>>,
+    saving: Arc<Mutex<()>>,
+}
+
+#[derive(Debug, Default)]
+struct SessionState {
+    household: State,
+    open_vault: Option<KeyedArea>,
+    lock_generation: u64,
+    vault_access_blocked: bool,
+}
+
+impl SessionState {
+    fn forget_vault(&mut self) {
+        self.lock_generation = self.lock_generation.wrapping_add(1);
+        self.open_vault = None;
+    }
+
+    fn is_private_area_open(&self) -> bool {
+        matches!(&self.household, State::Open(open) if open.area_keys.len() > 1)
+    }
+}
+
+/// What this device can read without the app PIN.
+#[derive(Debug)]
+struct LockedHousehold {
+    keyring: Keyring,
+    /// The family area, or nothing if it could not be read.
+    documents: Vec<AreaDocument>,
 }
 
 #[derive(Debug, Default)]
 enum State {
     #[default]
     Empty,
-    Locked(Keyring),
+    Locked(LockedHousehold),
     Open(OpenHousehold),
 }
 
 impl Session {
-    /// Keeps the keyring until the app PIN opens it.
-    pub fn hold_locked_keyring(&self, keyring: Keyring) {
-        *self.state() = State::Locked(keyring);
+    /// Keeps the household until the app PIN opens it. The family area is
+    /// there for syncing in the meantime, never for the pages.
+    pub fn hold_locked_household(&self, keyring: Keyring, family_area: Option<AreaDocument>) {
+        let mut state = self.state();
+        state.forget_vault();
+        state.household = State::Locked(LockedHousehold {
+            keyring,
+            documents: family_area.into_iter().collect(),
+        });
     }
 
     /// The keyring. Stays readable once open, so unlocking twice is harmless.
@@ -58,60 +90,69 @@ impl Session {
     /// # Panics
     /// If no keyring is held yet.
     pub fn read_locked_keyring(&self) -> Keyring {
-        match &*self.state() {
-            State::Locked(keyring) | State::Open(OpenHousehold { keyring, .. }) => keyring.clone(),
+        match &self.state().household {
+            State::Locked(LockedHousehold { keyring, .. })
+            | State::Open(OpenHousehold { keyring, .. }) => keyring.clone(),
             State::Empty => panic!("the keyring is loaded at the start"),
         }
     }
 
     /// Opens the household.
     pub fn open_session(&self, household: OpenHousehold) {
-        *self.state() = State::Open(household);
+        let mut state = self.state();
+        state.forget_vault();
+        state.household = State::Open(household);
     }
 
     /// A copy of the open household. Changes to it count once they are merged
-    /// with [`Session::merge_into_open_area`].
+    /// with `AreaChanges`.
     ///
     /// # Panics
     /// If the household is still locked.
     pub fn read_open_household(&self) -> OpenHousehold {
-        let mut state = self.state();
-        let open = open_household(&mut state);
-        OpenHousehold {
-            keyring: open.keyring.clone(),
-            area_keys: open.area_keys.clone(),
-            // A fork, not a clone: two changed clones would claim to be the
-            // same author and could not be merged.
-            documents: open
-                .documents
-                .iter_mut()
-                .map(|area| AreaDocument {
-                    area_id: area.area_id,
-                    document: area.document.fork(),
-                })
-                .collect(),
-        }
+        copy_household(open_household(&mut self.state().household))
     }
 
-    /// Merges a changed area and returns it with everything that arrived in
-    /// the meantime.
-    ///
-    /// # Panics
-    /// If the household is still locked or the area is not part of it.
-    pub fn merge_into_open_area(&self, changed: KeyedArea) -> KeyedArea {
+    /// A copy of what may be synced right now: every open area, or only the
+    /// family area while the app is locked. `None` without a household.
+    pub fn read_syncable_household(&self) -> Option<OpenHousehold> {
+        let mut syncable = match &mut self.state().household {
+            State::Open(open) => copy_household(open),
+            State::Locked(LockedHousehold { keyring, documents }) => OpenHousehold {
+                keyring: keyring.clone(),
+                area_keys: vec![keyring.family_key.clone()],
+                documents: vec![copy_area(documents.first_mut()?)],
+            },
+            State::Empty => return None,
+        };
+        syncable.keyring.vault = None;
+        syncable.keyring.vault_attempts = PinAttemptRecord::default();
+        Some(syncable)
+    }
+
+    /// Replaces an open area with what `change` makes of it, without letting
+    /// anybody else in between. Returns the new version, or `None` if the
+    /// area is not open. While the app is locked, only the family area is.
+    pub fn change_open_area(
+        &self,
+        area_id: AreaId,
+        change: impl FnOnce(AreaDocument) -> AreaDocument,
+    ) -> Option<AreaDocument> {
         let mut state = self.state();
-        let area = open_household(&mut state)
-            .documents
-            .iter_mut()
-            .find(|area| area.area_id == changed.document.area_id)
-            .expect("only areas of the open household are changed");
-        let merged = HouseholdDocumentMapper::merge_areas(area.clone(), changed.document)
-            .expect("a copy of the same area always merges");
-        *area = merged.clone();
-        KeyedArea {
-            document: merged,
-            key: changed.key,
-        }
+        let open_areas = match &mut state.household {
+            State::Open(open) => open.documents.as_mut_slice(),
+            State::Locked(locked) => locked.documents.as_mut_slice(),
+            State::Empty => &mut [],
+        };
+        let area = open_areas.iter_mut().find(|area| area.area_id == area_id)?;
+        *area = change(area.clone());
+        Some(area.clone())
+    }
+
+    /// Lets one change after the other be saved, so that an older version
+    /// never replaces a newer one on the disk. Ends when dropped.
+    pub fn wait_for_saving(&self) -> MutexGuard<'_, ()> {
+        self.saving.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Replaces the keyring, locked or open, for example after a PIN attempt.
@@ -119,8 +160,9 @@ impl Session {
     /// # Panics
     /// If no keyring is held yet.
     pub fn replace_keyring(&self, keyring: Keyring) {
-        match &mut *self.state() {
-            State::Locked(held) | State::Open(OpenHousehold { keyring: held, .. }) => {
+        match &mut self.state().household {
+            State::Locked(LockedHousehold { keyring: held, .. })
+            | State::Open(OpenHousehold { keyring: held, .. }) => {
                 *held = keyring;
             }
             State::Empty => panic!("the keyring is loaded at the start"),
@@ -133,7 +175,7 @@ impl Session {
     /// If the household is still locked.
     pub fn open_private_area(&self, area: KeyedArea) {
         let mut state = self.state();
-        let open = open_household(&mut state);
+        let open = open_household(&mut state.household);
         let area_id = area.key.area_id;
         open.area_keys.retain(|key| key.area_id != area_id);
         open.documents
@@ -142,10 +184,33 @@ impl Session {
         open.documents.push(area.document);
     }
 
+    /// Installs the saved family document and its active key together.
+    pub fn install_family_area(&self, keyring: Keyring, area: AreaDocument) {
+        let mut state = self.state();
+        match &mut state.household {
+            State::Locked(locked) => {
+                locked.keyring = keyring;
+                locked.documents = vec![area];
+            }
+            State::Open(open) => {
+                let area_id = area.area_id;
+                open.area_keys.retain(|key| key.area_id != area_id);
+                open.area_keys.push(keyring.family_key.clone());
+                open.keyring = keyring;
+                open.documents
+                    .retain(|document| document.area_id != area_id);
+                open.documents.push(area);
+            }
+            State::Empty => panic!("a family area belongs to a loaded household"),
+        }
+    }
+
     /// Drops every area but the family area, keys included. Does nothing
     /// while the household is locked.
     pub fn forget_private_area(&self) {
-        if let State::Open(open) = &mut *self.state() {
+        let mut state = self.state();
+        state.forget_vault();
+        if let State::Open(open) = &mut state.household {
             let family = open.keyring.family_key.area_id;
             // Dropping a key overwrites its secret.
             open.area_keys.retain(|key| key.area_id == family);
@@ -155,21 +220,76 @@ impl Session {
 
     /// Whether more than the family area is open.
     pub fn is_private_area_open(&self) -> bool {
-        match &*self.state() {
-            State::Open(open) => open.area_keys.len() > 1,
-            State::Empty | State::Locked(_) => false,
+        self.state().is_private_area_open()
+    }
+
+    pub fn lock_generation(&self) -> u64 {
+        self.state().lock_generation
+    }
+
+    /// Installs the vault only while the private area stays open and no
+    /// lock has intervened since this interaction started.
+    pub fn open_vault(&self, area: KeyedArea, generation: u64) -> bool {
+        let mut state = self.state();
+        if state.lock_generation != generation || !state.is_private_area_open() {
+            return false;
         }
+        state.open_vault = Some(area);
+        true
+    }
+
+    pub fn forget_vault(&self) {
+        self.state().forget_vault();
+    }
+
+    pub fn is_vault_open(&self) -> bool {
+        self.state().open_vault.is_some()
+    }
+
+    pub(crate) fn has_vault(&self) -> bool {
+        match &self.state().household {
+            State::Open(open) => open.keyring.vault.is_some(),
+            State::Locked(locked) => locked.keyring.vault.is_some(),
+            State::Empty => false,
+        }
+    }
+
+    pub(crate) fn block_vault_access(&self) {
+        let mut state = self.state();
+        state.vault_access_blocked = true;
+        state.forget_vault();
+    }
+
+    pub(crate) fn vault_access_blocked(&self) -> bool {
+        self.state().vault_access_blocked
     }
 
     /// Whether the household is unlocked.
     pub fn is_open(&self) -> bool {
-        matches!(*self.state(), State::Open(_))
+        matches!(self.state().household, State::Open(_))
     }
 
     /// The state stays consistent even if an interaction panicked: it is only
     /// ever replaced as a whole.
-    fn state(&self) -> MutexGuard<'_, State> {
+    fn state(&self) -> MutexGuard<'_, SessionState> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+fn copy_household(open: &mut OpenHousehold) -> OpenHousehold {
+    OpenHousehold {
+        keyring: open.keyring.clone(),
+        area_keys: open.area_keys.clone(),
+        documents: open.documents.iter_mut().map(copy_area).collect(),
+    }
+}
+
+/// A fork, not a clone: two changed clones would claim to be the same author
+/// and could not be merged.
+fn copy_area(area: &mut AreaDocument) -> AreaDocument {
+    AreaDocument {
+        area_id: area.area_id,
+        document: area.document.fork(),
     }
 }
 
@@ -182,7 +302,12 @@ fn open_household(state: &mut State) -> &mut OpenHousehold {
 
 #[cfg(test)]
 mod tests {
-    use mentalibra_core::household::{HouseholdDraft, Member, MemberId, Timestamp};
+    use mentalibra_core::{
+        area_merge::AreaMerge,
+        household::{HouseholdDraft, Member, MemberId, Timestamp},
+        household_document_mapper::HouseholdDocumentMapper,
+        household_factory::HouseholdFactory,
+    };
     use mentalibra_store::{
         key_wrapper::KeyWrapper,
         keys::{NewHouseholdKeys, PinKey},
@@ -194,7 +319,11 @@ mod tests {
     fn keyring(keys: &NewHouseholdKeys) -> Keyring {
         // Any key will do: these tests never open the personal key.
         let pin_key = PinKey(keys.device_secrets.sealing.clone());
-        KeyWrapper::assemble_keyring(&pin_key, SecretProvider::draw_pin_parameters(), keys)
+        KeyWrapper::assemble_keyring(
+            &pin_key,
+            SecretProvider::draw_pin_parameters(),
+            &keys.device_keys(),
+        )
     }
 
     fn open_household() -> OpenHousehold {
@@ -207,7 +336,10 @@ mod tests {
         let now = Timestamp { unix_millis: 0 };
         OpenHousehold {
             keyring: keyring(&keys),
-            documents: HouseholdDocumentMapper::create_household_documents(&draft, &keys.ids, now),
+            documents: HouseholdDocumentMapper::write_household(
+                keys.ids.family_area_id,
+                &HouseholdFactory::create(&draft, &keys.ids, now),
+            ),
             area_keys: vec![keys.family_key, keys.personal_key],
         }
     }
@@ -217,7 +349,7 @@ mod tests {
             member_id: MemberId::from_bytes([number; 16]),
             name: format!("Member {number}"),
         };
-        area.document = HouseholdDocumentMapper::add_member(area.document, &member);
+        area.document = HouseholdDocumentMapper::write_member(area.document, &member);
         area
     }
 
@@ -238,7 +370,7 @@ mod tests {
         let session = Session::default();
         assert!(!session.is_open());
 
-        session.hold_locked_keyring(open.keyring.clone());
+        session.hold_locked_household(open.keyring.clone(), None);
         assert!(!session.is_open());
         assert_eq!(session.read_locked_keyring().device_id, device_id);
 
@@ -252,8 +384,34 @@ mod tests {
     #[should_panic(expected = "unlocked first")]
     fn locked_household_cannot_be_read() {
         let session = Session::default();
-        session.hold_locked_keyring(open_household().keyring);
+        session.hold_locked_household(open_household().keyring, None);
         session.read_open_household();
+    }
+
+    #[test]
+    fn locked_household_syncs_only_its_family_area() {
+        let session = Session::default();
+        assert!(session.read_syncable_household().is_none());
+        let open = open_household();
+        let family = open.keyring.family_key.area_id;
+        let private = open.area_keys[1].area_id;
+        session.hold_locked_household(open.keyring.clone(), None);
+        assert!(session.read_syncable_household().is_none());
+        assert!(session.change_open_area(family, |area| area).is_none());
+
+        let documents = open.documents;
+        let family_area = documents.iter().find(|area| area.area_id == family);
+        session.hold_locked_household(open.keyring, family_area.cloned());
+        assert!(!session.is_open());
+        let copy = session.read_syncable_household().unwrap();
+        assert_eq!(copy.area_keys.len(), 1);
+        assert!(session.change_open_area(private, |area| area).is_none());
+        let changed = with_member(copy.into_family_area(), 1);
+        session.change_open_area(family, |area| {
+            AreaMerge::run(area, changed.document).unwrap()
+        });
+        let copy = session.read_syncable_household().unwrap();
+        assert_eq!(member_names(&copy.documents), ["Alex", "Member 1"]);
     }
 
     #[test]
@@ -263,11 +421,16 @@ mod tests {
         let one = session.read_open_household().into_family_area();
         let other = session.read_open_household().into_family_area();
 
-        session.merge_into_open_area(with_member(one, 1));
-        let merged = session.clone().merge_into_open_area(with_member(other, 2));
+        let merge = |session: &Session, changed: KeyedArea| {
+            session.change_open_area(changed.document.area_id, |open| {
+                AreaMerge::run(open, changed.document).unwrap()
+            })
+        };
+        merge(&session, with_member(one, 1));
+        let merged = merge(&session.clone(), with_member(other, 2)).unwrap();
 
         let expected = ["Alex", "Member 1", "Member 2"];
-        assert_eq!(member_names(&[merged.document]), expected);
+        assert_eq!(member_names(&[merged]), expected);
         let open = session.read_open_household();
         assert_eq!(member_names(&open.documents), expected);
         assert_eq!(open.documents.len(), 2);

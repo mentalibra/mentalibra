@@ -3,13 +3,17 @@
 use serde::Serialize;
 
 mod ai_spike;
+#[cfg(target_os = "android")]
+mod background_sync;
 mod interactors;
 mod pairing;
 mod private;
 mod recovery;
 mod scan_spike;
 mod setup;
+mod sync;
 mod sync_spike;
+mod vault;
 mod wake_spike;
 
 /// Basic information for the UI.
@@ -45,19 +49,36 @@ pub fn run() {
             ai_spike::ai_spike_download,
             ai_spike::ai_spike_llm,
             ai_spike::ai_spike_stt,
+            pairing::confirm_join,
+            pairing::finish_joining,
+            pairing::invite_own_device,
+            pairing::invite_person,
+            pairing::join_with_code,
+            pairing::reject_join,
             pairing::show_devices,
+            pairing::remove_device,
             private::lock_private_area,
             private::open_private_area,
+            recovery::advise_new_sheet,
+            recovery::cancel_restoring,
             recovery::create_recovery_sheet,
+            recovery::dismiss_recovery_notices,
+            recovery::restore_family_area,
+            recovery::show_recovery_notices,
             recovery::verify_test_line,
             scan_spike::scan_spike_benchmark,
             scan_spike::scan_spike_detect,
             setup::create_household,
             setup::start_app,
             setup::unlock_app,
+            sync::list_sync_notices,
             sync_spike::sync_spike_status,
             sync_spike::sync_spike_set_entry,
             sync_spike::sync_spike_sync,
+            vault::lock_vault,
+            vault::open_vault,
+            vault::set_up_vault,
+            vault::vault_status,
             wake_spike::wake_spike_send
         ])
         .run(tauri::generate_context!())

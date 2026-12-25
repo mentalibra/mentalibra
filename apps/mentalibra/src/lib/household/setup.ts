@@ -46,11 +46,14 @@ export type UnlockOutcome =
 export type Page =
   | { name: "starting" }
   | { name: "setup" }
+  | { name: "join" }
+  | { name: "restore" }
   | { name: "unlock" }
   | { name: "storageProblem"; problem: StoreProblem }
   | { name: "recoverySheet"; household: HouseholdSummary }
   | { name: "today"; household: HouseholdSummary }
   | { name: "private"; household: HouseholdSummary }
+  | { name: "vault"; household: HouseholdSummary }
   | { name: "pairing"; household: HouseholdSummary };
 
 export const startApp = () => invoke<StartOutcome>("start_app");

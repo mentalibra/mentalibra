@@ -1,7 +1,7 @@
 # 0015 – Local reminders with exact alarms and a high-importance channel
 
-- Status: proposed
-- Date: 2026-12-19
+- Status: accepted
+- Date: 2026-12-25
 
 ## Context
 
@@ -21,7 +21,7 @@ unplugged, autostart on, battery unrestricted):
 Exact delivery times were not read. The notification did not turn the
 screen on: the plugin posts on channel `default` with default importance.
 
-## Proposed decision
+## Decision
 
 - Reminders are scheduled **locally on each device** from the synced data
   with exact alarms (`USE_EXACT_ALARM` / `SCHEDULE_EXACT_ALARM`), re-scheduled

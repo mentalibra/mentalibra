@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { canPrint, inGroups, shortSheetId } from "./recovery";
+import {
+  canPrint,
+  inGroups,
+  problemAfterRestore,
+  shortSheetId,
+} from "./recovery";
 
 describe("inGroups", () => {
   it("splits a line into groups of four", () => {
@@ -22,6 +27,18 @@ describe("canPrint", () => {
     ).toBe(false);
     expect(canPrint("Mozilla/5.0 (Windows NT 10.0; Win64; x64) Edg/140")).toBe(
       true,
+    );
+  });
+});
+
+describe("problemAfterRestore", () => {
+  it("waits quietly and names typos and an unreachable start", () => {
+    expect(problemAfterRestore({ kind: "Waiting" })).toBeNull();
+    expect(problemAfterRestore({ kind: "Typos", value: [2, 4] })).toBe(
+      "linesTypo",
+    );
+    expect(problemAfterRestore({ kind: "NotReachable" })).toBe(
+      "restoreNotReachable",
     );
   });
 });

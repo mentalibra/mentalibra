@@ -1,10 +1,10 @@
-//! Opens the personal key with the app PIN, for unlocking the app and for
+//! The personal key, opened with the app PIN, for unlocking the app and for
 //! opening the private area again.
 
 use mentalibra_store::{
     key_wrapper::{KeyWrapper, WrongPin},
     keyring_store::KeyringStore,
-    keys::{AreaKey, Keyring, PinAttemptRecord},
+    keys::{AreaKey, PinAttemptRecord},
     pin_key_deriver::PinKeyDeriver,
     save_error::SaveError,
 };
@@ -26,12 +26,12 @@ pub enum PinCheck {
 
 /// Checks the app PIN against the keyring in the session.
 #[derive(Debug, Clone)]
-pub struct PersonalKeyUnlocker {
+pub struct PersonalKey {
     keyrings: KeyringStore,
     session: Session,
 }
 
-impl PersonalKeyUnlocker {
+impl PersonalKey {
     pub const fn new(keyrings: KeyringStore, session: Session) -> Self {
         Self { keyrings, session }
     }
@@ -41,31 +41,29 @@ impl PersonalKeyUnlocker {
     ///
     /// # Panics
     /// If no keyring was loaded yet.
-    pub fn unlock_personal_key(&self, pin: &str) -> Result<PinCheck, SaveError> {
+    pub fn unlock(&self, pin: &str) -> Result<PinCheck, SaveError> {
+        let _saving = self.session.wait_for_saving();
         let keyring = self.session.read_locked_keyring();
         let now = ClockProvider::read_clock();
         if let Err(WaitSeconds(seconds)) = PinAttempts::check_attempts(&keyring.pin_attempts, now) {
             return Ok(PinCheck::Wait(seconds));
         }
-        let pin_key = PinKeyDeriver::derive_pin_key(pin, &keyring.pin_parameters);
+        let pin_key = PinKeyDeriver::derive(pin, &keyring.pin_parameters);
         match KeyWrapper::unlock_personal_key(&keyring, &pin_key) {
             Ok(key) => {
-                self.remember_attempts(keyring, PinAttempts::forget_attempts())?;
+                self.remember_attempts(PinAttempts::forget_attempts())?;
                 Ok(PinCheck::Unlocked(key))
             }
             Err(WrongPin) => {
                 let record = PinAttempts::note_failed_attempt(keyring.pin_attempts, now);
-                self.remember_attempts(keyring, record)?;
+                self.remember_attempts(record)?;
                 Ok(PinCheck::WrongPin)
             }
         }
     }
 
-    fn remember_attempts(
-        &self,
-        mut keyring: Keyring,
-        record: PinAttemptRecord,
-    ) -> Result<(), SaveError> {
+    fn remember_attempts(&self, record: PinAttemptRecord) -> Result<(), SaveError> {
+        let mut keyring = self.session.read_locked_keyring();
         keyring.pin_attempts = record;
         self.keyrings.rewrite_keyring(&keyring)?;
         self.session.replace_keyring(keyring);

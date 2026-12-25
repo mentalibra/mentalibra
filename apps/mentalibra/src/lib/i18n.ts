@@ -72,6 +72,10 @@ export const messages = {
     download: "Download",
     downloading: "Downloading …",
     attempt: "attempt",
+    spikeTests: "Developer tests",
+    fitWindow: "Fit the 30 s window to the sentence (faster)",
+    threadsShort: "threads",
+    window: "window",
     retryIn: "trying again in",
     customModel: "Other model (https URL and file name)",
     model: "Model",
@@ -125,6 +129,29 @@ export const messages = {
     attemptNotSaved:
       "The attempt could not be saved on this device. Please try again.",
     privateTitle: "Private area",
+    vaultTitle: "Vault",
+    vaultIntro:
+      "The vault stays locked when someone has access to your unlocked app or open private area. It is stored only on this device.",
+    vaultPasswordAdvice:
+      "Choose four random words for your vault password. Avoid using your app PIN.",
+    vaultNewPassword: "Vault password, at least 12 characters",
+    vaultPassword: "Vault password",
+    vaultPasswordTooShort: "Enter at least 12 characters.",
+    vaultLoss:
+      "I understand that I will lose everything in the vault if I forget the password or lose this device.",
+    vaultConfirmLoss:
+      "Confirm that you understand when the vault contents are lost.",
+    vaultPrivateLocked: "Open your private area to use the vault.",
+    vaultAlreadyExists: "A vault already exists on this device.",
+    vaultSetUp: "Create vault",
+    vaultUnlock: "Open vault",
+    vaultOpen:
+      "The vault is open. It locks after one minute without input or when you leave the app.",
+    vaultWrongPassword: "That password did not open the vault.",
+    vaultSaveFailed: "The vault could not be saved on this device.",
+    vaultReadFailed: "The vault could not be read on this device.",
+    vaultLockFailed: "The vault could not be locked. Try locking it again.",
+    vaultLocking: "Locking vault …",
     privateOpen:
       "Your private area is open. Your private entries will appear here soon. It locks after 5 minutes without input and as soon as you leave the app.",
     privateLocked: "Your private area is locked. Your app PIN opens it.",
@@ -132,9 +159,71 @@ export const messages = {
     opening: "Opening …",
     lockNow: "Lock now",
     backToToday: "Back to today",
+    noticeAppUpdateNeeded:
+      "Another device uses a newer version of Mentalibra. Please update Mentalibra on this device. Until then, it keeps what it has.",
+    noticeInvalidChanges:
+      "Changes from “{device}” do not fit your household and were not taken over. Everything on this device is still there.",
+    noticeSplitHistory:
+      "This device and “{device}” can no longer be brought into line. Everything on this device is still there.",
+    noticeUnusableKey:
+      "A key from or for “{device}” cannot be used. Syncing goes on. If you do not know this device, remove it under “Devices”.",
+    noticeUnusableSheet:
+      "Your recovery sheet does not work any more. Please create a new one as soon as you can.",
+    noticeUnknownDevice: "unknown device",
     devicesTitle: "Devices",
     thisDeviceMark: "this device",
     unknownMember: "unknown person",
+    joinTitle: "Join a household",
+    joinInstead:
+      "Does your household already use Mentalibra on another device?",
+    joinIntro:
+      "On a device of the household, open “Devices” and create an invitation. Then type its code here.",
+    invitationCode: "Invitation code",
+    askToJoin: "Ask to join",
+    searchingInviter:
+      "Looking for the other device … This can take half a minute.",
+    waitingForConfirmation:
+      "Found. Please confirm this device on the other one now.",
+    invalidCode:
+      "This code has a typo. Please compare it with the other device.",
+    inviterNotReachable:
+      "The other device was not found, or the invitation has expired. Check that both devices are online and Mentalibra is open on the other one, or create a new invitation.",
+    joinRejected:
+      "The other device did not let this one in, or the connection broke. Create a new invitation to try again.",
+    joinApproved:
+      "This device now belongs to “{household}”. Choose an app PIN for it.",
+    finishJoin: "Finish",
+    finishingJoin: "Saving …",
+    inviteOwnDevice: "Add my other device",
+    newPersonName: "Name of the new person",
+    invitePerson: "Invite person",
+    invitationTitle: "Invitation",
+    invitationIntro:
+      "On the new device, choose “Join a household” and type this code. Keep Mentalibra open here until the device asks.",
+    qrCode: "Invitation as a QR code",
+    invitationValid: "Valid until {time}, for one device.",
+    ownDeviceAsks: "Your device “{device}” wants to join.",
+    personAsks: "{person} wants to join with the device “{device}”.",
+    confirmOnlyKnown:
+      "Only confirm if this is the device you have just invited.",
+    pinToShareArea:
+      "Your other device gets your private area too. Your app PIN opens it.",
+    letIn: "Let in",
+    turnAway: "Turn away",
+    removeDevice: "Remove device",
+    confirmDeviceRemoval: "Remove this device from the household?",
+    cancelDeviceRemoval: "Cancel",
+    upgradeRecoverySheet:
+      "Enter the five lines from your existing recovery sheet once so it still works after removing this device.",
+    recoveryCodeLine: "Line",
+    wrongRecoveryCode: "The code does not match your current recovery sheet.",
+    deviceRemoved: "Device removed.",
+    deviceRemovalFailed: "The device removal could not be saved.",
+    deviceAdded: "The device now belongs to your household.",
+    deviceTurnedAway:
+      "The device was turned away. Its invitation is no longer valid.",
+    deviceNotSaved:
+      "The device could not be saved, so it was turned away. Check the free storage and create a new invitation.",
     storageProblemTitle: "Your household cannot be opened",
     keystoreUnavailable:
       "The key that protects your household is not available from this device’s system. Restart the device and try again.",
@@ -172,6 +261,31 @@ export const messages = {
       "The confirmation could not be saved on this device. Check the free storage and try again.",
     confirmSheet: "Confirm",
     showSheetAgain: "Show the sheet again",
+    joinedPeople: "People in it:",
+    joinOutdated:
+      "This approval belongs to an earlier attempt. Nothing was saved. Please start again.",
+    joinedWithSheet: "joined with the recovery sheet on",
+    newSheet: "New recovery sheet",
+    sheetJoinNotice:
+      "Joined with the recovery sheet, without anybody confirming:",
+    sheetReplaced:
+      "Another device confirmed a new recovery sheet. The old one no longer works.",
+    noticesRead: "Got it",
+    newSheetAdvised:
+      "Please make a new recovery sheet. A device was removed since the last one, and its person may still have a copy.",
+    restoreTitle: "Restore with the recovery sheet",
+    restoreIntro:
+      "Type the five lines of your recovery sheet. A device of your household lets this one in, even while it is locked.",
+    newestSheet: "Take the newest sheet.",
+    restore: "Restore",
+    linesTypo:
+      "Some lines have typos. Compare the marked lines with your paper.",
+    waitingForHousehold:
+      "Waiting for a device of your household … Open Mentalibra on one of them, the PIN is not needed for this. This can take up to 20 minutes.",
+    householdNotReachable:
+      "No device of your household answered in time. Open Mentalibra on one of them, then try again here.",
+    restoreNotReachable:
+      "This device could not start waiting. Check the network, or whether another device is already waiting with this sheet.",
   },
   de: {
     night: "Gute Nacht",
@@ -242,6 +356,10 @@ export const messages = {
     download: "Herunterladen",
     downloading: "Lade herunter …",
     attempt: "Versuch",
+    spikeTests: "Entwickler-Tests",
+    fitWindow: "30-s-Fenster an den Satz anpassen (schneller)",
+    threadsShort: "Threads",
+    window: "Fenster",
     retryIn: "neuer Versuch in",
     customModel: "Anderes Modell (https-URL und Dateiname)",
     model: "Modell",
@@ -298,6 +416,32 @@ export const messages = {
     attemptNotSaved:
       "Der Versuch ließ sich auf diesem Gerät nicht speichern. Bitte versuche es noch einmal.",
     privateTitle: "Privater Bereich",
+    vaultTitle: "Tresor",
+    vaultIntro:
+      "Der Tresor bleibt gesperrt, wenn jemand Zugriff auf deine entsperrte App oder deinen offenen privaten Bereich hat. Er bleibt auf diesem Gerät.",
+    vaultPasswordAdvice:
+      "Wähle vier zufällige Wörter für dein Tresorpasswort. Verwende dafür nicht deine App-PIN.",
+    vaultNewPassword: "Tresorpasswort, mindestens 12 Zeichen",
+    vaultPassword: "Tresorpasswort",
+    vaultPasswordTooShort: "Gib mindestens 12 Zeichen ein.",
+    vaultLoss:
+      "Ich verstehe, dass ich alle Tresorinhalte verliere, wenn ich das Passwort vergesse oder dieses Gerät verliere.",
+    vaultConfirmLoss:
+      "Bestätige, dass du weißt, wann die Tresorinhalte verloren gehen.",
+    vaultPrivateLocked:
+      "Öffne deinen privaten Bereich, um den Tresor zu nutzen.",
+    vaultAlreadyExists: "Auf diesem Gerät gibt es bereits einen Tresor.",
+    vaultSetUp: "Tresor anlegen",
+    vaultUnlock: "Tresor öffnen",
+    vaultOpen:
+      "Der Tresor ist offen. Er sperrt sich nach einer Minute ohne Eingabe oder wenn du die App verlässt.",
+    vaultWrongPassword: "Dieses Passwort öffnet den Tresor nicht.",
+    vaultSaveFailed:
+      "Der Tresor konnte auf diesem Gerät nicht gespeichert werden.",
+    vaultReadFailed: "Der Tresor konnte auf diesem Gerät nicht gelesen werden.",
+    vaultLockFailed:
+      "Der Tresor konnte nicht gesperrt werden. Versuch es erneut.",
+    vaultLocking: "Tresor wird gesperrt …",
     privateOpen:
       "Dein privater Bereich ist offen. Hier erscheinen bald deine privaten Einträge. Er sperrt sich nach 5 Minuten ohne Eingabe und sobald du die App verlässt.",
     privateLocked:
@@ -306,9 +450,73 @@ export const messages = {
     opening: "Wird geöffnet …",
     lockNow: "Jetzt sperren",
     backToToday: "Zurück zu Heute",
+    noticeAppUpdateNeeded:
+      "Ein anderes Gerät nutzt eine neuere Version von Mentalibra. Bitte aktualisiere Mentalibra auf diesem Gerät. Bis dahin behält es seinen Stand.",
+    noticeInvalidChanges:
+      "Änderungen von „{device}“ passen nicht zu eurem Haushalt und wurden nicht übernommen. Auf diesem Gerät ist noch alles da.",
+    noticeSplitHistory:
+      "Dieses Gerät und „{device}“ lassen sich nicht mehr abgleichen. Auf diesem Gerät ist noch alles da.",
+    noticeUnusableKey:
+      "Ein Schlüssel von oder für „{device}“ ist nicht nutzbar. Der Abgleich läuft weiter. Falls du dieses Gerät nicht kennst, entferne es unter „Geräte“.",
+    noticeUnusableSheet:
+      "Euer Notfallblatt funktioniert nicht mehr. Erstelle bitte bald ein neues.",
+    noticeUnknownDevice: "unbekanntes Gerät",
     devicesTitle: "Geräte",
     thisDeviceMark: "dieses Gerät",
     unknownMember: "unbekannte Person",
+    joinTitle: "Haushalt beitreten",
+    joinInstead:
+      "Nutzt dein Haushalt Mentalibra schon auf einem anderen Gerät?",
+    joinIntro:
+      "Öffne auf einem Gerät des Haushalts „Geräte“ und erstelle eine Einladung. Tippe dann ihren Code hier ein.",
+    invitationCode: "Einladungscode",
+    askToJoin: "Beitritt anfragen",
+    searchingInviter:
+      "Das andere Gerät wird gesucht … Das kann eine halbe Minute dauern.",
+    waitingForConfirmation:
+      "Gefunden. Bestätige dieses Gerät jetzt auf dem anderen.",
+    invalidCode:
+      "In diesem Code ist ein Tippfehler. Bitte vergleiche ihn mit dem anderen Gerät.",
+    inviterNotReachable:
+      "Das andere Gerät wurde nicht gefunden, oder die Einladung ist abgelaufen. Prüfe, ob beide Geräte online sind und Mentalibra auf dem anderen offen ist, oder erstelle eine neue Einladung.",
+    joinRejected:
+      "Das andere Gerät hat dieses nicht aufgenommen, oder die Verbindung ist abgebrochen. Erstelle eine neue Einladung, um es noch einmal zu versuchen.",
+    joinApproved:
+      "Dieses Gerät gehört jetzt zu „{household}“. Wähle eine App-PIN dafür.",
+    finishJoin: "Fertigstellen",
+    finishingJoin: "Wird gespeichert …",
+    inviteOwnDevice: "Mein weiteres Gerät hinzufügen",
+    newPersonName: "Name der neuen Person",
+    invitePerson: "Person einladen",
+    invitationTitle: "Einladung",
+    invitationIntro:
+      "Wähle auf dem neuen Gerät „Haushalt beitreten“ und tippe diesen Code ein. Lass Mentalibra hier offen, bis das Gerät anfragt.",
+    qrCode: "Einladung als QR-Code",
+    invitationValid: "Gültig bis {time}, für ein Gerät.",
+    ownDeviceAsks: "Dein Gerät „{device}“ möchte beitreten.",
+    personAsks: "{person} möchte mit dem Gerät „{device}“ beitreten.",
+    confirmOnlyKnown:
+      "Bestätige nur, wenn es das Gerät ist, das du gerade eingeladen hast.",
+    pinToShareArea:
+      "Dein weiteres Gerät bekommt auch deinen privaten Bereich. Deine App-PIN öffnet ihn.",
+    letIn: "Aufnehmen",
+    turnAway: "Ablehnen",
+    removeDevice: "Gerät entfernen",
+    confirmDeviceRemoval: "Dieses Gerät aus dem Haushalt entfernen?",
+    cancelDeviceRemoval: "Abbrechen",
+    upgradeRecoverySheet:
+      "Gib einmal die fünf Zeilen deines vorhandenen Notfallblatts ein. So bleibt das Blatt nach dem Entfernen dieses Geräts gültig.",
+    recoveryCodeLine: "Zeile",
+    wrongRecoveryCode:
+      "Der Code stimmt nicht mit deinem aktuellen Notfallblatt überein.",
+    deviceRemoved: "Gerät entfernt.",
+    deviceRemovalFailed:
+      "Das Entfernen des Geräts konnte nicht gespeichert werden.",
+    deviceAdded: "Das Gerät gehört jetzt zu deinem Haushalt.",
+    deviceTurnedAway:
+      "Das Gerät wurde abgelehnt. Seine Einladung gilt nicht mehr.",
+    deviceNotSaved:
+      "Das Gerät ließ sich nicht speichern und wurde deshalb abgelehnt. Prüfe den freien Speicherplatz und erstelle eine neue Einladung.",
     storageProblemTitle: "Dein Haushalt lässt sich nicht öffnen",
     keystoreUnavailable:
       "Das System gibt den Schlüssel nicht heraus, der deinen Haushalt schützt. Starte das Gerät neu und versuche es noch einmal.",
@@ -347,6 +555,31 @@ export const messages = {
       "Die Bestätigung konnte auf diesem Gerät nicht gespeichert werden. Prüfe den freien Speicherplatz und versuche es noch einmal.",
     confirmSheet: "Bestätigen",
     showSheetAgain: "Blatt noch einmal zeigen",
+    joinedPeople: "Darin sind:",
+    joinOutdated:
+      "Diese Aufnahme gehört zu einem früheren Versuch. Es wurde nichts gespeichert. Bitte fang neu an.",
+    joinedWithSheet: "mit dem Notfallblatt beigetreten am",
+    newSheet: "Neues Notfallblatt",
+    sheetJoinNotice:
+      "Mit dem Notfallblatt beigetreten, ohne dass jemand bestätigt hat:",
+    sheetReplaced:
+      "Ein anderes Gerät hat ein neues Notfallblatt bestätigt. Das alte gilt nicht mehr.",
+    noticesRead: "Gelesen",
+    newSheetAdvised:
+      "Bitte lege ein neues Notfallblatt an. Seit dem letzten wurde ein Gerät entfernt, und dessen Person hat vielleicht noch eine Kopie.",
+    restoreTitle: "Mit dem Notfallblatt wiederherstellen",
+    restoreIntro:
+      "Tippe die fünf Zeilen deines Notfallblatts ab. Ein Gerät deines Haushalts nimmt dieses dann auf, auch wenn es gesperrt ist.",
+    newestSheet: "Nimm das neueste Blatt.",
+    restore: "Wiederherstellen",
+    linesTypo:
+      "In einigen Zeilen stecken Tippfehler. Vergleiche die markierten Zeilen mit deinem Papier.",
+    waitingForHousehold:
+      "Warte auf ein Gerät deines Haushalts … Öffne Mentalibra auf einem davon, die PIN brauchst du dafür nicht. Das kann bis zu 20 Minuten dauern.",
+    householdNotReachable:
+      "Kein Gerät deines Haushalts hat rechtzeitig geantwortet. Öffne Mentalibra auf einem davon und versuche es hier noch einmal.",
+    restoreNotReachable:
+      "Dieses Gerät konnte nicht anfangen zu warten. Prüfe das Netz, oder ob schon ein anderes Gerät mit diesem Blatt wartet.",
   },
 } as const;
 

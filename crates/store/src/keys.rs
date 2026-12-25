@@ -2,8 +2,14 @@
 
 use std::fmt;
 
-use mentalibra_core::household::{AreaDocument, AreaId, DeviceId, NewHouseholdIds, Timestamp};
+use ed25519_dalek::SigningKey;
+pub use mentalibra_core::household::WrappedKey;
+use mentalibra_core::household::{
+    AreaDocument, AreaId, DeviceId, DevicePublicKeys, JoinRequest, MemberId, NewHouseholdIds,
+    Timestamp,
+};
 use serde::{Deserialize, Serialize};
+use x25519_dalek::{PublicKey, StaticSecret};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::aead::NONCE_LENGTH;
@@ -38,6 +44,28 @@ pub struct NewHouseholdKeys {
     pub personal_key: AreaKey,
 }
 
+impl NewHouseholdKeys {
+    /// What the founding device keeps of them.
+    pub fn device_keys(&self) -> DeviceKeys {
+        DeviceKeys {
+            device_id: self.ids.device_id,
+            device_secrets: self.device_secrets.clone(),
+            family_key: self.family_key.clone(),
+            personal_key: self.personal_key.clone(),
+        }
+    }
+}
+
+/// What a device needs for its keyring, whether it founded the household or
+/// joined it.
+#[derive(Debug, Clone)]
+pub struct DeviceKeys {
+    pub device_id: DeviceId,
+    pub device_secrets: DeviceSecrets,
+    pub family_key: AreaKey,
+    pub personal_key: AreaKey,
+}
+
 /// The secret halves of a device's two key pairs.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeviceSecrets {
@@ -45,6 +73,18 @@ pub struct DeviceSecrets {
     pub endpoint: Secret,
     /// Opens area keys wrapped for the device (X25519).
     pub sealing: Secret,
+}
+
+impl DeviceSecrets {
+    /// The halves other devices may know.
+    pub fn public_keys(&self) -> DevicePublicKeys {
+        DevicePublicKeys {
+            endpoint: SigningKey::from_bytes(self.endpoint.expose())
+                .verifying_key()
+                .to_bytes(),
+            sealing: PublicKey::from(&StaticSecret::from(*self.sealing.expose())).to_bytes(),
+        }
+    }
 }
 
 /// Encrypts one area.
@@ -61,9 +101,9 @@ pub const INVITATION_SYMBOLS: usize = 15;
 
 /// Lets an invited device find the inviting one.
 #[derive(Clone, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
-pub struct InvitationSecret([u8; INVITATION_SYMBOLS]);
+pub struct HouseholdInvitationSecret([u8; INVITATION_SYMBOLS]);
 
-impl InvitationSecret {
+impl HouseholdInvitationSecret {
     /// Every symbol is below 32.
     pub const fn new(symbols: [u8; INVITATION_SYMBOLS]) -> Self {
         Self(symbols)
@@ -75,10 +115,34 @@ impl InvitationSecret {
     }
 }
 
-impl fmt::Debug for InvitationSecret {
+impl fmt::Debug for HouseholdInvitationSecret {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("InvitationSecret(hidden)")
+        f.write_str("HouseholdInvitationSecret(hidden)")
     }
+}
+
+/// A device that asks to join, on its own side.
+#[derive(Debug, Clone)]
+pub struct JoiningDevice {
+    pub device_secrets: DeviceSecrets,
+    pub request: JoinRequest,
+}
+
+/// The answer to a join request.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum JoinApproval {
+    Approved(SealedJoinApproval),
+    Rejected,
+}
+
+/// What an approved device gets: the areas it may read and their keys,
+/// wrapped so that only this device can open them.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SealedJoinApproval {
+    pub member_id: MemberId,
+    pub device_id: DeviceId,
+    pub keys: Vec<WrappedKey>,
+    pub areas: Vec<EncryptedArea>,
 }
 
 /// An area document with the key that encrypts it.
@@ -91,6 +155,11 @@ pub struct KeyedArea {
 /// Derived from the app PIN.
 #[derive(Debug, Clone)]
 pub struct PinKey(pub Secret);
+
+/// The secret behind the `proof_public_key` of a recovery sheet. Only a device
+/// that knows the code can derive it; it is never stored.
+#[derive(Debug)]
+pub struct ProofKey(pub Secret);
 
 /// How the key is derived from the PIN (Argon2id).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -110,6 +179,27 @@ pub struct Keyring {
     pub personal_key_wrapped: PinWrappedKey,
     pub pin_parameters: PinParameters,
     pub pin_attempts: PinAttemptRecord,
+    /// The author distinguishes keys from concurrent rotations of the same version.
+    pub family_key_author: Option<DeviceId>,
+    /// Retained across the file replacement so that either file can be opened.
+    pub pending_family_key: Option<(AreaKey, DeviceId)>,
+    /// The device-local vault, if it has been set up.
+    pub vault: Option<VaultWrap>,
+    pub vault_attempts: PinAttemptRecord,
+}
+
+/// Newly drawn secrets for the vault.
+#[derive(Debug)]
+pub struct VaultSecrets {
+    pub area_key: AreaKey,
+    pub pin_parameters: PinParameters,
+}
+
+/// The vault key protected by its own password.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VaultWrap {
+    pub pin_parameters: PinParameters,
+    pub wrapped: PinWrappedKey,
 }
 
 /// Failed PIN attempts since the last right one. Kept in the keyring, so
@@ -121,22 +211,11 @@ pub struct PinAttemptRecord {
     pub wait_until: Option<Timestamp>,
 }
 
-/// An area key that only the app PIN opens.
+/// An area key protected by a PIN or password.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PinWrappedKey {
     pub area_id: AreaId,
     pub version: u32,
-    pub nonce: [u8; NONCE_LENGTH],
-    pub ciphertext: Vec<u8>,
-}
-
-/// An area key that only one device opens.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WrappedKey {
-    pub area_id: AreaId,
-    pub version: u32,
-    /// Public half of the key pair used for this one wrapping.
-    pub ephemeral_public: [u8; 32],
     pub nonce: [u8; NONCE_LENGTH],
     pub ciphertext: Vec<u8>,
 }
@@ -154,7 +233,7 @@ pub struct ProtectedBlob {
 }
 
 /// An encrypted area document as it lies on disk.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EncryptedArea {
     pub format: u8,
     pub area_id: AreaId,
@@ -169,8 +248,8 @@ mod tests {
 
     #[test]
     fn debug_output_hides_the_invitation() {
-        let secret = InvitationSecret::new([7; INVITATION_SYMBOLS]);
-        assert_eq!(format!("{secret:?}"), "InvitationSecret(hidden)");
+        let secret = HouseholdInvitationSecret::new([7; INVITATION_SYMBOLS]);
+        assert_eq!(format!("{secret:?}"), "HouseholdInvitationSecret(hidden)");
     }
 
     #[test]

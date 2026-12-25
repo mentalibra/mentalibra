@@ -17,5 +17,10 @@ Every important decision lives in its own short file: context, decision, consequ
 | [0011](0011-iroh-relays.md) | Relays: n0 public relays by default, configurable | accepted |
 | [0012](0012-wake-and-background-sync-without-google.md) | Waking phones and syncing in the background without Google | accepted |
 | [0013](0013-document-detection-after-the-shot.md) | Document detection after the shot, live preview later | accepted |
-| [0014](0014-offline-speech-recognition-per-device-class.md) | Offline speech recognition per device class | proposed |
-| [0015](0015-local-reminders-with-exact-alarms.md) | Local reminders with exact alarms and a high-importance channel | proposed |
+<<<<<<< HEAD
+| [0014](0014-offline-speech-recognition-per-device-class.md) | Offline speech recognition per device class | accepted |
+| [0015](0015-local-reminders-with-exact-alarms.md) | Local reminders with exact alarms and a high-importance channel | accepted |
+=======
+| [0014](0014-naming-of-classes-and-methods.md) | Naming of classes and methods | accepted |
+| [0016](0016-family-key-rotation.md) | Family key rotation and recovery sheets | accepted |
+>>>>>>> origin/main
