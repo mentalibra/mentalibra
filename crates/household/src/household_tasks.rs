@@ -1,23 +1,21 @@
 //! The tasks this device can see.
 
 use mentalibra_core::{
-    household::{AreaDocument, TaskId},
+    household::TaskId,
     task::Task,
     task_document_mapper::TaskDocumentMapper,
     task_draft::{EditProblem, TaskEntry, TaskProblem},
     task_entries::TaskEntries,
-    task_move::{MovedAreas, TaskMove},
+    task_move::TaskMove,
     visibility::Visibility,
 };
-use mentalibra_store::{
-    keys::{AreaKey, KeyedArea},
-    save_error::SaveError,
-};
+use mentalibra_store::{keys::KeyedArea, save_error::SaveError};
 use serde::Serialize;
 
 use crate::{
     area_changes::AreaChanges,
     area_selection::{AreaSelection, VisibleArea},
+    open_areas::OpenAreas,
     session::Session,
 };
 
@@ -131,12 +129,12 @@ impl HouseholdTasks {
         let mut refused = EditTaskOutcome::Missing;
         let is_saved = self.area_changes.save_and_commit_all(|open| {
             let areas = AreaSelection::list(open);
-            if needs_private_area && !has_private_area(&areas) {
+            if needs_private_area && !OpenAreas::has_private(&areas) {
                 refused = EditTaskOutcome::PrivateAreaLocked;
                 return None;
             }
             // What an earlier move left behind is not what the form showed.
-            let (areas, mut steps) = finish_moves(areas);
+            let (areas, mut steps) = OpenAreas::finish_moves(areas, TaskMove::finish);
             let entry = TaskEntries::find(list_tasks(&areas), task_id)?;
             let visibility = entry.visibility;
             match change(entry) {
@@ -161,7 +159,7 @@ impl HouseholdTasks {
     /// open.
     pub fn finish_moves(&self) -> Result<(), SaveError> {
         self.area_changes.save_and_commit_all(|open| {
-            let (_, steps) = finish_moves(AreaSelection::list(open));
+            let (_, steps) = OpenAreas::finish_moves(AreaSelection::list(open), TaskMove::finish);
             (!steps.is_empty()).then_some(steps)
         })?;
         Ok(())
@@ -181,71 +179,6 @@ fn write_task(area: KeyedArea, task: &Task) -> KeyedArea {
         document: TaskDocumentMapper::write(area.document, task),
         key: area.key,
     }
-}
-
-/// Both areas a task can be in.
-struct OpenAreas {
-    documents: MovedAreas,
-    family_key: AreaKey,
-    private_key: AreaKey,
-}
-
-impl OpenAreas {
-    /// `None` while the private area is closed.
-    fn from_list(areas: Vec<VisibleArea>) -> Option<Self> {
-        let (family, private): (Vec<_>, Vec<_>) = areas
-            .into_iter()
-            .partition(|visible| visible.visibility == Visibility::Shared);
-        let family = family.into_iter().next()?.area;
-        let private = private.into_iter().next()?.area;
-        Some(Self {
-            documents: MovedAreas {
-                family: family.document,
-                private: private.document,
-            },
-            family_key: family.key,
-            private_key: private.key,
-        })
-    }
-
-    fn with_keys(&self, documents: Vec<AreaDocument>) -> Vec<KeyedArea> {
-        documents
-            .into_iter()
-            .map(|document| {
-                let is_private = document.area_id == self.private_key.area_id;
-                let key = if is_private {
-                    &self.private_key
-                } else {
-                    &self.family_key
-                };
-                KeyedArea {
-                    key: key.clone(),
-                    document,
-                }
-            })
-            .collect()
-    }
-}
-
-fn has_private_area(areas: &[VisibleArea]) -> bool {
-    areas
-        .iter()
-        .any(|visible| visible.visibility == Visibility::Private)
-}
-
-/// The areas without what earlier moves left behind, and what is to be saved
-/// for that. Without the private area nobody knows.
-fn finish_moves(mut areas: Vec<VisibleArea>) -> (Vec<VisibleArea>, Vec<KeyedArea>) {
-    let steps = OpenAreas::from_list(areas.clone())
-        .map(|open| open.with_keys(TaskMove::finish(&open.documents)))
-        .unwrap_or_default();
-    for step in &steps {
-        let same = |visible: &&mut VisibleArea| visible.area.key.area_id == step.key.area_id;
-        if let Some(visible) = areas.iter_mut().find(same) {
-            visible.area = step.clone();
-        }
-    }
-    (areas, steps)
 }
 
 /// The areas to save, in this order, so that the task ends up where it

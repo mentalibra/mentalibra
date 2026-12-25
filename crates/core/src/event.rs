@@ -103,7 +103,7 @@ pub struct CalendarHours {
 /// What a calendar entry is about.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CalendarSubject {
-    Event(EventOccurrence),
+    Event(Box<EventOccurrence>),
     Busy(MemberId),
 }
 

@@ -2,6 +2,8 @@
 
 use jiff::civil::{Date, Time};
 use mentalibra_core::{
+    event::EventTime,
+    event_draft::EventVisibility,
     household::{CodeLine, Timestamp},
     list::{ListKind, Urgency},
     list_draft::ListProblem,
@@ -193,6 +195,125 @@ pub struct TasksSummary {
     pub rows: Vec<TaskRow>,
     pub persons: Vec<PersonName>,
     pub is_private_area_open: bool,
+}
+
+/// An event as it was typed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventInput {
+    pub title: String,
+    pub place: Option<String>,
+    /// On the clock of its time zone.
+    pub time: EventTime,
+    pub rhythm: Option<EventRhythmInput>,
+    /// Hexadecimal.
+    pub person_ids: Vec<String>,
+    pub visibility: EventVisibility,
+}
+
+/// How an event comes back, as it was typed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventRhythmInput {
+    pub rhythm: RhythmInput,
+    /// Missing if it goes on.
+    pub last_date: Option<Date>,
+}
+
+/// An event as the page shows it. The page hands it back, so that a tap never
+/// reaches another one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventKey {
+    /// Hexadecimal.
+    pub event_id: String,
+    /// Whether it is in the private area. The others may still see that I am
+    /// busy.
+    pub is_private: bool,
+}
+
+/// What was changed about an event.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct EventEditInput {
+    pub key: EventKey,
+    /// The draft the event came with.
+    pub before: EventInput,
+    pub after: EventInput,
+}
+
+/// How many days the calendar shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CalendarView {
+    Week,
+    Month,
+}
+
+/// The week or the month with this day in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CalendarPeriod {
+    pub view: CalendarView,
+    /// Today if it is missing.
+    pub date: Option<Date>,
+}
+
+/// Part of the calendar, and what a new event needs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CalendarSummary {
+    pub view: CalendarView,
+    pub date: Date,
+    pub today: Date,
+    /// Whole weeks from Monday on.
+    pub days: Vec<CalendarDay>,
+    pub persons: Vec<PersonName>,
+    pub is_private_area_open: bool,
+    /// Of this device, as an IANA name.
+    pub time_zone: String,
+}
+
+/// A day of the calendar.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CalendarDay {
+    pub date: Date,
+    /// Whole days first, then by when they start.
+    pub rows: Vec<CalendarRow>,
+}
+
+/// Something that takes place on a day.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CalendarRow {
+    /// When it starts, if that is on this day.
+    pub start: Option<Time>,
+    /// When it ends, if that is on this day.
+    pub end: Option<Time>,
+    pub subject: CalendarRowSubject,
+}
+
+/// What a row of the calendar is about.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", content = "value")]
+pub enum CalendarRowSubject {
+    Event(Box<EventSummary>),
+    /// Somebody is busy, and nobody says why.
+    Busy {
+        /// Missing if the person does not belong to the household any more.
+        name: Option<String>,
+        is_me: bool,
+    },
+}
+
+/// An event as the page shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct EventSummary {
+    pub key: EventKey,
+    /// What the form begins with to edit it. Its time is the first one.
+    pub draft: EventInput,
+    /// This time, on the clock of its time zone.
+    pub time: EventTime,
+    pub is_recurring: bool,
+    /// It comes back in a way this app cannot follow. Only the first time
+    /// shows.
+    pub has_unknown_days: bool,
+    /// Another calendar wrote it in a way this app cannot change.
+    pub can_edit: bool,
+    /// Whom it is about.
+    pub person_names: Vec<String>,
 }
 
 /// A list as the page shows it. The page hands it back, so that a tap never

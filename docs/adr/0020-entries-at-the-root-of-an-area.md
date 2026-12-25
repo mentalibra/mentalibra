@@ -21,6 +21,9 @@ Tasks also come back. If completing a task created the next one, two devices com
 - An area keeps everything that ever was in it. So the family area only ever gets what the person saw and confirmed: not what the entry was before, and nothing this app does not know.
 - A device only records **that** an occurrence of a task was done, under `<number>:<device>`, with the date it had. Which one is next is calculated from that. The next occurrence is never stored.
 - The occurrence with the highest number that was done counts, even if earlier ones are missing. Without this rule, undoing one device's completion would hide what another device did after it.
+- Events and busy blocks have no map of their own. Each field is a value at the root: `event:<id>:title`. So several devices can create the same event at the same time, which calendar synchronization will do, and what one deleted can come back. Title, place, time, excluded days and trash are JSON texts, so that a newer app can note next to the value what it was based on. Time and rhythm are one value.
+- An event that only says "busy" is in the private area. A **busy block** in the family area stands for it, with an identifier of its own, the member and the time. Only the event knows its block. A single event becomes a point in time without its time zone; a rhythm needs the time zone, or it would be off by an hour after a clock change.
+- The private event is saved before its block. The private area notes every block an event ever had, so a block that arrives late or lost against another one is removed. A missing block is never added on its own: a device with an old private area would bring old times back. The next time the event is saved brings it.
 
 ## Alternatives
 
@@ -36,4 +39,6 @@ Tasks also come back. If completing a task created the next one, two devices com
 - Sharing an entry replaces whatever the family has under the same key by then.
 - Trying a move again changes nothing about an entry that has arrived. If what the form asked for is not there any more, the page says so.
 - Of several private copies made at the same time on own devices, only the one that shows is kept when the entry is shared or tidied up.
+- What is left of an event in the private area after it was shared are the identifiers of its blocks. They are never cleaned up.
+- The others see how many busy blocks there are and how long they last, and in the history that a block was moved.
 - Completions are not cleaned up. A daily task gathers about 365 a year.

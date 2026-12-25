@@ -54,7 +54,11 @@ impl CalendarEntries {
 
 fn convert_event(occurrence: EventOccurrence, time_zone: &str) -> CalendarEntry {
     let time = occurrence.time.clone();
-    create_entry(CalendarSubject::Event(occurrence), &time, time_zone)
+    create_entry(
+        CalendarSubject::Event(Box::new(occurrence)),
+        &time,
+        time_zone,
+    )
 }
 
 fn convert_busy_block(occurrence: &BusyOccurrence, time_zone: &str) -> CalendarEntry {
