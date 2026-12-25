@@ -7,14 +7,19 @@
   import TaskForm from "./TaskForm.svelte";
   import TaskRowView from "./TaskRowView.svelte";
   import {
+    completeTask,
     deleteTask,
     filterLabels,
     groupLabels,
     groupRows,
+    reopenTask,
     restoreTask,
+    rowKey,
     showTasks,
     taskFilters,
     visibleRows,
+    withCompleted,
+    type CompletedRow,
     type ChangeTaskOutcome,
     type TaskFilter,
     type TaskRow,
@@ -33,13 +38,21 @@
 
   /** What was just deleted, as long as it can be undone here. */
   let deleted = $state<TaskRow | null>(null);
+  /** What was completed here since the page or the filter changed. */
+  let completed = $state<CompletedRow[]>([]);
   let problem = $state<MessageKey | null>(null);
 
-  const rows = $derived(visibleRows(shown?.rows ?? [], privateArea.open));
+  const crossedOut = $derived(new Set(completed.map(({ row }) => rowKey(row))));
+  const rows = $derived(
+    visibleRows(withCompleted(shown?.rows ?? [], completed), privateArea.open),
+  );
   const title = $derived<MessageKey>(
     creating ? "newTask" : filter === "Trash" ? "trash" : "tasksTitle",
   );
   const needsPin = $derived(filter === "Private" && !privateArea.open);
+
+  const withTitle = (key: MessageKey, row: TaskRow) =>
+    t(locale, key).replace("{title}", () => row.title);
 
   async function load(wanted: TaskFilter) {
     try {
@@ -55,6 +68,7 @@
   function choose(name: TaskFilter) {
     filter = name;
     deleted = null;
+    completed = [];
     problem = null;
   }
 
@@ -74,6 +88,20 @@
 
   async function remove(row: TaskRow) {
     if (await change(deleteTask(row.task_id))) deleted = row;
+  }
+
+  async function complete(row: TaskRow) {
+    const index = rows.indexOf(row);
+    const before = completed;
+    // First, so that the row does not vanish in between.
+    completed = [...completed, { row, index }];
+    if (!(await change(completeTask(row)))) completed = before;
+  }
+
+  async function reopen(row: TaskRow) {
+    if (await change(reopenTask(row))) {
+      completed = completed.filter((done) => rowKey(done.row) !== rowKey(row));
+    }
   }
 
   // Undoing is offered for a while. After that the trash still has the task.
@@ -132,10 +160,7 @@
         <TaskRowView {row}>
           <button
             class="quiet"
-            aria-label={t(locale, "restoreTask").replace(
-              "{title}",
-              () => row.title,
-            )}
+            aria-label={withTitle("restoreTask", row)}
             onclick={() => change(restoreTask(row.task_id))}
           >
             {t(locale, "bringBack")}
@@ -166,31 +191,69 @@
         {t(locale, "newTask")}
       </button>
       {@render notice()}
-      {#each groupRows(rows) as { group, rows: rowsOfGroup } (group)}
-        <h2>{t(locale, groupLabels[group])}</h2>
+      {#if filter === "Done" && rows.length > 0}
         <ul>
-          {#each rowsOfGroup as row (row.task_id)}
+          {#each rows as row (rowKey(row))}
             <TaskRowView {row}>
-              <button
-                class="icon"
-                aria-label={t(locale, "deleteTask").replace(
-                  "{title}",
-                  () => row.title,
-                )}
-                onclick={() => remove(row)}
-              >
-                <svg viewBox="0 0 24 24" aria-hidden="true">
-                  <path
-                    d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13M10 11v5M14 11v5"
-                  />
-                </svg>
-              </button>
+              {#if row.completion?.can_reopen}
+                <button
+                  class="quiet"
+                  aria-label={withTitle("reopenTask", row)}
+                  onclick={() => reopen(row)}
+                >
+                  {t(locale, "reopen")}
+                </button>
+              {/if}
             </TaskRowView>
           {/each}
         </ul>
-      {:else}
-        <p class="empty">{t(locale, "noTasks")}</p>
+      {/if}
+      {#each filter === "Done" ? [] : groupRows(rows) as { group, rows: rowsOfGroup } (group)}
+        <h2>{t(locale, groupLabels[group])}</h2>
+        <ul>
+          {#each rowsOfGroup as row (rowKey(row))}
+            {@const isDone = crossedOut.has(rowKey(row))}
+            <TaskRowView {row} crossedOut={isDone}>
+              {#snippet before()}
+                {#if !row.has_unreadable_due}
+                  <button
+                    class="icon check"
+                    role="checkbox"
+                    aria-checked={isDone}
+                    aria-label={withTitle("completeTask", row)}
+                    onclick={() => (isDone ? reopen(row) : complete(row))}
+                  >
+                    <svg viewBox="0 0 24 24" aria-hidden="true">
+                      <circle cx="12" cy="12" r="9" />
+                      {#if isDone}<path d="M8 12.5l3 3l5-6" />{/if}
+                    </svg>
+                  </button>
+                {/if}
+              {/snippet}
+              {#if isDone}
+                <button class="quiet" onclick={() => reopen(row)}>
+                  {t(locale, "undo")}
+                </button>
+              {:else}
+                <button
+                  class="icon"
+                  aria-label={withTitle("deleteTask", row)}
+                  onclick={() => remove(row)}
+                >
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path
+                      d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13M10 11v5M14 11v5"
+                    />
+                  </svg>
+                </button>
+              {/if}
+            </TaskRowView>
+          {/each}
+        </ul>
       {/each}
+      {#if rows.length === 0}
+        <p class="empty">{t(locale, "noTasks")}</p>
+      {/if}
       {@render lockedHint()}
       <button class="quiet" onclick={() => choose("Trash")}>
         {t(locale, "trash")}
@@ -201,7 +264,7 @@
     {@const row = deleted}
     <div class="undo" role="status">
       <span>
-        {t(locale, "taskDeleted").replace("{title}", () => row.title)}
+        {withTitle("taskDeleted", row)}
       </span>
       <button class="quiet" onclick={() => change(restoreTask(row.task_id))}>
         {t(locale, "undo")}
@@ -250,6 +313,10 @@
     padding: 0;
     color: inherit;
     background: transparent;
+  }
+
+  .check {
+    margin-left: -0.8rem;
   }
 
   svg {

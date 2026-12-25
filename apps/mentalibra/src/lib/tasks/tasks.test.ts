@@ -3,12 +3,14 @@ import {
   dueText,
   groupRows,
   visibleRows,
+  withCompleted,
   type TaskGroup,
   type TaskRow,
 } from "./tasks";
 
 const row = (title: string, group: TaskGroup, is_private = false): TaskRow => ({
   task_id: title,
+  number: 1,
   title,
   is_private,
   group,
@@ -17,6 +19,7 @@ const row = (title: string, group: TaskGroup, is_private = false): TaskRow => ({
   assignee_name: null,
   person_names: [],
   has_unreadable_due: false,
+  completion: null,
 });
 
 describe("groupRows", () => {
@@ -45,6 +48,27 @@ describe("groupRows", () => {
       ["Today", ["shoes"]],
       ["WithoutDate", ["cellar"]],
     ]);
+  });
+});
+
+describe("withCompleted", () => {
+  const [a, b, c] = ["a", "b", "c"].map((title) => row(title, "Today"));
+
+  it("keeps completed rows where they were", () => {
+    const completed = [
+      { row: c, index: 2 },
+      { row: a, index: 0 },
+    ];
+    expect(withCompleted([b], completed)).toEqual([a, b, c]);
+  });
+
+  it("shows the next occurrence beside the completed one", () => {
+    const next = { ...a, number: 2 };
+    expect(withCompleted([next], [{ row: a, index: 0 }])).toEqual([a, next]);
+  });
+
+  it("shows a row once if it was reopened meanwhile", () => {
+    expect(withCompleted([a, b], [{ row: a, index: 0 }])).toEqual([a, b]);
   });
 });
 

@@ -3,15 +3,33 @@
   import { pickLocale, t } from "#lib/i18n.ts";
   import { dueText, type TaskRow } from "./tasks.ts";
 
-  let { row, children }: { row: TaskRow; children: Snippet } = $props();
+  type Props = {
+    row: TaskRow;
+    /** Just completed. */
+    crossedOut?: boolean;
+    before?: Snippet;
+    children?: Snippet;
+  };
+
+  let { row, crossedOut = false, before, children }: Props = $props();
 
   const locale = pickLocale(navigator.language);
+  const doneText = $derived.by(() => {
+    if (!row.completion) return null;
+    const { on, completed_by: name } = row.completion;
+    const day = dueText(locale, { date: on, time: null }, new Date()) ?? "";
+    return t(locale, name ? "doneOnBy" : "doneOn")
+      .replace("{day}", () => day)
+      .replace("{name}", () => name ?? "");
+  });
   const details = $derived(
     [
-      dueText(locale, row, new Date()),
+      doneText ?? dueText(locale, row, new Date()),
       row.is_private
         ? t(locale, "privateMark")
-        : (row.assignee_name ?? t(locale, "nobodyYet")),
+        : row.completion
+          ? null
+          : (row.assignee_name ?? t(locale, "nobodyYet")),
       row.person_names.length > 0 &&
         t(locale, "taskFor").replace("{names}", () =>
           row.person_names.join(", "),
@@ -23,14 +41,15 @@
 </script>
 
 <li>
+  {@render before?.()}
   <div>
-    <strong>{row.title}</strong>
+    <strong class:crossedOut>{row.title}</strong>
     <span>{details}</span>
     {#if row.has_unreadable_due}
       <span>{t(locale, "unreadableDue")}</span>
     {/if}
   </div>
-  {@render children()}
+  {@render children?.()}
 </li>
 
 <style>
@@ -50,6 +69,11 @@
 
   strong {
     font-weight: 600;
+  }
+
+  .crossedOut {
+    text-decoration: line-through;
+    opacity: 0.7;
   }
 
   span {

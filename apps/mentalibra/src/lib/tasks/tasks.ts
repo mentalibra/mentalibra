@@ -2,7 +2,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { Locale, MessageKey } from "../i18n.ts";
 
-export const taskFilters = ["Mine", "All", "Private"] as const;
+export const taskFilters = ["Mine", "All", "Private", "Done"] as const;
 
 /** The trash has a link of its own under the list. */
 export type TaskFilter = (typeof taskFilters)[number] | "Trash";
@@ -27,6 +27,8 @@ export type PersonName = {
 
 export type TaskRow = {
   task_id: string;
+  /** Which occurrence of the task it is. */
+  number: number;
   title: string;
   is_private: boolean;
   group: TaskGroup;
@@ -37,6 +39,13 @@ export type TaskRow = {
   assignee_name: string | null;
   person_names: string[];
   has_unreadable_due: boolean;
+  /** Only for what was done. */
+  completion: {
+    /** Like 2026-12-24. */
+    on: string;
+    completed_by: string | null;
+    can_reopen: boolean;
+  } | null;
 };
 
 export type TasksSummary = {
@@ -61,13 +70,14 @@ export type CreateTaskOutcome =
   | { kind: "Invalid"; value: TaskProblem }
   | { kind: "PrivateAreaLocked" };
 
-/** Missing: gone, or private and locked by now. */
+/** Missing: gone, private and locked by now, or no longer as shown. */
 export type ChangeTaskOutcome = "Saved" | "Missing";
 
 export const filterLabels: Record<(typeof taskFilters)[number], MessageKey> = {
   Mine: "filterMine",
   All: "filterAll",
   Private: "filterPrivate",
+  Done: "filterDone",
 };
 
 export const groupLabels: Record<TaskGroup, MessageKey> = {
@@ -92,6 +102,37 @@ export const deleteTask = (taskId: string) =>
 /** Rejects if the change could not be saved. */
 export const restoreTask = (taskId: string) =>
   invoke<ChangeTaskOutcome>("restore_task", { taskId });
+
+/** Rejects if the change could not be saved. */
+export const completeTask = ({ task_id, number }: TaskRow) =>
+  invoke<ChangeTaskOutcome>("complete_task", { taskId: task_id, number });
+
+/** Rejects if the change could not be saved. */
+export const reopenTask = ({ task_id, number }: TaskRow) =>
+  invoke<ChangeTaskOutcome>("reopen_task", { taskId: task_id, number });
+
+/** Tells occurrences of the same task apart. */
+export const rowKey = (row: TaskRow) => `${row.task_id}:${row.number}`;
+
+/** A row that was just completed, and where it was. */
+export type CompletedRow = { row: TaskRow; index: number };
+
+/**
+ * The open rows and, where they were, those just completed: they stay until
+ * the page changes, so that a slip can be undone.
+ */
+export function withCompleted(
+  rows: TaskRow[],
+  completed: CompletedRow[],
+): TaskRow[] {
+  const open = new Set(rows.map(rowKey));
+  const all = [...rows];
+  completed
+    .filter(({ row }) => !open.has(rowKey(row)))
+    .sort((one, other) => one.index - other.index)
+    .forEach(({ row, index }) => all.splice(index, 0, row));
+  return all;
+}
 
 /**
  * Private rows disappear the moment the private area is locked, before
