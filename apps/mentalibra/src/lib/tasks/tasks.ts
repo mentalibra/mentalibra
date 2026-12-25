@@ -95,21 +95,28 @@ export const showTasks = (filter: TaskFilter) =>
 export const createTask = (input: TaskInput) =>
   invoke<CreateTaskOutcome>("create_task", { input });
 
-/** Rejects if the change could not be saved. */
-export const deleteTask = (taskId: string) =>
-  invoke<ChangeTaskOutcome>("delete_task", { taskId });
+/** What the app needs to find exactly this row again. */
+const keyOf = ({ task_id, number, is_private }: TaskRow) => ({
+  task_id,
+  number,
+  is_private,
+});
 
 /** Rejects if the change could not be saved. */
-export const restoreTask = (taskId: string) =>
-  invoke<ChangeTaskOutcome>("restore_task", { taskId });
+export const deleteTask = (row: TaskRow) =>
+  invoke<ChangeTaskOutcome>("delete_task", { key: keyOf(row) });
 
 /** Rejects if the change could not be saved. */
-export const completeTask = ({ task_id, number }: TaskRow) =>
-  invoke<ChangeTaskOutcome>("complete_task", { taskId: task_id, number });
+export const restoreTask = (row: TaskRow) =>
+  invoke<ChangeTaskOutcome>("restore_task", { key: keyOf(row) });
 
 /** Rejects if the change could not be saved. */
-export const reopenTask = ({ task_id, number }: TaskRow) =>
-  invoke<ChangeTaskOutcome>("reopen_task", { taskId: task_id, number });
+export const completeTask = (row: TaskRow) =>
+  invoke<ChangeTaskOutcome>("complete_task", { key: keyOf(row) });
+
+/** Rejects if the change could not be saved. */
+export const reopenTask = (row: TaskRow) =>
+  invoke<ChangeTaskOutcome>("reopen_task", { key: keyOf(row) });
 
 /** Tells occurrences of the same task apart. */
 export const rowKey = (row: TaskRow) => `${row.task_id}:${row.number}`;

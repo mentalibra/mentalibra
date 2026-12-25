@@ -2,7 +2,7 @@
 
 use mentalibra_core::{
     household::TaskId, task::Task, task_document_mapper::TaskDocumentMapper, task_draft::TaskEntry,
-    task_entries::TaskEntries,
+    task_entries::TaskEntries, visibility::Visibility,
 };
 use mentalibra_store::{
     keys::{AreaKey, KeyedArea},
@@ -60,16 +60,21 @@ impl HouseholdTasks {
     }
 
     /// Finds a task and saves what `change` makes of it, in the area it is
-    /// in. Nothing can change the task in between, not even a sync.
+    /// in. Nothing can change the task in between, not even a sync. It is
+    /// missing if it is no longer in the kind of area the page showed.
     pub fn change(
         &self,
         task_id: TaskId,
+        visibility: Visibility,
         change: impl FnOnce(TaskEntry) -> Option<Task>,
     ) -> Result<ChangeTaskOutcome, SaveError> {
         let is_saved = self.area_changes.save_and_commit(|open| {
             let areas = AreaSelection::list(open);
             let entry = TaskEntries::find(list_tasks(&areas), task_id)?;
-            let area = AreaSelection::choose(areas, entry.visibility)?;
+            if entry.visibility != visibility {
+                return None;
+            }
+            let area = AreaSelection::choose(areas, visibility)?;
             let task = Task {
                 task_id,
                 ..change(entry)?
@@ -136,10 +141,7 @@ fn list_tasks(areas: &[VisibleArea]) -> Vec<TaskEntry> {
 mod tests {
     use std::{collections::BTreeSet, fs, path::PathBuf};
 
-    use mentalibra_core::{
-        household::{AreaId, MemberId, Timestamp},
-        visibility::Visibility,
-    };
+    use mentalibra_core::household::{AreaId, MemberId, Timestamp};
     use mentalibra_store::{area_store::AreaStore, household_file_provider::HouseholdFileProvider};
 
     use super::*;
@@ -199,7 +201,9 @@ mod tests {
                     ..entry.task
                 })
             };
-            self.tasks.change(entry.task.task_id, change).unwrap()
+            self.tasks
+                .change(entry.task.task_id, entry.visibility, change)
+                .unwrap()
         }
 
         /// What the app shows after it was closed and opened again.
@@ -313,7 +317,10 @@ mod tests {
         fixture.tasks.save(&entry).unwrap();
         let family = fixture.file(fixture.family());
         let before = fs::read(&family).unwrap();
-        let outcome = fixture.tasks.change(entry.task.task_id, |_| None).unwrap();
+        let outcome = fixture
+            .tasks
+            .change(entry.task.task_id, entry.visibility, |_| None)
+            .unwrap();
         assert_eq!(outcome, ChangeTaskOutcome::Missing);
         assert_eq!(fs::read(&family).unwrap(), before);
     }
@@ -339,6 +346,10 @@ mod tests {
 
         // Both are still there, each with its own content.
         fixture.session.forget_private_area();
+        assert_eq!(fixture.tasks.list(), std::slice::from_ref(&foreign));
+        // A tap on the private one does not reach the other one.
+        let outcome = fixture.rename(&hidden, "Something");
+        assert_eq!(outcome, ChangeTaskOutcome::Missing);
         assert_eq!(fixture.tasks.list(), [foreign]);
     }
 

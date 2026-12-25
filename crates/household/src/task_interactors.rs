@@ -11,6 +11,7 @@ use mentalibra_core::{
     task_occurrences::TaskOccurrences,
     task_rules::TaskRules,
     task_update::TaskUpdate,
+    visibility::Visibility,
 };
 use mentalibra_store::{
     area_store::AreaStore, household_file_provider::HouseholdFileProvider, save_error::SaveError,
@@ -21,7 +22,7 @@ use serde::Serialize;
 use crate::{
     area_changes::AreaChanges,
     clock_provider::ClockProvider,
-    dialog::{TaskFilter, TaskInput, TasksSummary},
+    dialog::{OccurrenceKey, TaskFilter, TaskInput, TasksSummary},
     household_persons::HouseholdPersons,
     household_tasks::{ChangeTaskOutcome, HouseholdTasks, SaveTaskOutcome},
     session::Session,
@@ -99,16 +100,16 @@ impl TaskInteractors {
     }
 
     /// Moves a task to the trash.
-    pub fn delete_task(&self, task_id: &str) -> Result<ChangeTaskOutcome, SaveError> {
+    pub fn delete_task(&self, key: &OccurrenceKey) -> Result<ChangeTaskOutcome, SaveError> {
         let local_time = ClockProvider::read_local_time();
-        change_task(&self.tasks, task_id, |entry| {
+        change_task(&self.tasks, key, |entry| {
             Some(TaskUpdate::trash(entry.task, &local_time))
         })
     }
 
     /// Brings a task back from the trash.
-    pub fn restore_task(&self, task_id: &str) -> Result<ChangeTaskOutcome, SaveError> {
-        change_task(&self.tasks, task_id, |entry| {
+    pub fn restore_task(&self, key: &OccurrenceKey) -> Result<ChangeTaskOutcome, SaveError> {
+        change_task(&self.tasks, key, |entry| {
             Some(TaskUpdate::restore(entry.task))
         })
     }
@@ -118,24 +119,20 @@ impl TaskInteractors {
     ///
     /// # Panics
     /// If the household does not know this device. It cannot be open then.
-    pub fn complete_task(
-        &self,
-        task_id: &str,
-        number: u32,
-    ) -> Result<ChangeTaskOutcome, SaveError> {
+    pub fn complete_task(&self, key: &OccurrenceKey) -> Result<ChangeTaskOutcome, SaveError> {
         let local_time = ClockProvider::read_local_time();
         let me = self.persons.find_own();
         let device_id = self.session.read_locked_keyring().device_id;
-        change_task(&self.tasks, task_id, |entry| {
-            TaskCompletions::complete(entry, number, &local_time, me, device_id)
+        change_task(&self.tasks, key, |entry| {
+            TaskCompletions::complete(entry, key.number, &local_time, me, device_id)
         })
     }
 
     /// Takes back that this occurrence was done.
-    pub fn reopen_task(&self, task_id: &str, number: u32) -> Result<ChangeTaskOutcome, SaveError> {
+    pub fn reopen_task(&self, key: &OccurrenceKey) -> Result<ChangeTaskOutcome, SaveError> {
         let local_time = ClockProvider::read_local_time();
-        change_task(&self.tasks, task_id, |entry| {
-            TaskCompletions::reopen(entry, number, &local_time)
+        change_task(&self.tasks, key, |entry| {
+            TaskCompletions::reopen(entry, key.number, &local_time)
         })
     }
 }
@@ -143,11 +140,16 @@ impl TaskInteractors {
 /// The page hands back what it was given. Anything else is no task.
 fn change_task(
     tasks: &HouseholdTasks,
-    task_id: &str,
+    key: &OccurrenceKey,
     change: impl FnOnce(TaskEntry) -> Option<Task>,
 ) -> Result<ChangeTaskOutcome, SaveError> {
-    match TaskId::parse(task_id) {
-        Some(task_id) => tasks.change(task_id, change),
+    let visibility = if key.is_private {
+        Visibility::Private
+    } else {
+        Visibility::Shared
+    };
+    match TaskId::parse(&key.task_id) {
+        Some(task_id) => tasks.change(task_id, visibility, change),
         None => Ok(ChangeTaskOutcome::Missing),
     }
 }
@@ -161,7 +163,6 @@ mod tests {
         household::Timestamp,
         task::{Recurrence, Rhythm, TaskDue},
         task_draft::TaskDueDraft,
-        visibility::Visibility,
     };
 
     use super::*;
@@ -182,6 +183,14 @@ mod tests {
             SyncNotices::default(),
         );
         (device, session, interactors)
+    }
+
+    fn key(task_id: &str, number: u32) -> OccurrenceKey {
+        OccurrenceKey {
+            task_id: task_id.into(),
+            number,
+            is_private: false,
+        }
     }
 
     fn input(title: &str, visibility: Visibility) -> TaskInput {
@@ -273,16 +282,16 @@ mod tests {
         let before = interactors.show_tasks(TaskFilter::All).rows;
         let task_id = &before[0].task_id;
         let saved = ChangeTaskOutcome::Saved;
-        assert_eq!(interactors.delete_task(task_id).unwrap(), saved);
+        assert_eq!(interactors.delete_task(&key(task_id, 1)).unwrap(), saved);
         assert_eq!(interactors.show_tasks(TaskFilter::All).rows, []);
         assert_eq!(interactors.show_tasks(TaskFilter::Trash).rows, before);
-        assert_eq!(interactors.restore_task(task_id).unwrap(), saved);
+        assert_eq!(interactors.restore_task(&key(task_id, 1)).unwrap(), saved);
         assert_eq!(interactors.show_tasks(TaskFilter::Trash).rows, []);
         assert_eq!(interactors.show_tasks(TaskFilter::All).rows, before);
         for unknown in ["no id", &TaskId::from_bytes([1; 16]).to_string()] {
             let missing = ChangeTaskOutcome::Missing;
-            assert_eq!(interactors.delete_task(unknown).unwrap(), missing);
-            assert_eq!(interactors.restore_task(unknown).unwrap(), missing);
+            assert_eq!(interactors.delete_task(&key(unknown, 1)).unwrap(), missing);
+            assert_eq!(interactors.restore_task(&key(unknown, 1)).unwrap(), missing);
         }
     }
 
@@ -295,7 +304,7 @@ mod tests {
         let before = interactors.show_tasks(TaskFilter::All);
         let task_id = &before.rows[0].task_id;
         let saved = ChangeTaskOutcome::Saved;
-        assert_eq!(interactors.complete_task(task_id, 1).unwrap(), saved);
+        assert_eq!(interactors.complete_task(&key(task_id, 1)).unwrap(), saved);
         assert_eq!(interactors.show_tasks(TaskFilter::All).rows, []);
         let done = interactors.show_tasks(TaskFilter::Done).rows;
         let completion = done[0].completion.as_ref().unwrap();
@@ -304,12 +313,18 @@ mod tests {
             completion.completed_by.as_ref(),
             Some(&before.persons[0].name)
         );
-        assert_eq!(interactors.reopen_task(task_id, 1).unwrap(), saved);
+        assert_eq!(interactors.reopen_task(&key(task_id, 1)).unwrap(), saved);
         assert_eq!(interactors.show_tasks(TaskFilter::All), before);
         let missing = ChangeTaskOutcome::Missing;
-        assert_eq!(interactors.reopen_task(task_id, 1).unwrap(), missing);
-        assert_eq!(interactors.complete_task(task_id, 2).unwrap(), missing);
-        assert_eq!(interactors.complete_task("no id", 1).unwrap(), missing);
+        assert_eq!(interactors.reopen_task(&key(task_id, 1)).unwrap(), missing);
+        assert_eq!(
+            interactors.complete_task(&key(task_id, 2)).unwrap(),
+            missing
+        );
+        assert_eq!(
+            interactors.complete_task(&key("no id", 1)).unwrap(),
+            missing
+        );
     }
 
     #[test]
@@ -342,7 +357,15 @@ mod tests {
         };
         interactors.tasks.save(&entry).unwrap();
         let task_id = entry.task.task_id.to_string();
-        interactors.complete_task(&task_id, 1).unwrap();
+        let private = OccurrenceKey {
+            is_private: true,
+            ..key(&task_id, 1)
+        };
+        assert_eq!(
+            interactors.complete_task(&key(&task_id, 1)).unwrap(),
+            ChangeTaskOutcome::Missing
+        );
+        interactors.complete_task(&private).unwrap();
         let rows = interactors.show_tasks(TaskFilter::All).rows;
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].date, Some(date(9990, 1, 4)));

@@ -87,7 +87,7 @@
   }
 
   async function remove(row: TaskRow) {
-    if (await change(deleteTask(row.task_id))) deleted = row;
+    if (await change(deleteTask(row))) deleted = row;
   }
 
   async function complete(row: TaskRow) {
@@ -161,7 +161,7 @@
           <button
             class="quiet"
             aria-label={withTitle("restoreTask", row)}
-            onclick={() => change(restoreTask(row.task_id))}
+            onclick={() => change(restoreTask(row))}
           >
             {t(locale, "bringBack")}
           </button>
@@ -266,7 +266,7 @@
       <span>
         {withTitle("taskDeleted", row)}
       </span>
-      <button class="quiet" onclick={() => change(restoreTask(row.task_id))}>
+      <button class="quiet" onclick={() => change(restoreTask(row))}>
         {t(locale, "undo")}
       </button>
     </div>

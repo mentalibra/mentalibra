@@ -65,6 +65,16 @@ pub struct TaskInput {
     pub due: Option<TaskDueDraft>,
 }
 
+/// One occurrence of a task as the page shows it. The page hands it back, so
+/// that a tap never reaches another one.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct OccurrenceKey {
+    /// Hexadecimal.
+    pub task_id: String,
+    pub number: u32,
+    pub is_private: bool,
+}
+
 /// Which tasks the page shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TaskFilter {
