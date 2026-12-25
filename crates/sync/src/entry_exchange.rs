@@ -246,11 +246,14 @@ mod tests {
         let (mut reader, _keep) = split(one);
         let (_open, mut writer) = split(other);
         let named = names(&entries(0..MAX_NEW_ENTRIES + 1));
-        let (theirs, ()) = tokio::try_join!(
-            read_names(&[], &mut reader),
-            write_names(&named, &mut writer)
-        )
-        .unwrap();
+        let naming = async {
+            tokio::try_join!(
+                read_names(&[], &mut reader),
+                write_names(&named, &mut writer)
+            )
+        };
+        let done = timeout(Duration::from_secs(20), naming).await;
+        let (theirs, ()) = done.expect("nobody waits for ever").unwrap();
         assert_eq!(theirs.new.len(), MAX_NEW_ENTRIES);
         assert!(theirs.has_too_many);
     }
