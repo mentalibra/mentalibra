@@ -2,12 +2,13 @@
 
 use std::collections::BTreeSet;
 
-use automerge::ScalarValue;
+use automerge::{ROOT, ScalarValue};
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
     area_schema as schema,
+    document_fields::values,
     entry_fields::{EntryFields, Fields},
     event::{Event, EventRecurrence, EventTime},
     event_draft::{EventEntry, EventVisibility},
@@ -19,6 +20,10 @@ use crate::{
 /// Writes and reads events, each field on its own.
 #[derive(Debug)]
 pub struct EventDocumentMapper;
+
+/// What the private area says about who knows of the event.
+const BUSY_ONLY: &str = "busy_only";
+const PRIVATE: &str = "private";
 
 /// A value somebody typed. A newer app also notes here what it was based on.
 #[derive(Serialize, Deserialize)]
@@ -33,7 +38,16 @@ impl EventDocumentMapper {
     pub fn write(mut area: AreaDocument, entry: &EventEntry) -> AreaDocument {
         let prefix = schema::event_prefix(entry.event.event_id);
         let stored = EntryFields::read(&area.document, &prefix);
-        EntryFields::write(&mut area.document, &prefix, find_changes(&stored, entry));
+        let mut changes = find_changes(&stored, entry);
+        if stored_visibility(&area, entry.event.event_id) != Some(entry.visibility) {
+            let visibility = match entry.visibility {
+                EventVisibility::Shared => None,
+                EventVisibility::BusyOnly => Some(BUSY_ONLY.into()),
+                EventVisibility::Private => Some(PRIVATE.into()),
+            };
+            changes.push((schema::VISIBILITY.into(), visibility));
+        }
+        EntryFields::write(&mut area.document, &prefix, changes);
         area
     }
 
@@ -52,19 +66,39 @@ impl EventDocumentMapper {
         visibility: Visibility,
     ) -> Option<EventEntry> {
         let fields = EntryFields::read(&area.document, &schema::event_prefix(event_id));
+        let visibility = match visibility {
+            Visibility::Shared => EventVisibility::Shared,
+            Visibility::Private => {
+                stored_visibility(area, event_id).unwrap_or(EventVisibility::Private)
+            }
+        };
         decode(&fields, event_id, visibility)
     }
 }
 
-fn decode(fields: &Fields, event_id: EventId, visibility: Visibility) -> Option<EventEntry> {
+/// Two own devices may have decided at the same time. Then the event is
+/// private: a block can be added later, but nobody forgets one.
+fn stored_visibility(area: &AreaDocument, event_id: EventId) -> Option<EventVisibility> {
+    let key = format!("{}{}", schema::event_prefix(event_id), schema::VISIBILITY);
+    values(&area.document, &ROOT, &key)
+        .map(|(value, _)| match value.as_str() {
+            Some(BUSY_ONLY) => EventVisibility::BusyOnly,
+            _ => EventVisibility::Private,
+        })
+        .reduce(|one, other| {
+            if one == other {
+                one
+            } else {
+                EventVisibility::Private
+            }
+        })
+}
+
+fn decode(fields: &Fields, event_id: EventId, visibility: EventVisibility) -> Option<EventEntry> {
     let (time, recurrence) = time_in(fields)?;
-    let busy_id = busy_id_in(fields).filter(|_| visibility == Visibility::Private);
+    let busy_id = busy_id_in(fields).filter(|_| visibility == EventVisibility::BusyOnly);
     Some(EventEntry {
-        visibility: match (visibility, busy_id) {
-            (Visibility::Shared, _) => EventVisibility::Shared,
-            (Visibility::Private, Some(_)) => EventVisibility::BusyOnly,
-            (Visibility::Private, None) => EventVisibility::Private,
-        },
+        visibility,
         event: Event {
             event_id,
             title: edited(fields, schema::TITLE)?,
@@ -163,8 +197,9 @@ fn excluded_days_in(fields: &Fields) -> BTreeSet<Date> {
 
 fn persons_in(fields: &Fields) -> BTreeSet<MemberId> {
     fields
-        .keys()
-        .filter_map(|field| MemberId::parse(field.strip_prefix(schema::PERSON)?))
+        .iter()
+        .filter(|(_, value)| value.as_bool() == Some(true))
+        .filter_map(|(field, _)| MemberId::parse(field.strip_prefix(schema::PERSON)?))
         .collect()
 }
 
@@ -358,5 +393,32 @@ mod tests {
             EntryFields::write(&mut area.document, &format!("event:{id}:"), change);
         }
         assert_eq!(list(&area), []);
+    }
+
+    #[test]
+    fn a_person_who_is_not_marked_does_not_take_part() {
+        let mut area = EventDocumentMapper::write(area(), &full());
+        let person = MemberId::from_bytes([8; 16]);
+        put(&mut area, &format!("{}{person}", schema::PERSON), false);
+        assert_eq!(list(&area), [full()]);
+    }
+
+    #[test]
+    fn an_event_is_private_unless_it_clearly_says_otherwise() {
+        let mut area = EventDocumentMapper::write(area(), &full());
+        for value in [ScalarValue::from("a newer way"), ScalarValue::Int(1)] {
+            put(&mut area, schema::VISIBILITY, value);
+            let [found] = &list(&area)[..] else {
+                panic!("it is there")
+            };
+            assert_eq!(found.visibility, EventVisibility::Private);
+            assert_eq!(found.event.busy_id, None);
+        }
+        let prefix = schema::event_prefix(full_event().event_id);
+        let gone = [(schema::VISIBILITY.to_owned(), None)];
+        EntryFields::write(&mut area.document, &prefix, gone);
+        assert_eq!(list(&area)[0].visibility, EventVisibility::Private);
+        let area = EventDocumentMapper::write(area, &full());
+        assert_eq!(list(&area), [full()]);
     }
 }

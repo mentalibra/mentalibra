@@ -244,7 +244,9 @@ fn find_blocks(private: &AreaDocument, event_id: EventId) -> BTreeSet<BusyId> {
 
 /// Whether a member may not write the field into the family area.
 fn is_only_private(field: &str) -> bool {
-    [schema::MOVED_FROM, schema::MOVED_TO, schema::BUSY_ID].contains(&field)
+    let marks = [schema::MOVED_FROM, schema::MOVED_TO];
+    marks.contains(&field)
+        || [schema::BUSY_ID, schema::VISIBILITY].contains(&field)
         || field.starts_with(schema::FORMER_BUSY)
 }
 
@@ -714,6 +716,37 @@ mod tests {
                     receive(area, &mut saved);
                 }
                 assert_placed(&other, &new);
+            }
+        }
+    }
+
+    #[test]
+    fn private_wins_over_busy_when_two_own_devices_decide_at_once() {
+        for from in [Shared, Private] {
+            for swaps in [true, false] {
+                let mut one = areas(&entry(from, 0));
+                let mut other = fork(&mut one);
+                let mut later = entry(Private, 0);
+                later.event.time = afternoon(date(2027, 2, 2));
+                if from == Private {
+                    // It was busy in between.
+                    other = place(&other, &entry(BusyOnly, 7));
+                }
+                one = place(&one, &entry(BusyOnly, 5));
+                other = place(&other, &later);
+                if swaps {
+                    std::mem::swap(&mut one, &mut other);
+                }
+                // The names of the blocks arrive after the blocks or before.
+                receive(&mut one.family, &mut other.family);
+                one = finish(&one);
+                receive(&mut one.private, &mut other.private);
+                one = finish(&one);
+                assert_eq!(hidden(&one).len(), 1);
+                assert_eq!(hidden(&one)[0].visibility, Private);
+                assert_eq!(BusyBlockDocumentMapper::list(&one.family), []);
+                // Later it can be busy again.
+                assert_placed(&place(&one, &entry(BusyOnly, 8)), &entry(BusyOnly, 8));
             }
         }
     }

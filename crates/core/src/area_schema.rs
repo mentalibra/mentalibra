@@ -105,6 +105,8 @@ pub(crate) const MOVED_AT: &str = "moved_at";
 
 pub(crate) const PLACE: &str = "place";
 pub(crate) const BUSY_ID: &str = "busy_id";
+/// Whether the others may know that I am busy, only in the private area.
+pub(crate) const VISIBILITY: &str = "visibility";
 /// Starts the field of a day on which an event does not take place.
 pub(crate) const EXCLUDED: &str = "excluded:";
 /// Starts the field of a block that an event does not have any more.
