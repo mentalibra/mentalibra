@@ -418,4 +418,18 @@ mod tests {
         };
         assert_eq!(check(imported, &edit("Judo", None)), OUTDATED);
     }
+
+    #[test]
+    fn midnight_ends_the_day_before_unless_it_is_all_there_is() {
+        let until = |end| EventTime::Timed {
+            start: DAY,
+            start_time: Time::midnight(),
+            end,
+            end_time: Time::midnight(),
+            time_zone: "Europe/Berlin".into(),
+        };
+        assert_eq!(count_days(&until(DAY)), 1);
+        assert_eq!(count_days(&until(DAY.tomorrow().unwrap())), 1);
+        assert_eq!(count_days(&whole_days(DAY, DAY)), 1);
+    }
 }
