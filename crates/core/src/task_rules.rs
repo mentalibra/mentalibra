@@ -52,14 +52,26 @@ impl TaskRules {
         } = edit;
         Self::check(after).map_err(EditProblem::Invalid)?;
         let entry = &occurrence.entry;
-        // Half of it may be saved already if this is tried a second time.
-        let is_expected = [before.visibility, after.visibility].contains(&entry.visibility);
+        // Nobody edits what is in the trash. A form from before must not share
+        // it either.
+        if entry.task.trashed_at.is_some() {
+            return Err(EditProblem::OutOfDate);
+        }
+        let is_moved = before.visibility != after.visibility;
+        if is_moved && entry.visibility == after.visibility {
+            // The first try got that far. Whatever changed since then counts.
+            let is_unchanged = is_same(current, after);
+            return is_unchanged.then_some(()).ok_or(EditProblem::OutOfDate);
+        }
+        // A date that was there and cannot be read by now is not the old one.
+        let is_lost = entry.has_unreadable_due && before.due.is_some();
         let is_same_date = [&before.due, &after.due].contains(&&current.due)
             && occurrence.number == *number
-            && !occurrence.is_done;
+            && !occurrence.is_done
+            && !is_lost;
         let is_shared_now =
             entry.visibility == Visibility::Private && after.visibility == Visibility::Shared;
-        if !is_expected
+        if entry.visibility != before.visibility
             || (before.due != after.due && !is_same_date)
             || (is_shared_now && before != current)
         {
@@ -85,6 +97,20 @@ impl TaskRules {
     }
 }
 
+/// Whether the task is what the form said. A private one is always mine,
+/// whatever the form said about that.
+fn is_same(current: &TaskDraft, wanted: &TaskDraft) -> bool {
+    let assignee = match wanted.visibility {
+        Visibility::Private => current.assignee,
+        Visibility::Shared => wanted.assignee,
+    };
+    let wanted = TaskDraft {
+        assignee,
+        ..wanted.clone()
+    };
+    *current == wanted
+}
+
 fn check_rhythm(rhythm: &RhythmDraft) -> Result<(), TaskProblem> {
     if !(1..=MAX_EVERY).contains(&rhythm.every) {
         return Err(TaskProblem::EveryOutOfRange);
@@ -100,6 +126,7 @@ mod tests {
     use jiff::civil::{Weekday, date};
 
     use super::*;
+    use crate::household::Timestamp;
     use crate::task_draft::{TaskDueDraft, test_data::task_entry};
 
     fn check(title: &str) -> Result<(), TaskProblem> {
@@ -220,13 +247,72 @@ mod tests {
         for (is_in, to, expected) in [
             (PRIVATE, SHARED, Err(EditProblem::OutOfDate)),
             (PRIVATE, PRIVATE, Ok(())),
-            // It is shared already, by a first try for example.
-            (SHARED, SHARED, Ok(())),
+            // It is shared already, by a first try for example, and somebody
+            // changed it since.
+            (SHARED, SHARED, Err(EditProblem::OutOfDate)),
         ] {
             let edit = edit(PRIVATE, to, false);
             let occurrence = occurrence(is_in, false);
             assert_eq!(check_shown(&occurrence, &edit, &changed), expected);
         }
+    }
+
+    #[test]
+    fn trying_again_does_not_undo_what_happened_since_the_task_moved() {
+        for (from, to) in [(SHARED, PRIVATE), (PRIVATE, SHARED)] {
+            let edit = edit(from, to, true);
+            let check = |current: &TaskDraft, is_done| {
+                check_shown(&occurrence(to, is_done), &edit, current)
+            };
+            // Done since then or not: there is nothing left to change.
+            for is_done in [false, true] {
+                assert_eq!(check(&edit.after, is_done), Ok(()));
+            }
+            let mine = TaskDraft {
+                assignee: Some(ME),
+                ..edit.after.clone()
+            };
+            let outdated = Err(EditProblem::OutOfDate);
+            // A private task is mine, whatever the form said.
+            let expected = if to == PRIVATE { Ok(()) } else { outdated };
+            assert_eq!(check(&mine, false), expected);
+            let renamed = TaskDraft {
+                title: "Buy sandals".into(),
+                ..edit.after.clone()
+            };
+            assert_eq!(check(&renamed, false), outdated);
+        }
+    }
+
+    #[test]
+    fn a_task_in_the_trash_is_neither_edited_nor_shared() {
+        for (from, to) in [(SHARED, SHARED), (PRIVATE, SHARED), (SHARED, PRIVATE)] {
+            let edit = edit(from, to, false);
+            let mut occurrence = occurrence(from, false);
+            occurrence.entry.task.trashed_at = Some(Timestamp { unix_millis: 1 });
+            let outcome = check_shown(&occurrence, &edit, &edit.before);
+            assert_eq!(outcome, Err(EditProblem::OutOfDate));
+        }
+    }
+
+    #[test]
+    fn a_date_that_cannot_be_read_by_now_is_not_the_one_to_remove() {
+        let dated = edit(SHARED, SHARED, true).after;
+        let undated = edit(SHARED, SHARED, false).after;
+        let check = |before: &TaskDraft, after: &TaskDraft| {
+            let edit = TaskEdit {
+                number: 2,
+                before: before.clone(),
+                after: after.clone(),
+            };
+            let mut occurrence = occurrence(SHARED, false);
+            occurrence.entry.has_unreadable_due = true;
+            check_shown(&occurrence, &edit, &undated)
+        };
+        assert_eq!(check(&dated, &undated), Err(EditProblem::OutOfDate));
+        // The form did not have one either, or leaves it alone.
+        assert_eq!(check(&undated, &dated), Ok(()));
+        assert_eq!(check(&dated, &dated), Ok(()));
     }
 
     #[test]

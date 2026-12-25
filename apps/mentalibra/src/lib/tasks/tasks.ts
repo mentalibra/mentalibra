@@ -107,6 +107,14 @@ export const groupLabels: Record<TaskGroup, MessageKey> = {
   WithoutDate: "groupWithoutDate",
 };
 
+/** What the time field has, which knows no seconds. */
+export const fieldTime = (time: string | null | undefined) =>
+  time?.slice(0, 5) ?? "";
+
+/** Whoever leaves the field alone changes nothing, not even the seconds. */
+export const typedTime = (field: string, before: string | null | undefined) =>
+  before && field === fieldTime(before) ? before : field || null;
+
 export const showTasks = (filter: TaskFilter) =>
   invoke<TasksSummary>("show_tasks", { filter });
 

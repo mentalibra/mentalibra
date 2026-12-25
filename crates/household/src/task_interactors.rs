@@ -383,6 +383,62 @@ mod tests {
     }
 
     #[test]
+    fn sharing_again_with_the_same_form_changes_nothing_any_more() {
+        let (_device, _session, interactors) = founded();
+        interactors
+            .create_task(input("Buy shoes", Visibility::Private))
+            .unwrap();
+        let row = || interactors.show_tasks(TaskFilter::All).rows.remove(0);
+        let shown = row();
+        let edit = |before: &TaskInput, title: &str| {
+            interactors
+                .edit_task(TaskEditInput {
+                    key: OccurrenceKey {
+                        is_private: before.visibility == Visibility::Private,
+                        ..key(&shown.task_id, 1)
+                    },
+                    before: before.clone(),
+                    after: input(title, Visibility::Shared),
+                })
+                .unwrap()
+        };
+        // The page hears of the first try only that it failed.
+        for _ in 0..2 {
+            assert_eq!(edit(&shown.draft, "Buy boots"), EditTaskOutcome::Saved);
+            assert_eq!(row().title, "Buy boots");
+        }
+        let renamed = edit(&row().draft, "Buy sandals");
+        assert_eq!(renamed, EditTaskOutcome::Saved);
+        assert_eq!(edit(&shown.draft, "Buy boots"), EditTaskOutcome::Missing);
+        assert_eq!(row().title, "Buy sandals");
+    }
+
+    #[test]
+    fn a_task_deleted_meanwhile_is_not_shared() {
+        let (_device, _session, interactors) = founded();
+        interactors
+            .create_task(input("Buy a present", Visibility::Private))
+            .unwrap();
+        let shown = interactors.show_tasks(TaskFilter::All).rows.remove(0);
+        let key = OccurrenceKey {
+            is_private: true,
+            ..key(&shown.task_id, 1)
+        };
+        interactors.delete_task(&key).unwrap();
+        let outcome = interactors.edit_task(TaskEditInput {
+            key,
+            before: shown.draft.clone(),
+            after: TaskInput {
+                visibility: Visibility::Shared,
+                ..shown.draft
+            },
+        });
+        assert_eq!(outcome.unwrap(), EditTaskOutcome::Missing);
+        let trashed = interactors.show_tasks(TaskFilter::Trash).rows;
+        assert!(trashed[0].is_private);
+    }
+
+    #[test]
     fn an_edited_task_keeps_what_was_not_touched() {
         let (_device, session, interactors) = founded();
         let me = interactors.show_tasks(TaskFilter::All).persons.remove(0);

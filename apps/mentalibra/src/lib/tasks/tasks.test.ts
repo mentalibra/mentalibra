@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
   dueText,
+  fieldTime,
   groupRows,
   suggestAssignee,
+  typedTime,
   visibleRows,
   withCompleted,
   type TaskGroup,
@@ -121,5 +123,19 @@ describe("dueText", () => {
 
   it("has nothing to say without a date", () => {
     expect(dueText("de", { date: null, time: null }, now)).toBeNull();
+  });
+});
+
+describe("typedTime", () => {
+  it("keeps the seconds of a time nobody touched", () => {
+    expect(fieldTime("08:15:30")).toBe("08:15");
+    expect(typedTime("08:15", "08:15:30")).toBe("08:15:30");
+    expect(typedTime("08:16", "08:15:30")).toBe("08:16");
+  });
+
+  it("is null without a time", () => {
+    expect(fieldTime(null)).toBe("");
+    expect(typedTime("", "08:15:30")).toBeNull();
+    expect(typedTime("", undefined)).toBeNull();
   });
 });

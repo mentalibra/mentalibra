@@ -1,5 +1,7 @@
 //! Changing a task.
 
+use jiff::civil::Date;
+
 use crate::{
     due_factory::DueFactory,
     household::MemberId,
@@ -132,15 +134,38 @@ fn change_due(
         Some((before, old, recurrence)) => {
             let has_new_time = before.time != after.time;
             let mut due = move_due(occurrence, old, recurrence, after, local_time);
-            if !has_new_time {
-                // Between two places the hour can differ by the season. The
-                // following ones must not take that over.
-                due.time.clone_from(&old.time);
+            // Between two places the hour can differ by the season. The
+            // following ones must not take that over.
+            let kept = old.time.as_ref().filter(|_| !has_new_time);
+            if let Some(time) = kept
+                && let Some(date) = find_date_there(due.date, time, after.date, local_time)
+            {
+                due.date = date;
+                due.time = Some(time.clone());
             }
             Ok(due)
         }
         _ => DueFactory::create(after, occurrence.number, local_time),
     }
+}
+
+/// The day in the time zone of `time` on which it is `date` here at that time,
+/// close to `nearby`.
+fn find_date_there(
+    nearby: Date,
+    time: &DueTime,
+    date: Date,
+    local_time: &LocalTime,
+) -> Option<Date> {
+    let candidates = [
+        Some(nearby),
+        nearby.tomorrow().ok(),
+        nearby.yesterday().ok(),
+    ];
+    candidates.into_iter().flatten().find(|there| {
+        TimeZoneConversion::to_local(*there, time, &local_time.time_zone)
+            .is_ok_and(|here| here.date == date)
+    })
 }
 
 /// The rhythm goes on as if nothing had been moved, and in the time zone it
@@ -182,7 +207,7 @@ fn move_due(
 mod tests {
     use std::{collections::BTreeSet, num::NonZeroU16};
 
-    use jiff::civil::{Date, Weekday, date, time};
+    use jiff::civil::{Weekday, date, time};
 
     use super::*;
     use crate::{
@@ -437,6 +462,46 @@ mod tests {
         untimed.time = None;
         let due = change(&entry, shown, Some(untimed)).task.due.unwrap();
         assert_eq!((due.date, due.time), (date(2027, 3, 1), None));
+    }
+
+    #[test]
+    fn a_moved_occurrence_shows_the_day_that_was_typed() {
+        // In these weeks the two places are an hour closer than usual, and at
+        // the same time there it is another day here.
+        let day_in_march = |day_of_month| date(2027, 3, day_of_month);
+        for (there, time_there, here, time_here, expected) in [
+            (
+                "America/Los_Angeles",
+                (15, 30),
+                "Europe/Berlin",
+                (0, 30),
+                17,
+            ),
+            (
+                "Europe/Berlin",
+                (8, 30),
+                "America/Los_Angeles",
+                (23, 30),
+                17,
+            ),
+        ] {
+            let at = |(hour, minute)| time(hour, minute, 0, 0);
+            let entry = second_of_monthly(Some(DueTime {
+                time: at(time_there),
+                time_zone: there.into(),
+            }));
+            let typed = |date| TaskDueDraft {
+                time: Some(at(time_here)),
+                ..day(date, Some(Rhythm::Months))
+            };
+            let before = draft(&entry, Some(typed(day_in_march(1))));
+            let after = draft(&entry, Some(typed(day_in_march(17))));
+            let due = apply(&entry, before, after, here).task.due.unwrap();
+            let shown = TimeZoneConversion::to_local(due.date, due.time.as_ref().unwrap(), here);
+            assert_eq!(shown.unwrap().date, day_in_march(17));
+            assert_eq!(due.date, day_in_march(expected));
+            assert_eq!(due.time.unwrap().time, at(time_there));
+        }
     }
 
     #[test]

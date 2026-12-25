@@ -10,6 +10,8 @@
   import {
     createTask,
     editTask,
+    fieldTime,
+    typedTime,
     type PersonName,
     type TaskInput,
     type TaskProblem,
@@ -45,8 +47,7 @@
   const edited = $state.snapshot(row);
   let title = $state(before.title);
   let date = $state(before.due?.date ?? "");
-  // Without the seconds, as the field has it.
-  let time = $state(before.due?.time?.slice(0, 5) ?? "");
+  let time = $state(fieldTime(before.due?.time));
   let rhythm = $state(before.due?.rhythm ?? null);
   let assignee = $state(before.assignee ?? "");
   let personIds = $state(before.person_ids);
@@ -68,7 +69,13 @@
     visibility: isPrivate ? "Private" : "Shared",
     assignee: assignee || null,
     person_ids: personIds,
-    due: date ? { date, time: time || null, rhythm: typedRhythm } : null,
+    due: date
+      ? {
+          date,
+          time: typedTime(time, before.due?.time),
+          rhythm: typedRhythm,
+        }
+      : null,
   });
   const isTitleProblem = $derived(problem?.startsWith("Title"));
   const isSameRhythm = $derived(

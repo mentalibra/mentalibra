@@ -1,5 +1,7 @@
 //! Turns what a page sends about a task into a draft, and back.
 
+use std::collections::BTreeSet;
+
 use jiff::civil::Weekday;
 use mentalibra_core::{
     household::MemberId,
@@ -14,12 +16,14 @@ use crate::dialog::{DueInput, RhythmInput, RhythmUnit, TaskInput};
 /// Anything else names nobody.
 impl From<TaskInput> for TaskDraft {
     fn from(input: TaskInput) -> Self {
+        // Always in the same order, whoever was tapped first.
         let person_ids = input.person_ids.iter();
+        let person_ids: BTreeSet<_> = person_ids.filter_map(|id| MemberId::parse(id)).collect();
         Self {
             title: input.title.trim().to_owned(),
             visibility: input.visibility,
             assignee: input.assignee.and_then(|id| MemberId::parse(&id)),
-            person_ids: person_ids.filter_map(|id| MemberId::parse(id)).collect(),
+            person_ids: person_ids.into_iter().collect(),
             due: input.due.map(Into::into),
         }
     }
