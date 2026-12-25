@@ -3,17 +3,22 @@
 use std::path::Path;
 
 use mentalibra_core::{
-    household::{HouseholdDraft, StoreProblem},
+    device_log::RemovalDecisions,
+    device_log_rules::DeviceLogRules,
+    household::{HouseholdDraft, StoreProblem, Timestamp},
     household_document_mapper::HouseholdDocumentMapper,
     household_factory::HouseholdFactory,
 };
 use mentalibra_store::{
     area_store::AreaStore,
+    device_log_store::DeviceLogStore,
     household_file_provider::HouseholdFileProvider,
     household_store::HouseholdStore,
     keyring_protector::KeyringProtector,
     keyring_store::{KeyringStore, LoadedKeyring},
+    keys::NewHouseholdKeys,
     keystore_provider::KeystoreProvider,
+    message_signer::MessageSigner,
     save_error::SaveError,
     secret_provider::SecretProvider,
 };
@@ -23,8 +28,9 @@ use crate::{
     clock_provider::ClockProvider,
     dialog::{HouseholdSummary, InputProblem},
     family_keys::FamilyKeys,
+    log_entry_factory::LogEntryFactory,
     personal_key::{PersonalKey, PinCheck},
-    session::{OpenHousehold, Session},
+    session::{KnownDevices, OpenHousehold, Session},
     setup_rules::{SetupRules, SetupState},
 };
 
@@ -66,6 +72,7 @@ pub struct SetupInteractors {
     keyrings: KeyringStore,
     personal_key: PersonalKey,
     areas: AreaStore,
+    device_log: DeviceLogStore,
     households: HouseholdStore,
     session: Session,
 }
@@ -74,13 +81,16 @@ impl SetupInteractors {
     /// Works on the household in `folder` and opens it in `session`.
     pub fn new(folder: &Path, keystore: KeystoreProvider, session: Session) -> Self {
         let files = HouseholdFileProvider::new(folder);
-        let keyrings = KeyringStore::new(files.clone(), KeyringProtector::new(keystore));
+        let protector = KeyringProtector::new(keystore);
+        let keyrings = KeyringStore::new(files.clone(), protector.clone());
+        let device_log = DeviceLogStore::new(files.clone(), protector);
         let areas = AreaStore::new(files);
         Self {
-            households: HouseholdStore::new(areas.clone(), keyrings.clone()),
+            households: HouseholdStore::new(areas.clone(), device_log.clone(), keyrings.clone()),
             personal_key: PersonalKey::new(keyrings.clone(), session.clone()),
             keyrings,
             areas,
+            device_log,
             session,
         }
     }
@@ -92,6 +102,10 @@ impl SetupInteractors {
         let _saving = self.session.wait_for_saving();
         match self.keyrings.load_keyring() {
             LoadedKeyring::Found(mut keyring) => {
+                let known_devices = match self.load_known_devices() {
+                    Ok(known_devices) => known_devices,
+                    Err(problem) => return StartOutcome::Unreadable(problem),
+                };
                 // A restart may land on either side of replacing the family file.
                 let mut family_area = self.areas.load_area(&keyring.family_key).ok();
                 if let Some((new, _)) = &keyring.pending_family_key {
@@ -111,6 +125,7 @@ impl SetupInteractors {
                     }
                 }
                 self.session.hold_locked_household(keyring, family_area);
+                self.session.install_known_devices(known_devices);
                 StartOutcome::Locked
             }
             LoadedKeyring::Missing => StartOutcome::NoHousehold,
@@ -132,12 +147,19 @@ impl SetupInteractors {
         };
         let keys = SecretProvider::draw_new_household_keys();
         let now = ClockProvider::read_clock();
-        let household = HouseholdFactory::create(&draft, &keys.ids, now);
+        let known_devices = found_device_log(&draft, &keys, now);
+        let anchor = known_devices.log.household_anchor;
+        let household = HouseholdFactory::create(&draft, &keys.ids, anchor, now);
         let documents =
             HouseholdDocumentMapper::write_household(keys.ids.family_area_id, &household);
-        let keyring =
-            self.households
-                .persist_household(pin, &keys.device_keys(), documents.clone())?;
+        let keyring = self.households.persist_household(
+            pin,
+            &keys.device_keys(),
+            documents.clone(),
+            &known_devices.log,
+            &known_devices.decisions,
+        )?;
+        self.session.install_known_devices(known_devices);
         self.session.open_session(OpenHousehold {
             keyring,
             area_keys: vec![keys.family_key, keys.personal_key],
@@ -170,26 +192,79 @@ impl SetupInteractors {
             area_keys,
             documents,
         });
-        Ok(match SetupRules::determine_setup_state(&household) {
+        let log = self.session.read_known_devices().log;
+        Ok(match SetupRules::determine_setup_state(&household, &log) {
             SetupState::Ready(summary) => UnlockOutcome::Ready(summary),
             SetupState::SheetMissing(summary) => UnlockOutcome::SheetMissing(summary),
         })
+    }
+
+    fn load_known_devices(&self) -> Result<KnownDevices, StoreProblem> {
+        let log = self.device_log.load_log()?;
+        let decisions = self.device_log.load_decisions()?;
+        let access = DeviceLogRules::decide_access(&log, &decisions);
+        Ok(KnownDevices {
+            log,
+            decisions,
+            access,
+            is_saved: true,
+        })
+    }
+}
+
+/// The device log of a new household: this device alone.
+fn found_device_log(
+    draft: &HouseholdDraft,
+    keys: &NewHouseholdKeys,
+    now: Timestamp,
+) -> KnownDevices {
+    let public_keys = keys.ids.device_public_keys;
+    let nonce = keys.founding_nonce;
+    let entry = LogEntryFactory::create_founding(&draft.device_name, public_keys, nonce, now);
+    let entry = MessageSigner::sign_entry(&entry, &keys.device_secrets.endpoint)
+        .expect("a founding entry of this device is valid");
+    let log = MessageSigner::verify_log(entry.entry_id, vec![entry.signed])
+        .expect("a founding entry is a whole log");
+    let decisions = RemovalDecisions::default();
+    let access = DeviceLogRules::decide_access(&log, &decisions);
+    KnownDevices {
+        log,
+        decisions,
+        access,
+        is_saved: true,
     }
 }
 
 /// A device with made-up data, also for the tests of other interactors.
 #[cfg(test)]
 pub(crate) mod test_data {
-    use mentalibra_core::household::AreaDocument;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use ed25519_dalek::{Signer, SigningKey};
+    use mentalibra_core::{
+        device_log::{
+            DeviceAccess, DeviceLog, DeviceState, HouseholdAccess, JoinConsent, JoinOffer,
+            LogChange, LogSheet, Ownership, Signature, SignedEntry, ValidSheet,
+        },
+        device_log_codec::DeviceLogCodec,
+        device_log_merge::DeviceLogMerge,
+        household::{
+            AreaDocument, DeviceId, DevicePublicKeys, DeviceRemoval, MemberId, SheetId, SheetJoin,
+        },
+        log_identifiers::LogIdentifiers,
+    };
     use mentalibra_store::{
-        keys::{DeviceKeys, Keyring},
+        keys::{DeviceKeys, DeviceSecrets, Keyring, Secret},
         keystore_provider::test_data::memory_keystore,
+        message_signer::MessageSigner,
     };
     use mentalibra_sync::rendezvous_provider::RendezvousProvider;
     use tempfile::{TempDir, tempdir};
 
     use super::*;
     use crate::{
+        device_log_changes::DeviceLogChanges,
+        log_entry_factory::LogEntryFactory,
         pairing_interactors::{PairingInteractors, PairingListeners},
         private_interactors::PrivateInteractors,
         sync_notices::SyncNotices,
@@ -220,12 +295,19 @@ pub(crate) mod test_data {
             SetupInteractors::new(self.folder.path(), self.keystore.clone(), session.clone())
         }
 
-        pub fn save_household(&self, keys: &DeviceKeys, areas: Vec<AreaDocument>) -> Keyring {
+        pub fn save_household(
+            &self,
+            keys: &DeviceKeys,
+            areas: Vec<AreaDocument>,
+            known: &KnownDevices,
+        ) -> Keyring {
             let files = HouseholdFileProvider::new(self.folder.path());
             let keyring =
                 KeyringStore::new(files.clone(), KeyringProtector::new(self.keystore.clone()));
-            HouseholdStore::new(AreaStore::new(files), keyring)
-                .persist_household(PIN, keys, areas)
+            let device_log =
+                DeviceLogStore::new(files.clone(), KeyringProtector::new(self.keystore.clone()));
+            HouseholdStore::new(AreaStore::new(files), device_log, keyring)
+                .persist_household(PIN, keys, areas, &known.log, &known.decisions)
                 .unwrap()
         }
 
@@ -252,6 +334,221 @@ pub(crate) mod test_data {
         }
     }
 
+    impl TestDevice {
+        pub fn log_changes(&self, session: &Session) -> DeviceLogChanges {
+            let store = DeviceLogStore::new(
+                HouseholdFileProvider::new(self.folder.path()),
+                KeyringProtector::new(self.keystore.clone()),
+            );
+            DeviceLogChanges::new(session.clone(), store)
+        }
+
+        /// Lets a new device in by the device log alone.
+        pub fn add_device(&self, session: &Session, ownership: Ownership) -> DeviceSecrets {
+            let secrets = SecretProvider::draw_device_secrets();
+            let keys = secrets.public_keys();
+            let offer = offer(session, ownership);
+            let consent = consent_with(&offer, &secrets.endpoint, keys.sealing);
+            let addition =
+                LogEntryFactory::create_addition("Another device", keys, ownership, consent);
+            self.log_changes(session).write(vec![addition]).unwrap();
+            secrets
+        }
+
+        pub fn remove_device(&self, session: &Session, device_id: DeviceId) {
+            let removal = LogEntryFactory::create_removal(&[device_id]);
+            self.log_changes(session).write(removal).unwrap();
+        }
+    }
+
+    /// Whatever a changed app on this device could write, signed by it.
+    pub fn forge_entry(session: &Session, change: LogChange) -> SignedEntry {
+        let secrets = session.read_locked_keyring().device_secrets;
+        let log = session.read_known_devices().log;
+        let author = secrets.public_keys().endpoint;
+        let kind = match change {
+            LogChange::Unknown { kind } => Some(u8::try_from(kind).unwrap()),
+            _ => None,
+        };
+        let change = kind.map_or(change, |_| LogChange::EntriesCombined);
+        let now = Timestamp { unix_millis: 1 };
+        let mut entries = LogEntryFactory::create(&log, vec![change], author, now);
+        let mut entry = entries.pop().unwrap();
+        entry.affects_access = true;
+        let mut bytes = DeviceLogCodec::encode_entry(&entry).unwrap();
+        if let Some(kind) = kind {
+            // Behind the anchor, the author and the parents.
+            bytes[1 + 32 + 32 + 1 + 32 * entry.parents.len()] = kind;
+        }
+        let message = [b"mentalibra/device-log/1".as_slice(), &bytes].concat();
+        let signature = SigningKey::from_bytes(secrets.endpoint.expose()).sign(&message);
+        SignedEntry {
+            bytes,
+            signature: signature.to_bytes(),
+        }
+    }
+
+    /// What a device that just founded a household knows.
+    pub fn known_devices() -> KnownDevices {
+        let keys = SecretProvider::draw_new_household_keys();
+        found_device_log(&draft(), &keys, Timestamp { unix_millis: 1 })
+    }
+
+    /// An active device. Nobody added it.
+    pub fn device_access(number: u8, member_id: MemberId, name: &str) -> DeviceAccess {
+        DeviceAccess {
+            device_id: DeviceId::from_bytes([number; 16]),
+            member_id,
+            name: name.into(),
+            public_keys: DevicePublicKeys {
+                endpoint: [number; 32],
+                sealing: [number; 32],
+            },
+            added_by: None,
+            added_at: Timestamp { unix_millis: 0 },
+            joined_with_sheet: None,
+            state: DeviceState::Active,
+            removal: None,
+        }
+    }
+
+    pub fn joined_with_sheet(mut device: DeviceAccess) -> DeviceAccess {
+        device.joined_with_sheet = Some(SheetJoin {
+            sheet_id: SheetId::from_bytes([9; 16]),
+            joined_at: Timestamp { unix_millis: 5 },
+        });
+        device
+    }
+
+    pub fn removed(mut device: DeviceAccess) -> DeviceAccess {
+        device.state = DeviceState::Removed;
+        device.removal = Some(DeviceRemoval {
+            removed_at: Timestamp { unix_millis: 7 },
+            removed_by: MemberId::from_bytes([1; 16]),
+        });
+        device
+    }
+
+    /// A sheet whose keys belong to no code.
+    pub fn valid_sheet(number: u8, created_by: DeviceId) -> ValidSheet {
+        ValidSheet {
+            sheet: LogSheet {
+                sheet_id: SheetId::from_bytes([number; 16]),
+                salt: [0; 32],
+                proof_public_key: [8; 32],
+                sealing_public_key: [number; 32],
+            },
+            created_by,
+            created_at: Timestamp { unix_millis: 1 },
+        }
+    }
+
+    /// A device log that says exactly this.
+    pub fn access_of(devices: &[DeviceAccess]) -> HouseholdAccess {
+        HouseholdAccess {
+            devices: devices.to_vec(),
+            valid_sheet: None,
+            disputed: Vec::new(),
+            blocked_by: BTreeSet::new(),
+        }
+    }
+
+    pub fn id_of(secrets: &DeviceSecrets) -> DeviceId {
+        LogIdentifiers::device_id(&secrets.public_keys().endpoint)
+    }
+
+    /// The first device of a household and what it wrote.
+    pub fn founding_log() -> (DeviceSecrets, DeviceLog) {
+        let drawn = SecretProvider::draw_new_household_keys();
+        let secrets = drawn.device_secrets;
+        let now = Timestamp { unix_millis: 1 };
+        let keys = secrets.public_keys();
+        let entry = LogEntryFactory::create_founding("Phone", keys, drawn.founding_nonce, now);
+        let entry = MessageSigner::sign_entry(&entry, &secrets.endpoint).unwrap();
+        let log = DeviceLog {
+            household_anchor: entry.entry_id,
+            entries: BTreeMap::new(),
+        };
+        (secrets, DeviceLogMerge::add(log, [entry]))
+    }
+
+    /// The log after `author` wrote the change, knowing all of `log`.
+    pub fn write_log(log: &DeviceLog, author: &DeviceSecrets, change: LogChange) -> DeviceLog {
+        let endpoint = author.public_keys().endpoint;
+        let now = Timestamp { unix_millis: 9 };
+        let entries = LogEntryFactory::create(log, vec![change], endpoint, now);
+        let signed = entries
+            .iter()
+            .map(|entry| MessageSigner::sign_entry(entry, &author.endpoint).unwrap());
+        DeviceLogMerge::add(log.clone(), signed)
+    }
+
+    pub fn add_to_log(
+        log: &DeviceLog,
+        author: &DeviceSecrets,
+        new: &DeviceSecrets,
+        ownership: Ownership,
+    ) -> DeviceLog {
+        let offer = JoinOffer {
+            household_anchor: log.household_anchor,
+            added_by: author.public_keys().endpoint,
+            ownership,
+        };
+        let consent = MessageSigner::sign_consent(&offer, new);
+        let change =
+            LogEntryFactory::create_addition("Tablet", new.public_keys(), ownership, consent);
+        write_log(log, author, change)
+    }
+
+    pub fn remove_from_log(
+        log: &DeviceLog,
+        author: &DeviceSecrets,
+        targets: &[DeviceId],
+    ) -> DeviceLog {
+        let changes = LogEntryFactory::create_removal(targets);
+        write_log(log, author, changes[0].clone())
+    }
+
+    /// The offer of the device in `session`.
+    pub fn offer(session: &Session, ownership: Ownership) -> JoinOffer {
+        let keyring = session.read_locked_keyring();
+        JoinOffer {
+            household_anchor: session.read_known_devices().log.household_anchor,
+            added_by: keyring.device_secrets.public_keys().endpoint,
+            ownership,
+        }
+    }
+
+    /// An honest consent, but to any sealing key.
+    pub fn consent_with(offer: &JoinOffer, endpoint: &Secret, sealing: [u8; 32]) -> Signature {
+        let consent = DeviceLogCodec::encode_consent(&JoinConsent {
+            household_anchor: offer.household_anchor,
+            added_by: offer.added_by,
+            sealing_public_key: sealing,
+            ownership: offer.ownership,
+        });
+        let message = [b"mentalibra/join-consent/1".as_slice(), &consent].concat();
+        SigningKey::from_bytes(endpoint.expose())
+            .sign(&message)
+            .to_bytes()
+    }
+
+    /// What the device in `session` knows while a dispute concerns it.
+    pub fn suspend(session: &Session) {
+        let mut known = session.read_known_devices();
+        let device_id = session.read_locked_keyring().device_id;
+        let mut devices = known.access.devices.iter_mut();
+        let own = devices.find(|device| device.device_id == device_id);
+        own.unwrap().state = DeviceState::Suspended;
+        session.install_known_devices(known);
+    }
+
+    /// The offer to a device that holds the valid sheet.
+    pub fn sheet_offer(session: &Session) -> JoinOffer {
+        let sheet = session.read_known_devices().access.valid_sheet.unwrap();
+        offer(session, Ownership::WithSheet(sheet.sheet.sheet_id))
+    }
+
     pub fn draft() -> HouseholdDraft {
         HouseholdDraft {
             household_name: "Sample household".into(),
@@ -272,6 +569,8 @@ pub(crate) mod test_data {
 #[cfg(test)]
 mod tests {
     use std::fs;
+
+    use mentalibra_core::log_identifiers::LogIdentifiers;
 
     use super::{test_data::*, *};
 
@@ -401,6 +700,57 @@ mod tests {
         assert_eq!(
             launch(&device).start(),
             StartOutcome::Unreadable(StoreProblem::KeyringDamaged)
+        );
+    }
+
+    #[test]
+    fn a_household_begins_with_this_device_in_the_device_log() {
+        let device = TestDevice::new();
+        let session = Session::default();
+        // Much longer than an entry of the log may be.
+        let mut draft = draft();
+        draft.device_name = "é".repeat(5_000);
+        device
+            .launch_app(&session)
+            .create_household(&draft, PIN)
+            .unwrap();
+        let known = session.read_known_devices();
+        assert_eq!(known.log.entries.len(), 1);
+        let keyring = session.read_locked_keyring();
+        let [own] = known.access.devices.as_slice() else {
+            panic!("only this device");
+        };
+        assert_eq!(own.device_id, keyring.device_id);
+        assert_eq!(own.public_keys, keyring.device_secrets.public_keys());
+        let open = session.read_open_household();
+        let household = HouseholdDocumentMapper::read_household(&open.documents);
+        let anchor = known.log.household_anchor;
+        assert_eq!(household.household_id, LogIdentifiers::household_id(anchor));
+        assert_eq!(household.members[0].member_id, own.member_id);
+
+        let restarted = Session::default();
+        assert_eq!(device.launch_app(&restarted).start(), StartOutcome::Locked);
+        assert_eq!(restarted.read_known_devices(), known);
+    }
+
+    #[test]
+    fn a_household_without_its_device_log_does_not_open() {
+        let device = TestDevice::new();
+        launch(&device).create_household(&draft(), PIN).unwrap();
+        let folder = device.folder.path();
+        for (file, problem) in [
+            ("decisions", StoreProblem::DeviceLogDamaged),
+            ("devices", StoreProblem::DeviceLogDamaged),
+        ] {
+            let content = fs::read(folder.join(file)).unwrap();
+            fs::write(folder.join(file), b"damaged").unwrap();
+            assert_eq!(launch(&device).start(), StartOutcome::Unreadable(problem));
+            fs::write(folder.join(file), content).unwrap();
+        }
+        fs::remove_file(folder.join("devices")).unwrap();
+        assert_eq!(
+            launch(&device).start(),
+            StartOutcome::Unreadable(StoreProblem::DeviceLogMissing)
         );
     }
 }

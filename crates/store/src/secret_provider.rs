@@ -2,8 +2,9 @@
 
 use std::iter;
 
-use mentalibra_core::household::{
-    AreaId, DeviceId, HouseholdId, JoiningIds, MemberId, NewHouseholdIds,
+use mentalibra_core::{
+    household::{AreaId, NewHouseholdIds},
+    log_identifiers::LogIdentifiers,
 };
 
 use crate::keys::{
@@ -34,18 +35,19 @@ impl SecretProvider {
     /// New identifiers and keys for a household, its first member and device.
     pub fn draw_new_household_keys() -> NewHouseholdKeys {
         let device_secrets = Self::draw_device_secrets();
+        let public_keys = device_secrets.public_keys();
         let ids = NewHouseholdIds {
-            household_id: HouseholdId::from_bytes(draw_bytes()),
-            member_id: MemberId::from_bytes(draw_bytes()),
-            device_id: DeviceId::from_bytes(draw_bytes()),
+            member_id: LogIdentifiers::member_id(&public_keys.endpoint),
+            device_id: LogIdentifiers::device_id(&public_keys.endpoint),
             family_area_id: AreaId::from_bytes(draw_bytes()),
             private_area_id: AreaId::from_bytes(draw_bytes()),
-            device_public_keys: device_secrets.public_keys(),
+            device_public_keys: public_keys,
         };
         NewHouseholdKeys {
             family_key: draw_area_key(ids.family_area_id),
             personal_key: draw_area_key(ids.private_area_id),
             device_secrets,
+            founding_nonce: draw_bytes(),
             ids,
         }
     }
@@ -55,14 +57,6 @@ impl SecretProvider {
         DeviceSecrets {
             endpoint: Secret::new(draw_bytes()),
             sealing: Secret::new(draw_bytes()),
-        }
-    }
-
-    /// Identifiers for a device that joins, and for its member if new.
-    pub fn draw_joining_ids() -> JoiningIds {
-        JoiningIds {
-            member_id: MemberId::from_bytes(draw_bytes()),
-            device_id: DeviceId::from_bytes(draw_bytes()),
         }
     }
 
@@ -199,7 +193,6 @@ mod tests {
         for keys in [&a, &b] {
             let ids = &keys.ids;
             for id in [
-                ids.household_id.to_bytes(),
                 ids.member_id.to_bytes(),
                 ids.device_id.to_bytes(),
                 ids.family_area_id.to_bytes(),

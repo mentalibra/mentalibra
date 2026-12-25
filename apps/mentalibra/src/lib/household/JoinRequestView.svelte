@@ -13,7 +13,7 @@
     request: JoinRequestSummary;
     onconfirm: (devices: DeviceSummary[]) => void;
     onreject: () => void;
-    onfail: () => void;
+    onfail: (reason: "deviceNotSaved" | "deviceNotAllowed") => void;
   };
 
   let { request, onconfirm, onreject, onfail }: Props = $props();
@@ -42,10 +42,13 @@
       if (outcome.kind === "Confirmed") {
         joinRequest.waiting = null;
         onconfirm(outcome.value);
+      } else if (outcome.kind === "Unavailable") {
+        joinRequest.waiting = null;
+        onfail("deviceNotAllowed");
       }
     } catch {
       joinRequest.waiting = null;
-      onfail();
+      onfail("deviceNotSaved");
     } finally {
       busy = false;
     }

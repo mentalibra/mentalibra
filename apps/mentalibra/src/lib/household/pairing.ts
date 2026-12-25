@@ -7,8 +7,13 @@ import type { HouseholdSummary, InputProblem } from "./setup.ts";
 export type DeviceSummary = {
   device_id: string;
   device_name: string;
+  /** The same for every device of one person. */
+  member_id: string;
   member_name: string;
   is_this_device: boolean;
+  /** Missing for the first device of the household. */
+  added_by: string | null;
+  added_at: { unix_millis: number };
   /** Joined with the recovery sheet, without anybody confirming it. */
   joined_with_sheet_at: { unix_millis: number } | null;
 };
@@ -28,11 +33,22 @@ export type JoinRequestSummary = {
   person_name: string | null;
 };
 
+/** Who the inviting device lets this one join as. */
+export type JoiningAs = "OwnDevice" | "NewPerson";
+
 export type JoinOutcome =
-  { kind: "RequestSent" } | { kind: "InvalidCode" } | { kind: "NotReachable" };
+  /** Nothing is sent before somebody agrees. */
+  | { kind: "Offered"; value: JoiningAs }
+  | { kind: "InvalidCode" }
+  | { kind: "NotReachable" };
+
+export type AgreeOutcome = { kind: "RequestSent" } | { kind: "NotReachable" };
 
 export type ConfirmOutcome =
-  { kind: "Confirmed"; value: DeviceSummary[] } | { kind: "PrivateAreaLocked" };
+  | { kind: "Confirmed"; value: DeviceSummary[] }
+  | { kind: "PrivateAreaLocked" }
+  /** This device may not let anybody in. The other one was turned away. */
+  | { kind: "Unavailable" };
 
 /** The page hands `approval_id` back with the PIN. */
 export type ApprovedJoin = { household: HouseholdSummary; approval_id: string };
@@ -53,13 +69,12 @@ export const showDevices = () => invoke<DeviceSummary[]>("show_devices");
 
 export type RemoveOutcome =
   | { kind: "Removed"; value: DeviceSummary[] }
-  | { kind: "RecoveryCodeRequired" }
-  | { kind: "WrongRecoveryCode" };
+  /** One of them is gone already, or this device was removed itself. */
+  | { kind: "Unavailable" };
 
-export const removeDevice = (
-  deviceId: string,
-  recoveryLines: string[] | null,
-) => invoke<RemoveOutcome>("remove_device", { deviceId, recoveryLines });
+/** All or none. Rejects if that could not be saved. */
+export const removeDevices = (deviceIds: string[]) =>
+  invoke<RemoveOutcome>("remove_devices", { deviceIds });
 
 export const inviteOwnDevice = () => invoke<Invitation>("invite_own_device");
 
@@ -68,6 +83,9 @@ export const invitePerson = (name: string) =>
 
 export const joinWithCode = (invitationCode: string, deviceName: string) =>
   invoke<JoinOutcome>("join_with_code", { invitationCode, deviceName });
+
+/** Agrees to the offer shown last. The answer comes as a `join-answer`. */
+export const agreeToOffer = () => invoke<AgreeOutcome>("agree_to_offer");
 
 /** Rejects if the new device could not be saved. It was turned away then. */
 export const confirmJoin = (requestId: number) =>
@@ -87,9 +105,12 @@ export const onJoinRequest = (handle: (request: JoinRequestSummary) => void) =>
 export const onJoinAnswer = (handle: (answer: JoinAnswer) => void) =>
   listen<JoinAnswer>("join-answer", ({ payload }) => handle(payload));
 
-/** What is wrong with the code, or null if somebody decides now. */
-export function problemAfterJoin(outcome: JoinOutcome): MessageKey | null {
+/** What went wrong, or null if joining goes on. */
+export function problemAfterJoin(
+  outcome: JoinOutcome | AgreeOutcome,
+): MessageKey | null {
   switch (outcome.kind) {
+    case "Offered":
     case "RequestSent":
       return null;
     case "InvalidCode":
@@ -98,6 +119,10 @@ export function problemAfterJoin(outcome: JoinOutcome): MessageKey | null {
       return "inviterNotReachable";
   }
 }
+
+/** What somebody agrees to on the new device. */
+export const offerText = (joiningAs: JoiningAs): MessageKey =>
+  joiningAs === "OwnDevice" ? "offerOwnDevice" : "offerNewPerson";
 
 /** The dark modules as an SVG path, one unit per module. */
 export function qrPath({ size, modules }: QrImage): string {

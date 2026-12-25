@@ -84,6 +84,7 @@ mod tests {
                 endpoint: [1; 32],
                 sealing: [2; 32],
             },
+            consent: [0; 64],
         }
     }
 

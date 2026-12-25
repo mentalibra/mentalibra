@@ -1,6 +1,7 @@
 /** Calls of the recovery sheet interactions and what the page needs of them. */
 import { invoke } from "@tauri-apps/api/core";
 import type { MessageKey } from "#lib/i18n.ts";
+import type { DeviceSummary } from "./pairing.ts";
 
 /** Lines of digits on every recovery sheet. */
 export const SHEET_LINES = 5;
@@ -15,7 +16,11 @@ export type RecoverySheet = {
 };
 
 export type VerifyOutcome =
-  { kind: "Verified" } | { kind: "Typo"; value: number } | { kind: "Mismatch" };
+  | { kind: "Verified" }
+  | { kind: "Typo"; value: number }
+  | { kind: "Mismatch" }
+  /** This device may not replace the sheet now. */
+  | { kind: "Unavailable" };
 
 export const adviseNewSheet = () => invoke<boolean>("advise_new_sheet");
 
@@ -28,6 +33,8 @@ type JoinedDevice = {
 /** What is new about the recovery sheet on this device. */
 export type RecoveryNotices = {
   sheet_joins: JoinedDevice[];
+  /** Left because the device that let them in was removed. */
+  dropped_devices: DeviceSummary[];
   sheet_replaced: boolean;
   sheet_id: string | null;
 };
@@ -38,7 +45,8 @@ export const showRecoveryNotices = () =>
 /** The notices shown were read. Whatever arrived since stays new. */
 export const dismissRecoveryNotices = (read: RecoveryNotices) =>
   invoke<void>("dismiss_recovery_notices", {
-    deviceIds: read.sheet_joins.map((joined) => joined.device_id),
+    sheetJoins: read.sheet_joins.map((joined) => joined.device_id),
+    droppedDevices: read.dropped_devices.map((device) => device.device_id),
     sheetId: read.sheet_id,
   });
 
@@ -48,6 +56,20 @@ export const createRecoverySheet = () =>
 /** Rejects if the confirmed sheet could not be saved. */
 export const verifyTestLine = (line: CodeLine) =>
   invoke<VerifyOutcome>("verify_test_line", { line });
+
+/** What the page says about a line that was not accepted. */
+export function problemAfterLine(outcome: VerifyOutcome): MessageKey | null {
+  switch (outcome.kind) {
+    case "Verified":
+      return null;
+    case "Typo":
+      return "lineTypo";
+    case "Mismatch":
+      return "lineMismatch";
+    case "Unavailable":
+      return "sheetNotAllowed";
+  }
+}
 
 /** Digits in groups of four, which are easier to copy. */
 export const inGroups = (digits: string) =>

@@ -52,6 +52,7 @@ mod tests {
                 sealing: [2; 32],
             },
             requested_at: Timestamp { unix_millis: 3 },
+            consent: [0; 64],
             signature: [0; 64],
         }
     }

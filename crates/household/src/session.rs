@@ -1,8 +1,14 @@
 //! The household as it is held in memory while the app runs.
 
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::{
+    fmt,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+};
 
-use mentalibra_core::household::{AreaDocument, AreaId};
+use mentalibra_core::{
+    device_log::{DeviceLog, HouseholdAccess, RemovalDecisions},
+    household::{AreaDocument, AreaId},
+};
 use mentalibra_store::keys::{AreaKey, KeyedArea, Keyring, PinAttemptRecord};
 
 /// An unlocked household.
@@ -30,17 +36,41 @@ impl OpenHousehold {
     }
 }
 
+/// What this device knows about the devices of the household.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KnownDevices {
+    pub log: DeviceLog,
+    /// The answers given on this device.
+    pub decisions: RemovalDecisions,
+    /// Worked out from the other two.
+    pub access: HouseholdAccess,
+    /// Whether the log lies on the disk like this. Until then no area is
+    /// shared: after a restart this device would not know it any more.
+    pub is_saved: bool,
+}
+
+/// Called whenever this device learned something about the devices.
+pub type AccessListener = Arc<dyn Fn(&HouseholdAccess) + Send + Sync>;
+
 /// Holds the keyring and, once unlocked, the open household. Clones share the
 /// same household, so that all interactions see each other's changes.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct Session {
     state: Arc<Mutex<SessionState>>,
     saving: Arc<Mutex<()>>,
+    access_listener: Arc<Mutex<Option<AccessListener>>>,
+}
+
+impl fmt::Debug for Session {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Session")
+    }
 }
 
 #[derive(Debug, Default)]
 struct SessionState {
     household: State,
+    known_devices: Option<KnownDevices>,
     open_vault: Option<KeyedArea>,
     lock_generation: u64,
     vault_access_blocked: bool,
@@ -95,6 +125,29 @@ impl Session {
             | State::Open(OpenHousehold { keyring, .. }) => keyring.clone(),
             State::Empty => panic!("the keyring is loaded at the start"),
         }
+    }
+
+    /// Keeps what is known about the devices, locked or open, and tells the
+    /// listener.
+    pub fn install_known_devices(&self, known_devices: KnownDevices) {
+        let access = known_devices.access.clone();
+        self.state().known_devices = Some(known_devices);
+        let listener = self.access_listener().clone();
+        if let Some(listener) = listener {
+            listener(&access);
+        }
+    }
+
+    /// Replaces an earlier listener.
+    pub fn listen_for_access(&self, listener: AccessListener) {
+        *self.access_listener() = Some(listener);
+    }
+
+    /// # Panics
+    /// If no household is held yet.
+    pub fn read_known_devices(&self) -> KnownDevices {
+        let known_devices = self.state().known_devices.clone();
+        known_devices.expect("the device log is loaded together with the keyring")
     }
 
     /// Opens the household.
@@ -269,6 +322,11 @@ impl Session {
         matches!(self.state().household, State::Open(_))
     }
 
+    fn access_listener(&self) -> MutexGuard<'_, Option<AccessListener>> {
+        let listener = self.access_listener.lock();
+        listener.unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// The state stays consistent even if an interaction panicked: it is only
     /// ever replaced as a whole.
     fn state(&self) -> MutexGuard<'_, SessionState> {
@@ -302,6 +360,7 @@ fn open_household(state: &mut State) -> &mut OpenHousehold {
 
 #[cfg(test)]
 mod tests {
+    use mentalibra_core::device_log::EntryId;
     use mentalibra_core::{
         area_merge::AreaMerge,
         household::{HouseholdDraft, Member, MemberId, Timestamp},
@@ -315,6 +374,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::setup_interactors::test_data::known_devices;
 
     fn keyring(keys: &NewHouseholdKeys) -> Keyring {
         // Any key will do: these tests never open the personal key.
@@ -338,7 +398,7 @@ mod tests {
             keyring: keyring(&keys),
             documents: HouseholdDocumentMapper::write_household(
                 keys.ids.family_area_id,
-                &HouseholdFactory::create(&draft, &keys.ids, now),
+                &HouseholdFactory::create(&draft, &keys.ids, EntryId([1; 32]), now),
             ),
             area_keys: vec![keys.family_key, keys.personal_key],
         }
@@ -445,5 +505,26 @@ mod tests {
             member_names(&session.read_open_household().documents),
             ["Alex"]
         );
+    }
+
+    #[test]
+    fn whoever_listens_hears_every_news_about_the_devices() {
+        let session = Session::default();
+        session.install_known_devices(known_devices());
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let (hearing, reading) = (heard.clone(), session.clone());
+        session.listen_for_access(Arc::new(move |access| {
+            // It may read the session.
+            assert_eq!(reading.read_known_devices().access, *access);
+            hearing.lock().unwrap().push(access.clone());
+        }));
+        let known = known_devices();
+        session.clone().install_known_devices(known.clone());
+        assert_eq!(*heard.lock().unwrap(), [known.access]);
+    }
+
+    #[test]
+    fn debug_output_tells_no_secrets() {
+        assert_eq!(format!("{:?}", Session::default()), "Session");
     }
 }

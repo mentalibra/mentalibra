@@ -49,12 +49,18 @@ impl HouseholdInvitations {
         let household = HouseholdDocumentMapper::read_household(&open.documents);
         let secret = SecretProvider::draw_invitation_secret();
         let now = ClockProvider::read_clock();
-        let invitation = HouseholdInvitationFactory::create(purpose, secret.clone(), now);
-        let expires_at = invitation.expires_at;
+        let invitation = HouseholdInvitationFactory::create(
+            purpose,
+            self.session.read_known_devices().log.household_anchor,
+            open.keyring.device_secrets.public_keys().endpoint,
+            secret.clone(),
+            now,
+        );
+        let (expires_at, offer) = (invitation.expires_at, invitation.offer);
         self.open_household_invitations
             .remember_invitation(invitation);
         self.rendezvous
-            .open_rendezvous(&secret, &household.relay_urls, listener);
+            .open_rendezvous(&secret, &household.relay_urls, offer, listener);
         let invitation_code = HouseholdInvitationCodec::encode_invitation_code(&secret);
         let qr_image = QrCode::render(&invitation_code);
         ShareableHouseholdInvitation {

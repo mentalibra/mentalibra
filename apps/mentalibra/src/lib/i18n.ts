@@ -167,9 +167,31 @@ export const messages = {
       "This device and “{device}” can no longer be brought into line. Everything on this device is still there.",
     noticeUnusableKey:
       "A key from or for “{device}” cannot be used. Syncing goes on. If you do not know this device, remove it under “Devices”.",
+    noticeNewerEntries:
+      "“{device}” uses a newer version of Mentalibra. Please update Mentalibra on this device. Until then, nothing is synced.",
+    noticeManyEntries:
+      "“{device}” changes your device list very often. If you do not know why, remove it under “Devices”.",
+    noticeThisDeviceRemoved:
+      "This device no longer belongs to your household. Everything on it is still there, but it does not sync any more.",
     noticeUnusableSheet:
       "Your recovery sheet does not work any more. Please create a new one as soon as you can.",
     noticeUnknownDevice: "unknown device",
+    disputeTitle: "Which removal should count?",
+    disputeIntro:
+      "Devices of your household removed each other without knowing it. One of them may be lost or stolen. Until you answer, the devices named here take no part in the exchange, and a new recovery sheet does not work yet. Your answer is only for this device. The others ask too, so agree on one answer.",
+    hasRemoved: "removed:",
+    removalCounts: "This counts. The removed devices stay out.",
+    removalDoesNotCount: "This does not count.",
+    saveAnswer: "Save answer",
+    answerSaved: "Answer saved.",
+    answerNotSaved:
+      "The answer could not be saved on this device. Check the free storage and try again.",
+    disputeAnswers: "Removals that contradicted each other",
+    disputeAnswersIntro:
+      "These answers count on this device. It may have taken them over from the device that let it in. You can change them.",
+    deviceSince: "since",
+    droppedNotice:
+      "no longer belongs to your household, because the device that let it in was removed. If you know it, set Mentalibra up again on it and add it under “Devices”.",
     devicesTitle: "Devices",
     thisDeviceMark: "this device",
     unknownMember: "unknown person",
@@ -179,6 +201,12 @@ export const messages = {
     joinIntro:
       "On a device of the household, open “Devices” and create an invitation. Then type its code here.",
     invitationCode: "Invitation code",
+    findInviter: "Find the other device",
+    offerOwnDevice:
+      "Found. The other device invites this one as another device of the same person. That person’s private area will be on both.",
+    offerNewPerson:
+      "Found. The other device invites you as a new person, with a private area of your own.",
+    agreeOnlyIfExpected: "Only go on if that is what you expect.",
     askToJoin: "Ask to join",
     searchingInviter:
       "Looking for the other device … This can take half a minute.",
@@ -212,11 +240,17 @@ export const messages = {
     turnAway: "Turn away",
     removeDevice: "Remove device",
     confirmDeviceRemoval: "Remove this device from the household?",
+    removeDevices: "Remove {count} devices",
+    ownCompanions:
+      "Devices that joined through it and belong to the same person:",
+    otherCompanions:
+      "Devices of others that joined through it. Select those you do not know:",
+    selectWholePerson: "Select all devices of this person",
+    addedBy: "added by",
+    devicesRemoved: "Devices removed.",
+    deviceRemovalUnavailable:
+      "Nothing was removed: one of the devices is already gone, or this device was removed itself.",
     cancelDeviceRemoval: "Cancel",
-    upgradeRecoverySheet:
-      "Enter the five lines from your existing recovery sheet once so it still works after removing this device.",
-    recoveryCodeLine: "Line",
-    wrongRecoveryCode: "The code does not match your current recovery sheet.",
     deviceRemoved: "Device removed.",
     deviceRemovalFailed: "The device removal could not be saved.",
     deviceAdded: "The device now belongs to your household.",
@@ -224,6 +258,8 @@ export const messages = {
       "The device was turned away. Its invitation is no longer valid.",
     deviceNotSaved:
       "The device could not be saved, so it was turned away. Check the free storage and create a new invitation.",
+    deviceNotAllowed:
+      "This device cannot let the other one in right now, so it was turned away. Use another device of your household.",
     storageProblemTitle: "Your household cannot be opened",
     keystoreUnavailable:
       "The key that protects your household is not available from this device’s system. Restart the device and try again.",
@@ -257,6 +293,8 @@ export const messages = {
       "This line has a typo. Compare it with your paper digit by digit.",
     lineMismatch:
       "This line is from another sheet. Check the sheet number on your paper.",
+    sheetNotAllowed:
+      "This device cannot replace the recovery sheet right now. Use another device of your household.",
     sheetNotConfirmed:
       "The confirmation could not be saved on this device. Check the free storage and try again.",
     confirmSheet: "Confirm",
@@ -458,9 +496,31 @@ export const messages = {
       "Dieses Gerät und „{device}“ lassen sich nicht mehr abgleichen. Auf diesem Gerät ist noch alles da.",
     noticeUnusableKey:
       "Ein Schlüssel von oder für „{device}“ ist nicht nutzbar. Der Abgleich läuft weiter. Falls du dieses Gerät nicht kennst, entferne es unter „Geräte“.",
+    noticeNewerEntries:
+      "„{device}“ nutzt eine neuere Version von Mentalibra. Bitte aktualisiere Mentalibra auf diesem Gerät. Bis dahin wird nichts abgeglichen.",
+    noticeManyEntries:
+      "„{device}“ ändert eure Geräteliste sehr oft. Falls du nicht weißt, warum, entferne es unter „Geräte“.",
+    noticeThisDeviceRemoved:
+      "Dieses Gerät gehört nicht mehr zum Haushalt. Auf ihm ist noch alles da, aber es gleicht nicht mehr ab.",
     noticeUnusableSheet:
       "Euer Notfallblatt funktioniert nicht mehr. Erstelle bitte bald ein neues.",
     noticeUnknownDevice: "unbekanntes Gerät",
+    disputeTitle: "Welches Entfernen soll gelten?",
+    disputeIntro:
+      "Geräte eures Haushalts haben sich gegenseitig entfernt, ohne voneinander zu wissen. Vielleicht ist eines davon verloren oder gestohlen. Bis du antwortest, nehmen die hier genannten Geräte nicht am Abgleich teil, und ein neues Notfallblatt funktioniert noch nicht. Deine Antwort gilt nur auf diesem Gerät. Die anderen fragen auch, einigt euch also auf eine Antwort.",
+    hasRemoved: "hat entfernt:",
+    removalCounts: "Das gilt. Die entfernten Geräte bleiben draußen.",
+    removalDoesNotCount: "Das gilt nicht.",
+    saveAnswer: "Antwort speichern",
+    answerSaved: "Antwort gespeichert.",
+    answerNotSaved:
+      "Die Antwort konnte auf diesem Gerät nicht gespeichert werden. Prüfe den freien Speicherplatz und versuch es erneut.",
+    disputeAnswers: "Widersprüchliches Entfernen",
+    disputeAnswersIntro:
+      "Diese Antworten gelten auf diesem Gerät. Vielleicht hat es sie von dem Gerät übernommen, das es aufgenommen hat. Du kannst sie ändern.",
+    deviceSince: "seit",
+    droppedNotice:
+      "gehört nicht mehr zu eurem Haushalt, weil das Gerät entfernt wurde, das es aufgenommen hat. Wenn du es kennst, richte Mentalibra dort neu ein und füge es unter „Geräte“ wieder hinzu.",
     devicesTitle: "Geräte",
     thisDeviceMark: "dieses Gerät",
     unknownMember: "unbekannte Person",
@@ -470,6 +530,12 @@ export const messages = {
     joinIntro:
       "Öffne auf einem Gerät des Haushalts „Geräte“ und erstelle eine Einladung. Tippe dann ihren Code hier ein.",
     invitationCode: "Einladungscode",
+    findInviter: "Anderes Gerät suchen",
+    offerOwnDevice:
+      "Gefunden. Das andere Gerät lädt dieses als weiteres Gerät derselben Person ein. Der private Bereich dieser Person liegt dann auf beiden.",
+    offerNewPerson:
+      "Gefunden. Das andere Gerät lädt dich als neue Person ein, mit einem eigenen privaten Bereich.",
+    agreeOnlyIfExpected: "Mach nur weiter, wenn du genau das erwartest.",
     askToJoin: "Beitritt anfragen",
     searchingInviter:
       "Das andere Gerät wird gesucht … Das kann eine halbe Minute dauern.",
@@ -503,12 +569,16 @@ export const messages = {
     turnAway: "Ablehnen",
     removeDevice: "Gerät entfernen",
     confirmDeviceRemoval: "Dieses Gerät aus dem Haushalt entfernen?",
+    removeDevices: "{count} Geräte entfernen",
+    ownCompanions: "Darüber beigetretene Geräte derselben Person:",
+    otherCompanions:
+      "Darüber beigetretene Geräte anderer. Wähle aus, was du nicht kennst:",
+    selectWholePerson: "Alle Geräte dieser Person auswählen",
+    addedBy: "hinzugefügt von",
+    devicesRemoved: "Geräte entfernt.",
+    deviceRemovalUnavailable:
+      "Nichts wurde entfernt: Eines der Geräte ist schon weg, oder dieses Gerät wurde selbst entfernt.",
     cancelDeviceRemoval: "Abbrechen",
-    upgradeRecoverySheet:
-      "Gib einmal die fünf Zeilen deines vorhandenen Notfallblatts ein. So bleibt das Blatt nach dem Entfernen dieses Geräts gültig.",
-    recoveryCodeLine: "Zeile",
-    wrongRecoveryCode:
-      "Der Code stimmt nicht mit deinem aktuellen Notfallblatt überein.",
     deviceRemoved: "Gerät entfernt.",
     deviceRemovalFailed:
       "Das Entfernen des Geräts konnte nicht gespeichert werden.",
@@ -517,6 +587,8 @@ export const messages = {
       "Das Gerät wurde abgelehnt. Seine Einladung gilt nicht mehr.",
     deviceNotSaved:
       "Das Gerät ließ sich nicht speichern und wurde deshalb abgelehnt. Prüfe den freien Speicherplatz und erstelle eine neue Einladung.",
+    deviceNotAllowed:
+      "Dieses Gerät kann das andere gerade nicht aufnehmen und hat es deshalb abgelehnt. Nimm ein anderes Gerät eures Haushalts.",
     storageProblemTitle: "Dein Haushalt lässt sich nicht öffnen",
     keystoreUnavailable:
       "Das System gibt den Schlüssel nicht heraus, der deinen Haushalt schützt. Starte das Gerät neu und versuche es noch einmal.",
@@ -551,6 +623,8 @@ export const messages = {
       "In dieser Zeile steckt ein Tippfehler. Vergleiche sie Ziffer für Ziffer mit deinem Papier.",
     lineMismatch:
       "Diese Zeile gehört zu einem anderen Blatt. Prüfe die Blattnummer auf deinem Papier.",
+    sheetNotAllowed:
+      "Dieses Gerät kann das Notfallblatt gerade nicht ersetzen. Nimm ein anderes Gerät eures Haushalts.",
     sheetNotConfirmed:
       "Die Bestätigung konnte auf diesem Gerät nicht gespeichert werden. Prüfe den freien Speicherplatz und versuche es noch einmal.",
     confirmSheet: "Bestätigen",

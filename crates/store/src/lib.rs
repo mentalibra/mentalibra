@@ -6,10 +6,10 @@
 
 mod aead;
 pub mod area_store;
+pub mod device_log_store;
 pub mod encryptor;
 pub mod household_file_provider;
 pub mod household_store;
-pub mod joining_ids;
 pub mod key_matcher;
 pub mod key_wrapper;
 pub mod keyring_codec;
@@ -17,6 +17,7 @@ pub mod keyring_protector;
 pub mod keyring_store;
 pub mod keys;
 pub mod keystore_provider;
+pub mod message_signer;
 pub mod pin_key_deriver;
 pub mod save_error;
 pub mod secret_provider;

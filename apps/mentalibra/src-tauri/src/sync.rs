@@ -58,7 +58,7 @@ impl SyncedHousehold {
         let notices = SyncNotices::default();
         let sync = Arc::new(SyncInteractors::new(
             folder,
-            keystore,
+            keystore.clone(),
             session.clone(),
             SyncPeerProvider::new(),
             sync_queue.clone(),
@@ -68,6 +68,7 @@ impl SyncedHousehold {
         // Lets in devices that hold the recovery sheet, also while locked.
         let recovery = Arc::new(RecoveryInteractors::new(
             folder,
+            keystore,
             session.clone(),
             sync_queue.clone(),
             notices.clone(),

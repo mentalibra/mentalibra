@@ -6,10 +6,20 @@
 pub mod area_codec;
 pub mod area_merge;
 mod area_schema;
+pub mod device_log;
+pub mod device_log_codec;
+pub mod device_log_merge;
+pub mod device_log_order;
+pub mod device_log_rules;
+pub mod disputed_removals;
+pub mod family_key_update_codec;
 pub mod household;
 pub mod household_document_mapper;
 pub mod household_factory;
 pub mod load;
+pub mod log_identifiers;
+#[cfg(test)]
+mod log_test_data;
 pub mod received_area_rules;
 pub mod recovery_request_codec;
 pub mod recurrence_schedule;

@@ -9,10 +9,13 @@
 //! - [`peer`]: an iroh endpoint that serves and starts sync sessions.
 //! - `network`: how two devices find each other.
 //! - [`rendezvous_provider`]: where an invited device meets the inviting one.
-//! - [`sync_peer_provider`]: syncs areas between the devices of a household.
+//! - `entry_exchange`: brings the device logs of two devices into line.
+//! - [`sync_peer_provider`]: syncs the devices of a household, first the device
+//!   log and then the areas.
 //! - [`spike`]: the single shared entry of the M0 feasibility spike (issue #1),
 //!   see `docs/spikes/sync-android-windows.md`.
 
+mod entry_exchange;
 pub mod error;
 pub mod frame;
 mod network;

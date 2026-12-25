@@ -2,24 +2,29 @@
 
 use std::sync::Arc;
 
-use mentalibra_core::household_document_mapper::HouseholdDocumentMapper;
+use mentalibra_core::{
+    device_log::{DeviceLog, SignedEntry},
+    device_log_order::DeviceLogOrder,
+};
 use mentalibra_sync::sync_peer_provider::{ExchangedAreas, SyncConnection, SyncPeerProvider};
 use tracing::warn;
 
 use crate::{
     area_changes::AreaChanges,
+    device_log_changes::DeviceLogChanges,
     family_key_rotation::FamilyKeyRotation,
-    session::{OpenHousehold, Session},
+    session::Session,
     sync_notices::{SyncNotice, SyncNotices},
     sync_rules::{SyncPartner, SyncRules},
 };
 
-/// Syncs the areas this device shares with another one.
+/// Syncs the device log and the areas this device shares with another one.
 #[derive(Debug)]
 pub struct DeviceSync {
     session: Session,
     peers: Arc<SyncPeerProvider>,
     area_changes: AreaChanges,
+    device_log_changes: DeviceLogChanges,
     rotation: FamilyKeyRotation,
     notices: SyncNotices,
 }
@@ -29,6 +34,7 @@ impl DeviceSync {
         session: Session,
         peers: Arc<SyncPeerProvider>,
         area_changes: AreaChanges,
+        device_log_changes: DeviceLogChanges,
         rotation: FamilyKeyRotation,
         notices: SyncNotices,
     ) -> Self {
@@ -36,6 +42,7 @@ impl DeviceSync {
             session,
             peers,
             area_changes,
+            device_log_changes,
             rotation,
             notices,
         }
@@ -44,39 +51,60 @@ impl DeviceSync {
     /// Calls the other device. If it cannot be reached, nothing happens: the
     /// next sync tries again.
     pub fn run(&self, partner: &SyncPartner) {
-        let Some(open) = self.read_authorized_household(partner) else {
-            return;
-        };
-        let areas = SyncRules::select_shared_areas(partner, open);
-        if let Ok(exchanged) = self.peers.exchange_areas(&partner.endpoint_key, areas) {
-            self.save(partner, exchanged);
+        if let Ok(connection) = self.peers.connect(&partner.endpoint_key) {
+            self.answer(connection);
         }
     }
 
-    /// Answers a device that called.
-    pub fn answer(&self, partner: &SyncPartner, connection: SyncConnection) {
-        let Some(open) = self.read_authorized_household(partner) else {
-            return;
-        };
-        let areas = SyncRules::select_shared_areas(partner, open);
-        if let Ok(exchanged) = self.peers.answer_exchange(connection, areas) {
-            self.save(partner, exchanged);
+    /// Syncs over this connection. Returns whether the other device belongs to
+    /// the household. A stranger gets nothing, not even entries.
+    ///
+    /// The device logs come first. Areas follow only if everything the other
+    /// device knows has arrived and is saved, and if it still may have them.
+    pub fn answer(&self, connection: SyncConnection) -> bool {
+        let endpoint_key = connection.endpoint_key;
+        let known = self.session.read_known_devices();
+        let this_device = self.session.read_locked_keyring().device_id;
+        if SyncRules::find_sync_partner(&known.access, this_device, &endpoint_key).is_none() {
+            return false;
         }
+        let received = self
+            .peers
+            .exchange_entries(&connection, list_entries(&known.log));
+        if let Err(error) = self.device_log_changes.receive(received.entries) {
+            warn!("the device log was not saved: {error}");
+        }
+        if received.is_complete {
+            self.exchange_areas(connection);
+        }
+        // The other device may have brought news about who belongs here.
+        self.rotation.catch_up();
+        true
     }
 
-    fn read_authorized_household(&self, partner: &SyncPartner) -> Option<OpenHousehold> {
-        let open = self.session.read_syncable_household()?;
-        let household = HouseholdDocumentMapper::read_household(&open.documents);
-        let own_endpoint = open.keyring.device_secrets.public_keys().endpoint;
-        SyncRules::find_sync_partner(&household, &own_endpoint)?;
-        let current = SyncRules::find_sync_partner(&household, &partner.endpoint_key)?;
-        (current == *partner).then_some(open)
+    fn exchange_areas(&self, connection: SyncConnection) {
+        let endpoint_key = connection.endpoint_key;
+        let Some(partner) = find_area_partner(&self.session, &endpoint_key) else {
+            return;
+        };
+        let Some(open) = self.session.read_syncable_household() else {
+            return;
+        };
+        let areas = SyncRules::select_shared_areas(&partner, open);
+        let session = self.session.clone();
+        let may_go_on =
+            Arc::new(move || find_area_partner(&session, &endpoint_key) == Some(partner));
+        let exchanged = self
+            .peers
+            .exchange_areas(connection, areas, may_go_on.clone());
+        if let Ok(exchanged) = exchanged
+            && may_go_on()
+        {
+            self.save(&partner, exchanged);
+        }
     }
 
     fn save(&self, partner: &SyncPartner, exchanged: ExchangedAreas) {
-        if self.read_authorized_household(partner).is_none() {
-            return;
-        }
         let sender = partner.device_id;
         self.notices.forget(|notice| {
             [
@@ -99,4 +127,17 @@ impl DeviceSync {
             }
         }
     }
+}
+
+fn find_area_partner(session: &Session, endpoint_key: &[u8; 32]) -> Option<SyncPartner> {
+    let this_device = session.read_locked_keyring().device_id;
+    SyncRules::find_area_partner(&session.read_known_devices(), this_device, endpoint_key)
+}
+
+/// Parents first, so that whatever arrives can be used.
+pub(crate) fn list_entries(log: &DeviceLog) -> Vec<SignedEntry> {
+    let order = DeviceLogOrder::sort(log).into_iter();
+    order
+        .map(|entry_id| log.entries[&entry_id].signed.clone())
+        .collect()
 }

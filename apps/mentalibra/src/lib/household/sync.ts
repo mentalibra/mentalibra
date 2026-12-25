@@ -19,6 +19,9 @@ export type SyncNotice = {
     | "InvalidChanges"
     | "SplitHistory"
     | "UnusableKey"
+    | "NewerEntries"
+    | "ManyEntries"
+    | "ThisDeviceRemoved"
     | "UnusableSheet";
   device_name: string | null;
 };

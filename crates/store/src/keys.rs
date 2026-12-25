@@ -5,8 +5,7 @@ use std::fmt;
 use ed25519_dalek::SigningKey;
 pub use mentalibra_core::household::WrappedKey;
 use mentalibra_core::household::{
-    AreaDocument, AreaId, DeviceId, DevicePublicKeys, JoinRequest, MemberId, NewHouseholdIds,
-    Timestamp,
+    AreaDocument, AreaId, DeviceId, DevicePublicKeys, NewHouseholdIds, Timestamp,
 };
 use serde::{Deserialize, Serialize};
 use x25519_dalek::{PublicKey, StaticSecret};
@@ -39,6 +38,8 @@ impl fmt::Debug for Secret {
 #[derive(Debug, Clone)]
 pub struct NewHouseholdKeys {
     pub ids: NewHouseholdIds,
+    /// Makes the founding entry unlike any other.
+    pub founding_nonce: [u8; 32],
     pub device_secrets: DeviceSecrets,
     pub family_key: AreaKey,
     pub personal_key: AreaKey,
@@ -125,7 +126,8 @@ impl fmt::Debug for HouseholdInvitationSecret {
 #[derive(Debug, Clone)]
 pub struct JoiningDevice {
     pub device_secrets: DeviceSecrets,
-    pub request: JoinRequest,
+    pub device_name: String,
+    pub public_keys: DevicePublicKeys,
 }
 
 /// The answer to a join request.
@@ -139,10 +141,12 @@ pub enum JoinApproval {
 /// wrapped so that only this device can open them.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SealedJoinApproval {
-    pub member_id: MemberId,
-    pub device_id: DeviceId,
     pub keys: Vec<WrappedKey>,
     pub areas: Vec<EncryptedArea>,
+    /// The whole device log and the answers about disputed removals, see
+    /// `DeviceLogCodec`. The new device checks both itself.
+    pub device_log: Vec<u8>,
+    pub decisions: Vec<u8>,
 }
 
 /// An area document with the key that encrypts it.

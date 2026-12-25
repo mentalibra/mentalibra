@@ -5,9 +5,11 @@
 use std::sync::Arc;
 
 use mentalibra_household::{
-    dialog::{DeviceSummary, ShareableHouseholdInvitation},
+    dialog::{
+        DeviceSummary, DisputedRemovalSummary, RemovalDecision, ShareableHouseholdInvitation,
+    },
     pairing_interactors::{
-        ConfirmOutcome, FinishOutcome, JoinOutcome, PairingListeners, RemoveOutcome,
+        AgreeOutcome, ConfirmOutcome, FinishOutcome, JoinOutcome, PairingListeners, RemoveOutcome,
     },
 };
 use mentalibra_store::save_error::SaveError;
@@ -39,17 +41,37 @@ pub fn show_devices(
 }
 
 #[tauri::command(async)]
-pub fn remove_device(
+pub fn remove_devices(
     app: AppHandle,
     interactors: State<'_, SharedInteractors>,
-    device_id: String,
-    recovery_lines: Option<Vec<String>>,
+    device_ids: Vec<String>,
 ) -> Result<RemoveOutcome, String> {
     interactors
         .run(&app, |interactors| {
-            interactors
-                .pairing
-                .remove_device(&device_id, recovery_lines)
+            interactors.pairing.remove_devices(&device_ids)
+        })
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(async)]
+pub fn show_disputed_removals(
+    app: AppHandle,
+    interactors: State<'_, SharedInteractors>,
+) -> Vec<DisputedRemovalSummary> {
+    interactors.run(&app, |interactors| {
+        interactors.pairing.show_disputed_removals()
+    })
+}
+
+#[tauri::command(async)]
+pub fn decide_removals(
+    app: AppHandle,
+    interactors: State<'_, SharedInteractors>,
+    decisions: Vec<RemovalDecision>,
+) -> Result<Vec<DisputedRemovalSummary>, String> {
+    interactors
+        .run(&app, |interactors| {
+            interactors.pairing.decide_removals(&decisions)
         })
         .map_err(|error| error.to_string())
 }
@@ -83,6 +105,11 @@ pub fn join_with_code(
             .pairing
             .join_with_code(&invitation_code, &device_name)
     })
+}
+
+#[tauri::command(async)]
+pub fn agree_to_offer(app: AppHandle, interactors: State<'_, SharedInteractors>) -> AgreeOutcome {
+    interactors.run(&app, |interactors| interactors.pairing.agree_to_offer())
 }
 
 #[tauri::command(async)]

@@ -1,7 +1,7 @@
 //! Data the pages show: plain data without behaviour.
 
 use mentalibra_core::household::{CodeLine, Timestamp};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// What the pages show about a household.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -16,23 +16,51 @@ pub struct DeviceSummary {
     /// Hexadecimal, as the page hands it back to remove the device.
     pub device_id: String,
     pub device_name: String,
+    /// The same for every device of one person.
+    pub member_id: String,
     pub member_name: String,
     pub is_this_device: bool,
+    /// The device that let it in. Missing for the first one of the household.
+    pub added_by: Option<String>,
+    pub added_at: Timestamp,
     /// When it joined with the recovery sheet, without anybody confirming it.
     pub joined_with_sheet_at: Option<Timestamp>,
 }
 
-/// What "Today" tells about the recovery sheet until it was read.
+/// What "Today" tells about the devices and the recovery sheet until it was
+/// read.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct RecoveryNotices {
     /// Devices that joined with the sheet since the last read.
     pub sheet_joins: Vec<DeviceSummary>,
+    /// Devices that left since the last read, because the one that let them in
+    /// was removed. Nobody removed them on purpose.
+    pub dropped_devices: Vec<DeviceSummary>,
     /// Another device confirmed a new sheet since the last read.
     pub sheet_replaced: bool,
     /// The sheet valid when the notices were read, hexadecimal. The page
     /// hands it back with the joins it showed, so that only these count as
     /// read.
     pub sheet_id: Option<String>,
+}
+
+/// A removal that contradicts another one. The person decides whether it
+/// counts, only for this device.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DisputedRemovalSummary {
+    /// The page hands it back with the answer.
+    pub entry_id: String,
+    pub removed_by: DeviceSummary,
+    pub removed_devices: Vec<DeviceSummary>,
+    /// The answer, missing while nobody gave one here.
+    pub counts: Option<bool>,
+}
+
+/// The answer to a [`DisputedRemovalSummary`].
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct RemovalDecision {
+    pub entry_id: String,
+    pub counts: bool,
 }
 
 /// Why devices do not stay in sync.
@@ -42,6 +70,9 @@ pub enum SyncNoticeKind {
     InvalidChanges,
     SplitHistory,
     UnusableKey,
+    NewerEntries,
+    ManyEntries,
+    ThisDeviceRemoved,
     UnusableSheet,
 }
 

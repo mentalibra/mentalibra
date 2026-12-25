@@ -2,8 +2,9 @@
 
 use ed25519_dalek::SigningKey;
 use hkdf::Hkdf;
-use mentalibra_core::household::{
-    AreaId, DeviceId, Household, RecoveryCode, RecoveryWrap, SheetId, Timestamp,
+use mentalibra_core::{
+    device_log::{HouseholdAccess, LogSheet},
+    household::{AreaId, DeviceId, RecoveryCode, SheetId},
 };
 use sha2::Sha256;
 use x25519_dalek::{PublicKey, SharedSecret, StaticSecret};
@@ -21,7 +22,6 @@ use crate::{
 const PIN_CONTEXT: &[u8] = b"mentalibra pin wrap 1";
 const VAULT_CONTEXT: &[u8] = b"mentalibra vault wrap 1";
 const DEVICE_CONTEXT: &[u8] = b"mentalibra device wrap 1";
-const RECOVERY_CONTEXT: &[u8] = b"mentalibra recovery wrap 1";
 const RECOVERY_SEALING_CONTEXT: &[u8] = b"mentalibra recovery sealing 1";
 const PROOF_CONTEXT: &[u8] = b"mentalibra recovery proof 1";
 
@@ -120,20 +120,18 @@ impl KeyWrapper {
         Self::seal_for_device(key, sealing_public_key, true)
     }
 
-    /// Looks at every device and the recovery sheet. Who gets a key is decided
-    /// elsewhere.
-    pub fn check_public_keys(household: &Household) -> UsablePublicKeys {
+    /// Looks at every device and the valid recovery sheet. Who gets a key is
+    /// decided elsewhere.
+    pub fn check_public_keys(access: &HouseholdAccess) -> UsablePublicKeys {
+        let devices = access.devices.iter();
+        let sheet = access.valid_sheet.map(|valid| valid.sheet);
         UsablePublicKeys {
-            devices: household
-                .devices
-                .iter()
-                .filter(|device| is_usable(&device.public_keys.sealing))
+            devices: devices
+                .filter(|device| Self::accepts_sealing_key(&device.public_keys.sealing))
                 .map(|device| device.device_id)
                 .collect(),
-            sheet: household
-                .recovery
-                .as_ref()
-                .filter(|sheet| sheet.sealing_public_key.as_ref().is_some_and(is_usable))
+            sheet: sheet
+                .filter(|sheet| Self::accepts_sealing_key(&sheet.sealing_public_key))
                 .map(|sheet| sheet.sheet_id),
         }
     }
@@ -196,47 +194,23 @@ impl KeyWrapper {
         })
     }
 
-    /// Wraps the key for whoever holds the recovery sheet with this code.
-    pub fn wrap_with_recovery_code(
-        code: &RecoveryCode,
-        key: &AreaKey,
-        now: Timestamp,
-    ) -> RecoveryWrap {
-        let sheet_id = SheetId::from_bytes(draw_bytes());
+    /// The public part of a new recovery sheet with this code.
+    pub fn create_sheet(code: &RecoveryCode) -> LogSheet {
         let salt = draw_bytes();
-        let header = recovery_header(sheet_id, key.area_id, key.version);
-        let wrapping_key = derive_from_code(code, Some(&salt), RECOVERY_CONTEXT);
-        let (nonce, wrapped_key) = aead::seal(&wrapping_key, &header, key.secret.expose());
-        RecoveryWrap {
-            sheet_id,
-            area_id: key.area_id,
-            key_version: key.version,
+        let sealing_secret = derive_sealing_secret(code, &salt);
+        LogSheet {
+            sheet_id: SheetId::from_bytes(draw_bytes()),
             salt,
-            nonce,
-            wrapped_key,
             proof_public_key: derive_proof_public_key(code),
-            sealing_public_key: Some(recovery_public_key(code, sheet_id)),
-            rotated_key: None,
-            created_at: now,
-            created_by: None,
+            sealing_public_key: PublicKey::from(&StaticSecret::from(*sealing_secret.expose()))
+                .to_bytes(),
         }
     }
 
-    /// Upgrades a confirmed legacy sheet without changing the printed digits.
-    pub fn prepare_recovery_wrap(
-        code: &RecoveryCode,
-        wrap: &RecoveryWrap,
-    ) -> Result<RecoveryWrap, WrongCode> {
-        Self::unwrap_with_recovery_code(code, wrap)?;
-        Ok(RecoveryWrap {
-            sealing_public_key: Some(recovery_public_key(code, wrap.sheet_id)),
-            ..wrap.clone()
-        })
-    }
-
-    /// Seals a new family key for whoever holds the already confirmed sheet.
-    pub fn wrap_for_recovery_sheet(key: &AreaKey, sheet: &RecoveryWrap) -> Option<WrappedKey> {
-        Self::wrap_rotated_key(key, sheet.sealing_public_key.as_ref()?)
+    /// Wraps the family key for whoever holds the recovery sheet. `None` if
+    /// its public key would protect nothing.
+    pub fn wrap_for_recovery_sheet(key: &AreaKey, sheet: &LogSheet) -> Option<WrappedKey> {
+        Self::wrap_rotated_key(key, &sheet.sealing_public_key)
     }
 
     /// The secret a new device needs to answer at the address of the sheet.
@@ -244,30 +218,14 @@ impl KeyWrapper {
         ProofKey(derive_from_code(code, None, PROOF_CONTEXT))
     }
 
-    /// Opens the most recent wrapping for this sheet.
+    /// Opens a key wrapped by [`KeyWrapper::wrap_for_recovery_sheet`].
     pub fn unwrap_with_recovery_code(
         code: &RecoveryCode,
-        wrap: &RecoveryWrap,
+        sheet: &LogSheet,
+        wrapped: &WrappedKey,
     ) -> Result<AreaKey, WrongCode> {
-        if let Some(rotated) = &wrap.rotated_key {
-            if rotated.area_id != wrap.area_id {
-                return Err(WrongCode);
-            }
-            return Self::unwrap_with_device(
-                rotated,
-                &recovery_sealing_secret(code, wrap.sheet_id),
-            )
-            .map_err(|_| WrongCode);
-        }
-        let wrapping_key = derive_from_code(code, Some(&wrap.salt), RECOVERY_CONTEXT);
-        let header = recovery_header(wrap.sheet_id, wrap.area_id, wrap.key_version);
-        let secret =
-            open_secret(&wrapping_key, &header, &wrap.nonce, &wrap.wrapped_key).ok_or(WrongCode)?;
-        Ok(AreaKey {
-            area_id: wrap.area_id,
-            version: wrap.key_version,
-            secret,
-        })
+        let sealing_secret = derive_sealing_secret(code, &sheet.salt);
+        Self::unwrap_with_device(wrapped, &sealing_secret).map_err(|_| WrongCode)
     }
 }
 
@@ -292,22 +250,9 @@ fn open_with_pin(context: &[u8], pin_key: &PinKey, wrapped: &PinWrappedKey) -> O
     })
 }
 
-/// Whether the shared secret depends on both sides.
-fn is_usable(public_key: &[u8; 32]) -> bool {
-    StaticSecret::from(draw_bytes::<32>())
-        .diffie_hellman(&PublicKey::from(*public_key))
-        .was_contributory()
-}
-
 /// Binds the purpose, the area and the version to a wrapped key.
 fn header(context: &[u8], area_id: AreaId, version: u32) -> Vec<u8> {
     [context, &area_id.to_bytes(), &version.to_be_bytes()].concat()
-}
-
-fn recovery_header(sheet_id: SheetId, area_id: AreaId, version: u32) -> Vec<u8> {
-    let mut header = header(RECOVERY_CONTEXT, area_id, version);
-    header.extend(sheet_id.to_bytes());
-    header
 }
 
 /// The code holds 249 random bits, so no slow derivation is needed.
@@ -321,13 +266,8 @@ fn derive_from_code(code: &RecoveryCode, salt: Option<&[u8]>, context: &[u8]) ->
     Secret::new(*key)
 }
 
-fn recovery_sealing_secret(code: &RecoveryCode, sheet_id: SheetId) -> Secret {
-    derive_from_code(code, Some(&sheet_id.to_bytes()), RECOVERY_SEALING_CONTEXT)
-}
-
-fn recovery_public_key(code: &RecoveryCode, sheet_id: SheetId) -> [u8; 32] {
-    let secret = recovery_sealing_secret(code, sheet_id);
-    PublicKey::from(&StaticSecret::from(*secret.expose())).to_bytes()
+fn derive_sealing_secret(code: &RecoveryCode, salt: &[u8; 32]) -> Secret {
+    derive_from_code(code, Some(salt), RECOVERY_SEALING_CONTEXT)
 }
 
 /// Lets a new device prove that it knows the code without sending it. Without
@@ -370,9 +310,11 @@ fn open_secret(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use mentalibra_core::{
-        household::{CodeLine, HouseholdDraft},
-        household_factory::HouseholdFactory,
+        device_log::{DeviceAccess, DeviceState, ValidSheet},
+        household::{CodeLine, DevicePublicKeys, MemberId, Timestamp},
     };
 
     use super::*;
@@ -401,20 +343,16 @@ mod tests {
     #[test]
     fn only_the_code_of_the_sheet_derives_its_proof_key() {
         let code = recovery_code();
-        let wrap = KeyWrapper::wrap_with_recovery_code(
-            &code,
-            &SecretProvider::draw_new_household_keys().family_key,
-            NOW,
-        );
+        let sheet = KeyWrapper::create_sheet(&code);
         let public = |code: &RecoveryCode| {
             let ProofKey(secret) = KeyWrapper::derive_proof_key(code);
             SigningKey::from_bytes(secret.expose())
                 .verifying_key()
                 .to_bytes()
         };
-        assert_eq!(public(&code), wrap.proof_public_key);
+        assert_eq!(public(&code), sheet.proof_public_key);
         let other = recovery_code();
-        assert_ne!(public(&other), wrap.proof_public_key);
+        assert_ne!(public(&other), sheet.proof_public_key);
     }
 
     #[test]
@@ -483,37 +421,42 @@ mod tests {
 
     #[test]
     fn unusable_public_keys_are_left_out() {
-        let keys = SecretProvider::draw_new_household_keys();
-        let draft = HouseholdDraft {
-            household_name: "Test".into(),
-            member_name: "Alex".into(),
-            device_name: "Phone".into(),
+        let device = |number, sealing| DeviceAccess {
+            device_id: DeviceId::from_bytes([number; 16]),
+            member_id: MemberId::from_bytes([1; 16]),
+            name: "Phone".into(),
+            public_keys: DevicePublicKeys {
+                endpoint: [number; 32],
+                sealing,
+            },
+            added_by: None,
+            added_at: Timestamp { unix_millis: 0 },
+            joined_with_sheet: None,
+            removal: None,
+            state: DeviceState::Active,
         };
-        let now = Timestamp { unix_millis: 0 };
-        let mut household = HouseholdFactory::create(&draft, &keys.ids, now);
-        let usable = UsablePublicKeys {
-            devices: vec![keys.ids.device_id],
-            sheet: None,
+        let usable = SecretProvider::draw_device_secrets().public_keys().sealing;
+        let mut access = HouseholdAccess {
+            devices: vec![device(1, usable), device(2, [0; 32])],
+            valid_sheet: None,
+            disputed: Vec::new(),
+            blocked_by: BTreeSet::new(),
         };
-        assert_eq!(KeyWrapper::check_public_keys(&household), usable);
-        let mut broken = household.devices[0].clone();
-        broken.device_id = DeviceId::from_bytes([9; 16]);
-        broken.public_keys.sealing = [0; 32];
-        household.devices.push(broken);
-        assert_eq!(KeyWrapper::check_public_keys(&household), usable);
+        let checked = KeyWrapper::check_public_keys(&access);
+        assert_eq!(checked.devices, [access.devices[0].device_id]);
+        assert_eq!(checked.sheet, None);
 
-        let code = recovery_code();
-        let sheet = KeyWrapper::wrap_with_recovery_code(&code, &keys.family_key, now);
-        household.recovery = Some(sheet.clone());
-        let checked = KeyWrapper::check_public_keys(&household);
-        assert_eq!(checked.sheet, Some(sheet.sheet_id));
-        for unusable in [None, Some([0; 32])] {
-            household.recovery = Some(RecoveryWrap {
-                sealing_public_key: unusable,
-                ..sheet.clone()
-            });
-            assert_eq!(KeyWrapper::check_public_keys(&household), usable);
-        }
+        let mut valid = ValidSheet {
+            sheet: KeyWrapper::create_sheet(&recovery_code()),
+            created_by: access.devices[0].device_id,
+            created_at: Timestamp { unix_millis: 0 },
+        };
+        access.valid_sheet = Some(valid);
+        let checked = KeyWrapper::check_public_keys(&access);
+        assert_eq!(checked.sheet, Some(valid.sheet.sheet_id));
+        valid.sheet.sealing_public_key = [0; 32];
+        access.valid_sheet = Some(valid);
+        assert_eq!(KeyWrapper::check_public_keys(&access).sheet, None);
     }
 
     #[test]
@@ -652,72 +595,32 @@ mod tests {
         }
     }
 
-    const NOW: Timestamp = Timestamp { unix_millis: 5 };
-
     #[test]
-    fn legacy_sheet_opens_the_rotated_key_with_the_same_digits() {
-        let keys = SecretProvider::draw_new_household_keys();
+    fn only_the_code_of_the_sheet_opens_its_key() {
+        let key = SecretProvider::draw_personal_key();
         let code = recovery_code();
-        let mut legacy = KeyWrapper::wrap_with_recovery_code(&code, &keys.family_key, NOW);
-        legacy.sealing_public_key = None;
-        assert!(KeyWrapper::prepare_recovery_wrap(&recovery_code(), &legacy).is_err());
-        let mut prepared = KeyWrapper::prepare_recovery_wrap(&code, &legacy).unwrap();
-        assert_eq!(prepared.sheet_id, legacy.sheet_id);
-        let mut new_key = SecretProvider::draw_personal_key();
-        new_key.area_id = keys.family_key.area_id;
-        new_key.version = keys.family_key.version + 1;
-        prepared.rotated_key = KeyWrapper::wrap_for_recovery_sheet(&new_key, &prepared);
-        let opened = KeyWrapper::unwrap_with_recovery_code(&code, &prepared).unwrap();
-        assert_same_key(&opened, &new_key);
-        assert!(KeyWrapper::unwrap_with_recovery_code(&recovery_code(), &prepared).is_err());
-        prepared.sheet_id = SheetId::from_bytes(draw_bytes());
-        assert!(KeyWrapper::unwrap_with_recovery_code(&code, &prepared).is_err());
-    }
-
-    #[test]
-    fn only_its_own_code_opens_a_recovery_wrap() {
-        let (keys, _) = keyring(&pin_key());
-        let code = recovery_code();
-        let wrap = KeyWrapper::wrap_with_recovery_code(&code, &keys.family_key, NOW);
-        assert_eq!(wrap.created_at, NOW);
-        let opened = KeyWrapper::unwrap_with_recovery_code(&code, &wrap).unwrap();
-        assert_same_key(&opened, &keys.family_key);
-        assert_eq!(
-            KeyWrapper::unwrap_with_recovery_code(&recovery_code(), &wrap).err(),
-            Some(WrongCode)
-        );
-    }
-
-    #[test]
-    fn every_part_of_a_recovery_wrap_is_protected() {
-        let (keys, _) = keyring(&pin_key());
-        let code = recovery_code();
-        let changes: [fn(&mut RecoveryWrap); 6] = [
-            |w| w.sheet_id = SheetId::from_bytes([0; 16]),
-            |w| w.area_id = AreaId::from_bytes([0; 16]),
-            |w| w.key_version += 1,
-            |w| w.salt[0] ^= 1,
-            |w| w.nonce[0] ^= 1,
-            |w| w.wrapped_key[0] ^= 1,
-        ];
-        for (index, change) in changes.into_iter().enumerate() {
-            let mut wrap = KeyWrapper::wrap_with_recovery_code(&code, &keys.family_key, NOW);
-            change(&mut wrap);
-            assert!(
-                KeyWrapper::unwrap_with_recovery_code(&code, &wrap).is_err(),
-                "change {index}"
-            );
-        }
+        let sheet = KeyWrapper::create_sheet(&code);
+        let wrapped = KeyWrapper::wrap_for_recovery_sheet(&key, &sheet).unwrap();
+        let open = |code: &RecoveryCode, sheet: &LogSheet| {
+            KeyWrapper::unwrap_with_recovery_code(code, sheet, &wrapped)
+        };
+        assert_same_key(&open(&code, &sheet).unwrap(), &key);
+        assert_eq!(open(&recovery_code(), &sheet).err(), Some(WrongCode));
+        let another = KeyWrapper::create_sheet(&code);
+        assert_eq!(open(&code, &another).err(), Some(WrongCode));
+        let unusable = LogSheet {
+            sealing_public_key: [0; 32],
+            ..sheet
+        };
+        assert_eq!(KeyWrapper::wrap_for_recovery_sheet(&key, &unusable), None);
     }
 
     #[test]
     fn proof_key_depends_on_nothing_but_the_code() {
         let code = recovery_code();
-        let wrap = |code| {
-            let (keys, _) = keyring(&pin_key());
-            KeyWrapper::wrap_with_recovery_code(code, &keys.family_key, NOW)
-        };
-        let (one, again, other) = (wrap(&code), wrap(&code), wrap(&recovery_code()));
+        let one = KeyWrapper::create_sheet(&code);
+        let again = KeyWrapper::create_sheet(&code);
+        let other = KeyWrapper::create_sheet(&recovery_code());
         assert_eq!(one.proof_public_key, again.proof_public_key);
         assert_ne!(one.proof_public_key, other.proof_public_key);
         assert_ne!(one.sheet_id, again.sheet_id);

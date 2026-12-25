@@ -5,17 +5,21 @@
   import FinishJoinForm from "./FinishJoinForm.svelte";
   import PageFrame from "./PageFrame.svelte";
   import {
+    agreeToOffer,
     joinWithCode,
+    offerText,
     onJoinAnswer,
     problemAfterJoin,
     type ApprovedJoin,
+    type JoiningAs,
   } from "./pairing.ts";
 
   const locale = pickLocale(navigator.language);
-  let step = $state<"code" | "waiting" | "pin">("code");
+  let step = $state<"code" | "searching" | "offer" | "waiting" | "pin">("code");
   let code = $state("");
   let deviceName = $state("");
   let nameMissing = $state(false);
+  let joiningAs = $state<JoiningAs>("NewPerson");
   let approved = $state<ApprovedJoin | null>(null);
   let problem = $state<MessageKey | null>(null);
   let busy = $state(false);
@@ -40,10 +44,28 @@
     nameMissing = deviceName.trim() === "";
     if (nameMissing) return;
     busy = true;
+    step = "searching";
+    try {
+      const outcome = await joinWithCode(code, deviceName.trim());
+      problem = problemAfterJoin(outcome);
+      if (outcome.kind === "Offered") {
+        joiningAs = outcome.value;
+        step = "offer";
+      } else {
+        step = "code";
+      }
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function agree() {
+    if (busy) return;
+    busy = true;
     // Before the call: the answer may arrive before it returns.
     step = "waiting";
     try {
-      problem = problemAfterJoin(await joinWithCode(code, deviceName.trim()));
+      problem = problemAfterJoin(await agreeToOffer());
       if (problem !== null) step = "code";
     } finally {
       busy = false;
@@ -72,7 +94,7 @@
         <p role="alert">{t(locale, problem)}</p>
       {/if}
       <button disabled={busy || code.trim() === ""}>
-        {t(locale, "askToJoin")}
+        {t(locale, "findInviter")}
       </button>
       <button
         type="button"
@@ -82,10 +104,17 @@
         {t(locale, "back")}
       </button>
     </form>
+  {:else if step === "searching"}
+    <p role="status">{t(locale, "searchingInviter")}</p>
+  {:else if step === "offer"}
+    <p role="status">{t(locale, offerText(joiningAs))}</p>
+    <p>{t(locale, "agreeOnlyIfExpected")}</p>
+    <button disabled={busy} onclick={agree}>{t(locale, "askToJoin")}</button>
+    <button class="quiet" disabled={busy} onclick={() => (step = "code")}>
+      {t(locale, "back")}
+    </button>
   {:else if step === "waiting"}
-    <p role="status">
-      {t(locale, busy ? "searchingInviter" : "waitingForConfirmation")}
-    </p>
+    <p role="status">{t(locale, "waitingForConfirmation")}</p>
     {#if !busy}
       <button class="quiet" onclick={() => (step = "code")}>
         {t(locale, "back")}

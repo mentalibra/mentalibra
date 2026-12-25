@@ -2,6 +2,12 @@
   import { invoke } from "@tauri-apps/api/core";
   import { greetingKey, pickLocale, t } from "#lib/i18n.ts";
   import { current } from "./current-page.svelte.ts";
+  import DisputedRemovalView from "./DisputedRemovalView.svelte";
+  import {
+    describeDevice,
+    showDisputedRemovals,
+    type DisputedRemoval,
+  } from "./disputes.ts";
   import PageFrame from "./PageFrame.svelte";
   import {
     adviseNewSheet,
@@ -22,9 +28,15 @@
   let sheetAdvised = $state(false);
   let notices = $state<RecoveryNotices | null>(null);
   let syncNotices = $state<SyncNotice[]>([]);
+  let disputed = $state<DisputedRemoval[]>([]);
+  const unanswered = $derived(
+    disputed.filter((removal) => removal.counts === null),
+  );
   const hasNotices = $derived(
     notices !== null &&
-      (notices.sheet_joins.length > 0 || notices.sheet_replaced),
+      (notices.sheet_joins.length > 0 ||
+        notices.dropped_devices.length > 0 ||
+        notices.sheet_replaced),
   );
 
   $effect(() => {
@@ -45,6 +57,9 @@
     listSyncNotices()
       .then((result) => (syncNotices = result))
       .catch(() => (syncNotices = []));
+    showDisputedRemovals()
+      .then((result) => (disputed = result))
+      .catch(() => (disputed = []));
   });
 
   const dismiss = (read: RecoveryNotices) =>
@@ -56,12 +71,30 @@
 
 <PageFrame title={t(locale, greetingKey(new Date()))}>
   <p>{household.household_name}: {household.member_names.join(", ")}</p>
+  {#if unanswered.length > 0}
+    <section>
+      <h2>{t(locale, "disputeTitle")}</h2>
+      <p>{t(locale, "disputeIntro")}</p>
+      {#key unanswered.map((removal) => removal.entry_id).join()}
+        <DisputedRemovalView
+          removals={unanswered}
+          ondecided={(decided) => (disputed = decided)}
+        />
+      {/key}
+    </section>
+  {/if}
   {#if hasNotices && notices}
     <section role="status">
       {#each notices.sheet_joins as joined (joined.device_id)}
         <p>
           {t(locale, "sheetJoinNotice")}
           {joined.device_name} ({joined.member_name})
+        </p>
+      {/each}
+      {#each notices.dropped_devices as device (device.device_id)}
+        <p>
+          {describeDevice(locale, device)}
+          {t(locale, "droppedNotice")}
         </p>
       {/each}
       {#if notices.sheet_replaced}
@@ -77,7 +110,7 @@
   {/each}
   {#if sheetAdvised}
     <p role="status">{t(locale, "newSheetAdvised")}</p>
-  {:else if !hasNotices && syncNotices.length === 0}
+  {:else if !hasNotices && syncNotices.length === 0 && unanswered.length === 0}
     <p>{t(locale, "nothingToday")}</p>
   {/if}
   <button

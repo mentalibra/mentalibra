@@ -1,6 +1,8 @@
 <script lang="ts">
   import { pickLocale, t, type MessageKey } from "#lib/i18n.ts";
   import { current } from "./current-page.svelte.ts";
+  import DisputedRemovalView from "./DisputedRemovalView.svelte";
+  import { showDisputedRemovals, type DisputedRemoval } from "./disputes.ts";
   import Field from "./Field.svelte";
   import InvitationView from "./InvitationView.svelte";
   import { joinRequest } from "./join-request.svelte.ts";
@@ -9,11 +11,12 @@
   import {
     inviteOwnDevice,
     invitePerson,
-    removeDevice,
+    removeDevices,
     showDevices,
     type DeviceSummary,
     type Invitation,
   } from "./pairing.ts";
+  import RemovalView from "./RemovalView.svelte";
   import type { HouseholdSummary } from "./setup.ts";
 
   let { household }: { household: HouseholdSummary } = $props();
@@ -25,15 +28,15 @@
   let notice = $state<MessageKey | null>(null);
   let busy = $state(false);
   let removalTarget = $state<string | null>(null);
-  let needsRecoveryCode = $state(false);
-  let recoveryLines = $state(["", "", "", "", ""]);
+  let disputed = $state<DisputedRemoval[]>([]);
 
   function cancelRemoval() {
     removalTarget = null;
-    needsRecoveryCode = false;
-    recoveryLines = ["", "", "", "", ""];
     notice = null;
   }
+
+  const inviterName = (device: DeviceSummary) =>
+    devices.find((other) => other.device_id === device.added_by)?.device_name;
 
   async function invite(create: () => Promise<Invitation>) {
     if (busy) return;
@@ -48,28 +51,32 @@
     }
   }
 
-  async function confirmRemoval(deviceId: string) {
+  async function confirmRemoval(deviceIds: string[]) {
     if (busy) return;
     busy = true;
     notice = null;
     try {
-      const outcome = await removeDevice(
-        deviceId,
-        needsRecoveryCode ? [...recoveryLines] : null,
-      );
+      const outcome = await removeDevices(deviceIds);
       if (outcome.kind === "Removed") {
         devices = outcome.value;
         cancelRemoval();
-        notice = "deviceRemoved";
+        notice = deviceIds.length > 1 ? "devicesRemoved" : "deviceRemoved";
       } else {
-        needsRecoveryCode = true;
-        if (outcome.kind === "WrongRecoveryCode") notice = "wrongRecoveryCode";
+        devices = await showDevices();
+        removalTarget = null;
+        notice = "deviceRemovalUnavailable";
       }
     } catch {
       notice = "deviceRemovalFailed";
     } finally {
       busy = false;
     }
+  }
+
+  function showDecided(decided: DisputedRemoval[]) {
+    disputed = decided;
+    notice = "answerSaved";
+    void showDevices().then((shown) => (devices = shown));
   }
 
   function finishInvitation(result: MessageKey) {
@@ -80,6 +87,7 @@
 
   $effect(() => {
     void showDevices().then((shown) => (devices = shown));
+    void showDisputedRemovals().then((shown) => (disputed = shown));
   });
 </script>
 
@@ -96,41 +104,19 @@
               device.joined_with_sheet_at.unix_millis,
             ).toLocaleDateString(locale)}
           </small>
+        {:else if inviterName(device)}
+          <small>{t(locale, "addedBy")} {inviterName(device)}</small>
         {/if}
         {#if device.is_this_device}
           <em>{t(locale, "thisDeviceMark")}</em>
         {:else if removalTarget === device.device_id}
-          <p>{t(locale, "confirmDeviceRemoval")}</p>
-          {#if needsRecoveryCode}
-            <p>{t(locale, "upgradeRecoverySheet")}</p>
-            <div class="recovery-lines">
-              {#each recoveryLines as line, index (index)}
-                <label>
-                  {t(locale, "recoveryCodeLine")}
-                  {index + 1}
-                  <input
-                    type="password"
-                    inputmode="numeric"
-                    autocomplete="off"
-                    disabled={busy}
-                    value={line}
-                    oninput={(event) =>
-                      (recoveryLines[index] = event.currentTarget.value)}
-                  />
-                </label>
-              {/each}
-            </div>
-          {/if}
-          <button
-            disabled={busy ||
-              (needsRecoveryCode && recoveryLines.some((line) => !line.trim()))}
-            onclick={() => confirmRemoval(device.device_id)}
-          >
-            {t(locale, "removeDevice")}
-          </button>
-          <button class="quiet" disabled={busy} onclick={cancelRemoval}>
-            {t(locale, "cancelDeviceRemoval")}
-          </button>
+          <RemovalView
+            {devices}
+            target={device}
+            {busy}
+            onremove={confirmRemoval}
+            oncancel={cancelRemoval}
+          />
         {:else}
           <button
             class="quiet"
@@ -159,7 +145,7 @@
           finishInvitation("deviceAdded");
         }}
         onreject={() => finishInvitation("deviceTurnedAway")}
-        onfail={() => finishInvitation("deviceNotSaved")}
+        onfail={finishInvitation}
       />
     {/key}
   {:else if invitation}
@@ -183,6 +169,16 @@
         {t(locale, "invitePerson")}
       </button>
     </form>
+  {/if}
+
+  {#if disputed.length > 0}
+    <details>
+      <summary>{t(locale, "disputeAnswers")}</summary>
+      <p>{t(locale, "disputeAnswersIntro")}</p>
+      {#key disputed}
+        <DisputedRemovalView removals={disputed} ondecided={showDecided} />
+      {/key}
+    </details>
   {/if}
 
   <button
@@ -210,21 +206,8 @@
     opacity: 0.8;
   }
 
-  .recovery-lines {
-    display: grid;
-    gap: 0.5rem;
-    margin-bottom: 0.75rem;
-  }
-
-  .recovery-lines label {
-    display: grid;
-    grid-template-columns: max-content minmax(0, 1fr);
-    gap: 0.75rem;
-    align-items: center;
-  }
-
-  .recovery-lines input {
-    min-width: 0;
+  small {
+    display: block;
   }
 
   em {

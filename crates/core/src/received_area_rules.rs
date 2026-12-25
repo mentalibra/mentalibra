@@ -55,6 +55,7 @@ mod tests {
         },
         household::StoreProblem,
         household_document_mapper::{HouseholdDocumentMapper, test_data::*},
+        log_identifiers::LogIdentifiers,
     };
 
     fn family() -> AreaDocument {
@@ -102,7 +103,11 @@ mod tests {
             Ok(())
         );
         let mut own = family();
-        let other = HouseholdDocumentMapper::write_device(copy(&mut own), &device(9));
+        let other = HouseholdDocumentMapper::write_device_name(
+            copy(&mut own),
+            crate::household::DeviceId::from_bytes([9; 16]),
+            "Tablet",
+        );
         let merged = AreaMerge::run(own.clone(), other).unwrap();
         assert_eq!(ReceivedAreaRules::check_merged_area(&own, &merged), Ok(()));
     }
@@ -245,7 +250,7 @@ mod tests {
             let loaded = AreaCodec::decode_area(&saved).unwrap();
             let household = HouseholdDocumentMapper::read_household(&[loaded]);
             assert_eq!(household.name, "");
-            assert_eq!(household.household_id, ids().household_id);
+            assert_eq!(household.household_id, LogIdentifiers::household_id(ANCHOR));
         }
     }
 

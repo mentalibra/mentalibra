@@ -1,7 +1,9 @@
-//! Brings areas into line with another device of the household.
+//! Brings the device log and areas into line with another device of the
+//! household.
 //!
-//! The device that calls offers its areas, the other one names those it
-//! shares too. Only these are synced, one after the other. iroh proves the
+//! The device logs come first: they say what the other device may have. Then
+//! the device that calls offers its areas, the other one names those it shares
+//! too. Only these are synced, one after the other. iroh proves the
 //! key of either side while the connection is set up.
 
 use std::{
@@ -13,22 +15,28 @@ use std::{
 
 use iroh::{
     Endpoint, EndpointAddr, EndpointId, Watcher,
-    endpoint::{Connection, Incoming, RecvStream, SendStream},
+    endpoint::{Connection, Incoming, RecvStream, SendStream, WeakConnectionHandle},
 };
-use mentalibra_core::household::{AreaDocument, AreaId};
+use mentalibra_core::{
+    device_log::SignedEntry,
+    household::{AreaDocument, AreaId},
+};
 use mentalibra_store::keys::{KeyedArea, Secret};
 use tokio::{sync::watch, time::timeout};
 
 use crate::{
     SyncError,
+    entry_exchange::exchange_entries,
     frame::{Frame, read_frame, write_frame},
     network::{Background, Network, relay_mode, secret_key},
     session::{Role, SyncSession},
     stream::sync_over,
 };
 
+pub use crate::entry_exchange::ReceivedEntries;
+
 /// Raise the number whenever the messages change.
-const ALPN: &[u8] = b"mentalibra/sync/1";
+const ALPN: &[u8] = b"mentalibra/sync/2";
 
 /// A device that is switched off must not hold up the others for long.
 const REACH_TIME: Duration = Duration::from_secs(15);
@@ -56,7 +64,46 @@ pub struct ExchangedAreas {
 pub struct SyncConnection {
     /// Proven by the connection.
     pub endpoint_key: [u8; 32],
+    role: Role,
     connection: Connection,
+}
+
+/// Whether the other device may still get areas. Asked before each of them.
+pub type AccessCheck = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// The key of the other device and its connection.
+type OpenConnection = ([u8; 32], WeakConnectionHandle);
+
+/// Every connection that may still be in use. Clones share the same list.
+#[derive(Debug, Clone, Default)]
+struct OpenConnections {
+    connections: Arc<Mutex<Vec<OpenConnection>>>,
+}
+
+impl OpenConnections {
+    /// Does not keep the connection alive.
+    fn add(&self, connection: &Connection) {
+        let mut connections = self.connections();
+        connections.retain(|(_, open)| {
+            let open = open.upgrade();
+            open.is_some_and(|connection| connection.close_reason().is_none())
+        });
+        let endpoint_key = *connection.remote_id().as_bytes();
+        connections.push((endpoint_key, connection.weak_handle()));
+    }
+
+    fn close(&self, endpoint_key: &[u8; 32]) {
+        for (key, connection) in self.connections().iter() {
+            if let Some(connection) = connection.upgrade().filter(|_| key == endpoint_key) {
+                connection.close(0u32.into(), b"");
+            }
+        }
+    }
+
+    fn connections(&self) -> MutexGuard<'_, Vec<OpenConnection>> {
+        let connections = self.connections.lock();
+        connections.unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 /// Called on a thread of its own for every device that connects.
@@ -76,6 +123,7 @@ pub struct SyncPeerProvider {
     network: Network,
     /// Replaced as a whole whenever the device starts to listen again.
     endpoint: Mutex<Arc<CurrentEndpoint>>,
+    open_connections: OpenConnections,
 }
 
 impl SyncPeerProvider {
@@ -89,6 +137,7 @@ impl SyncPeerProvider {
             background: Background::new("sync"),
             network,
             endpoint: Mutex::new(Arc::new(watch::Sender::new(None))),
+            open_connections: OpenConnections::default(),
         }
     }
 
@@ -104,6 +153,7 @@ impl SyncPeerProvider {
         self.stop_listening();
         let current = self.current().clone();
         let network = self.network.clone();
+        let open_connections = self.open_connections.clone();
         let (key, relays) = (secret_key(endpoint_secret), relay_mode(relay_urls));
         self.background.spawn(async move {
             let Some(endpoint) = network.bind(key, relays, ALPN, true).await else {
@@ -113,7 +163,11 @@ impl SyncPeerProvider {
             let watching = watch_network(endpoint.clone(), on_network);
             tokio::spawn(endpoint.closed().run_until(watching));
             while let Some(incoming) = endpoint.accept().await {
-                tokio::spawn(receive(incoming, listener.clone()));
+                tokio::spawn(receive(
+                    incoming,
+                    open_connections.clone(),
+                    listener.clone(),
+                ));
             }
         });
     }
@@ -140,48 +194,81 @@ impl SyncPeerProvider {
         });
     }
 
-    /// Syncs the areas with a device that listens.
-    pub fn exchange_areas(
-        &self,
-        endpoint_key: &[u8; 32],
-        areas: Vec<KeyedArea>,
-    ) -> Result<ExchangedAreas, NotReachable> {
+    /// Calls a device that listens. Nothing is exchanged yet.
+    pub fn connect(&self, endpoint_key: &[u8; 32]) -> Result<SyncConnection, NotReachable> {
         let current = self.current().clone();
         let endpoint_key = *endpoint_key;
         let reach_time = self.network.wait_at_most(REACH_TIME);
-        let exchange_time = self.network.wait_at_most(EXCHANGE_TIME);
-        self.background
-            .run(async move {
-                let peer = EndpointId::from_bytes(&endpoint_key).ok()?;
-                let connecting = async {
-                    let endpoint = ready(&current).await?;
-                    endpoint.connect(peer, ALPN).await.ok()
-                };
-                let connection = timeout(reach_time, connecting).await.ok()??;
-                let exchange = call(&connection, areas);
-                let exchanged = timeout(exchange_time, exchange).await.ok()?.ok()?;
-                connection.close(0u32.into(), b"synced");
-                Some(exchanged)
-            })
-            .ok_or(NotReachable)
+        let connected = self.background.run(async move {
+            let peer = EndpointId::from_bytes(&endpoint_key).ok()?;
+            let connecting = async {
+                let endpoint = ready(&current).await?;
+                endpoint.connect(peer, ALPN).await.ok()
+            };
+            timeout(reach_time, connecting).await.ok()?
+        });
+        let connection = connected.ok_or(NotReachable)?;
+        self.open_connections.add(&connection);
+        Ok(SyncConnection {
+            endpoint_key,
+            role: Role::Initiator,
+            connection,
+        })
     }
 
-    /// The other side of [`SyncPeerProvider::exchange_areas`]. Fails if the
-    /// connection broke.
-    pub fn answer_exchange(
+    /// Ends every connection to this device at once, whatever is on its way.
+    pub fn disconnect(&self, endpoint_key: &[u8; 32]) {
+        self.open_connections.close(endpoint_key);
+    }
+
+    /// Exchanges the device logs. Both sides do so before anything else.
+    /// `entries` has parents first. Whatever arrived before the connection
+    /// broke is returned too.
+    pub fn exchange_entries(
+        &self,
+        connection: &SyncConnection,
+        entries: Vec<SignedEntry>,
+    ) -> ReceivedEntries {
+        let exchange_time = self.network.wait_at_most(EXCHANGE_TIME);
+        let (role, connection) = (connection.role, connection.connection.clone());
+        let received = Arc::new(Mutex::new(ReceivedEntries::default()));
+        let result = received.clone();
+        self.background.run(async move {
+            let exchange = async {
+                let (mut send, mut receive) = open_stream(&connection, role).await?;
+                exchange_entries(&entries, &received, &mut receive, &mut send).await
+            };
+            timeout(exchange_time, exchange).await.ok()?.ok()
+        });
+        let mut result = result.lock().unwrap_or_else(PoisonError::into_inner);
+        std::mem::take(&mut *result)
+    }
+
+    /// Syncs the areas both sides share. `may_go_on` is asked before each of
+    /// them; once it says no, nothing is returned and the connection ends.
+    pub fn exchange_areas(
         &self,
         connection: SyncConnection,
         areas: Vec<KeyedArea>,
+        may_go_on: AccessCheck,
     ) -> Result<ExchangedAreas, NotReachable> {
         let reach_time = self.network.wait_at_most(REACH_TIME);
         let exchange_time = self.network.wait_at_most(EXCHANGE_TIME);
+        let SyncConnection {
+            role, connection, ..
+        } = connection;
         self.background
             .run(async move {
-                let exchange = answer(&connection.connection, areas);
+                let exchange = exchange_with(&connection, role, areas, &may_go_on);
                 let exchanged = timeout(exchange_time, exchange).await.ok()?.ok()?;
-                // The calling device closes the connection once it has read
-                // everything.
-                let _ = timeout(reach_time, connection.connection.closed()).await;
+                match role {
+                    Role::Initiator => connection.close(0u32.into(), b"synced"),
+                    // The calling device closes the connection once it has
+                    // read everything.
+                    Role::Responder => {
+                        let _ = timeout(reach_time, connection.closed()).await;
+                    }
+                }
                 Some(exchanged)
             })
             .ok_or(NotReachable)
@@ -222,39 +309,60 @@ fn has_new_way(known: &EndpointAddr, current: &EndpointAddr) -> bool {
     !current.addrs.is_subset(&known.addrs)
 }
 
-async fn receive(incoming: Incoming, listener: ConnectionListener) {
+async fn receive(
+    incoming: Incoming,
+    open_connections: OpenConnections,
+    listener: ConnectionListener,
+) {
     let Ok(connection) = incoming.await else {
         return;
     };
+    open_connections.add(&connection);
     let connection = SyncConnection {
         endpoint_key: *connection.remote_id().as_bytes(),
+        role: Role::Responder,
         connection,
     };
     let _ = tokio::task::spawn_blocking(move || listener(connection)).await;
 }
 
-async fn call(connection: &Connection, areas: Vec<KeyedArea>) -> Result<ExchangedAreas, SyncError> {
-    let (mut send, mut receive) = connection.open_bi().await.map_err(broken)?;
-    write_area_ids(&mut send, &areas).await?;
-    let shared = read_area_ids(&mut receive).await?;
-    let areas = keep_shared(areas, &shared);
-    let exchanged = sync_each(Role::Initiator, areas, &mut receive, &mut send).await?;
-    send.finish().map_err(broken)?;
-    // Their end of the stream says that our last frame has arrived.
-    receive.read_to_end(0).await.map_err(broken)?;
-    Ok(exchanged)
+/// The calling device opens every stream. The other one sees it with the first
+/// bytes.
+async fn open_stream(
+    connection: &Connection,
+    role: Role,
+) -> Result<(SendStream, RecvStream), SyncError> {
+    match role {
+        Role::Initiator => connection.open_bi().await,
+        Role::Responder => connection.accept_bi().await,
+    }
+    .map_err(broken)
 }
 
-async fn answer(
+async fn exchange_with(
     connection: &Connection,
+    role: Role,
     areas: Vec<KeyedArea>,
+    may_go_on: &AccessCheck,
 ) -> Result<ExchangedAreas, SyncError> {
-    let (mut send, mut receive) = connection.accept_bi().await.map_err(broken)?;
-    let offered = read_area_ids(&mut receive).await?;
-    let areas = keep_shared(areas, &offered);
-    write_area_ids(&mut send, &areas).await?;
-    let exchanged = sync_each(Role::Responder, areas, &mut receive, &mut send).await?;
+    let (mut send, mut receive) = open_stream(connection, role).await?;
+    let areas = match role {
+        Role::Initiator => {
+            write_area_ids(&mut send, &areas).await?;
+            keep_shared(areas, &read_area_ids(&mut receive).await?)
+        }
+        Role::Responder => {
+            let areas = keep_shared(areas, &read_area_ids(&mut receive).await?);
+            write_area_ids(&mut send, &areas).await?;
+            areas
+        }
+    };
+    let exchanged = sync_each(role, areas, may_go_on, &mut receive, &mut send).await?;
     send.finish().map_err(broken)?;
+    if role == Role::Initiator {
+        // Their end of the stream says that our last frame has arrived.
+        receive.read_to_end(0).await.map_err(broken)?;
+    }
     Ok(exchanged)
 }
 
@@ -268,11 +376,15 @@ fn keep_shared(mut areas: Vec<KeyedArea>, other: &HashSet<AreaId>) -> Vec<KeyedA
 async fn sync_each(
     role: Role,
     areas: Vec<KeyedArea>,
+    may_go_on: &AccessCheck,
     receive: &mut RecvStream,
     send: &mut SendStream,
 ) -> Result<ExchangedAreas, SyncError> {
     let mut exchanged = ExchangedAreas::default();
     for KeyedArea { document, key } in areas {
+        if !may_go_on() {
+            return Err(SyncError::Connection("the device may not sync".into()));
+        }
         let area_id = document.area_id;
         let document = Mutex::new(document.document);
         let outcome = sync_over(&document, role, SyncSession::new(), receive, send).await?;
@@ -408,10 +520,8 @@ mod tests {
             Arc::new(move |connection| {
                 let endpoint_key = connection.endpoint_key;
                 let host = answering.upgrade().unwrap();
-                let changed = host
-                    .answer_exchange(connection, host_areas.clone())
-                    .unwrap();
-                let _ = sender.send((endpoint_key, changed));
+                let changed = host.exchange_areas(connection, host_areas.clone(), always());
+                let _ = sender.send((endpoint_key, changed.unwrap()));
             }),
             Arc::new(|| ()),
         );
@@ -429,9 +539,11 @@ mod tests {
         /// Calls until the endpoint of the host is up.
         fn exchange(&self, areas: &[KeyedArea]) -> ExchangedAreas {
             try_for_a_while(|| {
-                self.caller
-                    .exchange_areas(&self.host_key, areas.to_vec())
-                    .ok()
+                let connection = self.caller.connect(&self.host_key).ok()?;
+                let exchanged = self
+                    .caller
+                    .exchange_areas(connection, areas.to_vec(), always());
+                exchanged.ok()
             })
             .expect("the host is reachable")
         }
@@ -439,6 +551,10 @@ mod tests {
         fn answered(&self) -> ([u8; 32], ExchangedAreas) {
             self.answered.recv_timeout(Duration::from_secs(5)).unwrap()
         }
+    }
+
+    fn always() -> AccessCheck {
+        Arc::new(|| true)
     }
 
     fn draw_secret() -> Secret {
@@ -519,13 +635,119 @@ mod tests {
         assert!(received.split.len() <= 1 && sent.split.len() <= 1);
     }
 
+    /// Two devices that are connected to each other: the calling one first.
+    fn connected() -> [(Arc<SyncPeerProvider>, SyncConnection); 2] {
+        let mut peers = loopback_peers(2).into_iter().map(Arc::new);
+        let (host, caller) = (peers.next().unwrap(), peers.next().unwrap());
+        let host_secret = draw_secret();
+        let (sender, calls) = mpsc::channel();
+        let sender = Mutex::new(sender);
+        host.listen(
+            &host_secret,
+            &[],
+            Arc::new(move |connection| {
+                let _ = sender.lock().unwrap().send(connection);
+            }),
+            Arc::new(|| ()),
+        );
+        caller.listen(&draw_secret(), &[], Arc::new(drop), Arc::new(|| ()));
+        let connection = try_for_a_while(|| caller.connect(&public_key(&host_secret)).ok());
+        let called = calls.recv_timeout(Duration::from_secs(5)).unwrap();
+        [(caller, connection.unwrap()), (host, called)]
+    }
+
+    #[test]
+    fn device_logs_go_first_over_the_same_connection() {
+        let [(caller, connection), (host, called)] = connected();
+        let entry = |number: u8| SignedEntry {
+            bytes: vec![number],
+            signature: [number; 64],
+        };
+        let (area, their_area) = area_on_both("milk", "bread");
+        let answering = std::thread::spawn(move || {
+            let received = host.exchange_entries(&called, vec![entry(1), entry(2)]);
+            let areas = host.exchange_areas(called, vec![their_area], always());
+            (received, areas.unwrap())
+        });
+        let received = caller.exchange_entries(&connection, vec![entry(1), entry(3)]);
+        let areas = caller.exchange_areas(connection, vec![area], always());
+        let (sent, their_areas) = answering.join().unwrap();
+        for (received, number) in [(received, 2), (sent, 3)] {
+            assert_eq!(received.entries, [entry(number)]);
+            assert!(received.is_complete);
+        }
+        assert!(has_note(&areas.unwrap().changed[0], "bread"));
+        assert!(has_note(&their_areas.changed[0], "milk"));
+    }
+
+    #[test]
+    fn no_area_follows_once_the_other_device_may_not_have_it() {
+        let [(caller, connection), (host, called)] = connected();
+        let (first, their_first) = area_on_both("milk", "bread");
+        let (second, their_second) = area_on_both("diary", "letter");
+        let answering = std::thread::spawn(move || {
+            host.exchange_areas(called, vec![their_first, their_second], always())
+        });
+        let asked = Arc::new(Mutex::new(0));
+        let count = asked.clone();
+        let only_once = Arc::new(move || {
+            let mut asked = count.lock().unwrap();
+            *asked += 1;
+            *asked == 1
+        });
+        let exchanged = caller.exchange_areas(connection, vec![first, second], only_once);
+        assert_eq!(exchanged.unwrap_err(), NotReachable);
+        assert_eq!(*asked.lock().unwrap(), 2);
+        assert_eq!(
+            answering.join().unwrap().unwrap_err(),
+            NotReachable,
+            "the second area never came"
+        );
+    }
+
+    #[test]
+    fn disconnecting_ends_connections_with_this_device_only() {
+        let [(caller, connection), (host, called)] = connected();
+        caller.disconnect(&public_key(&draw_secret()));
+        let caller_key = called.endpoint_key;
+        host.disconnect(&public_key(&draw_secret()));
+        assert!(connection.connection.close_reason().is_none());
+        assert!(called.connection.close_reason().is_none());
+
+        // The other side gets no answer while this one waits for it.
+        let waiting = std::thread::spawn(move || caller.exchange_entries(&connection, Vec::new()));
+        host.disconnect(&caller_key);
+        assert!(called.connection.close_reason().is_some());
+        assert!(!waiting.join().unwrap().is_complete);
+    }
+
+    #[test]
+    fn calls_of_this_device_can_be_ended_too() {
+        let [(caller, connection), (_host, _called)] = connected();
+        caller.disconnect(&connection.endpoint_key);
+        assert!(connection.connection.close_reason().is_some());
+    }
+
+    #[test]
+    fn finished_connections_are_forgotten() {
+        let [(caller, connection), (host, called)] = connected();
+        let host_key = connection.endpoint_key;
+        drop((connection, called));
+        let forgotten = try_for_a_while(|| {
+            let _connection = caller.connect(&host_key).ok()?;
+            let count = caller.open_connections.connections().len();
+            (count == 1).then_some(())
+        });
+        assert!(forgotten.is_some());
+        drop(host);
+    }
+
     #[test]
     fn device_that_is_switched_off_is_not_reachable() {
         let caller = loopback_peers(1).remove(0);
         caller.listen(&draw_secret(), &[], Arc::new(drop), Arc::new(|| ()));
         let nobody = public_key(&draw_secret());
-        let result = caller.exchange_areas(&nobody, Vec::new());
-        assert_eq!(result.unwrap_err(), NotReachable);
+        assert_eq!(caller.connect(&nobody).unwrap_err(), NotReachable);
     }
 
     #[test]
@@ -547,8 +769,10 @@ mod tests {
         let (area, _) = area_on_both("milk", "bread");
         let host_key = public_key(&host_secret);
         let asked = try_for_a_while(|| {
-            let result = caller.exchange_areas(&host_key, vec![area.clone()]);
-            assert_eq!(result.unwrap_err(), NotReachable);
+            if let Ok(connection) = caller.connect(&host_key) {
+                let result = caller.exchange_areas(connection, vec![area.clone()], always());
+                assert_eq!(result.unwrap_err(), NotReachable);
+            }
             asked.recv_timeout(Duration::from_millis(100)).ok()
         })
         .expect("the host is asked");
@@ -562,12 +786,7 @@ mod tests {
         pair.exchange(std::slice::from_ref(&area));
         pair.answered();
         pair.host.stop_listening();
-        let is_gone = try_for_a_while(|| {
-            let result = pair
-                .caller
-                .exchange_areas(&pair.host_key, vec![area.clone()]);
-            result.err()
-        });
+        let is_gone = try_for_a_while(|| pair.caller.connect(&pair.host_key).err());
         assert_eq!(is_gone, Some(NotReachable));
     }
 

@@ -23,6 +23,8 @@ export type StoreProblem = {
     | "KeystoreUnavailable"
     | "KeyringDamaged"
     | "AreaMissing"
+    | "DeviceLogMissing"
+    | "DeviceLogDamaged"
     | "AreaDamaged"
     | "UnknownFormat";
 };

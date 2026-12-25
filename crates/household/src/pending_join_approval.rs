@@ -7,6 +7,9 @@ use mentalibra_core::household::{
     AreaDocument, DeviceId, DevicePublicKeys, MemberId, RecoveryCode,
 };
 use mentalibra_store::keys::{AreaKey, DeviceSecrets, JoiningDevice};
+use mentalibra_sync::rendezvous_provider::JoinCall;
+
+use crate::session::KnownDevices;
 
 /// A device that may join, with everything it was sent.
 #[derive(Debug, Clone)]
@@ -18,6 +21,7 @@ pub struct ApprovedDevice {
     /// Missing if the member is new and has no private area yet.
     pub personal_key: Option<AreaKey>,
     pub documents: Vec<AreaDocument>,
+    pub known_devices: KnownDevices,
 }
 
 /// The names a recovering device chose. They leave the device only once it
@@ -31,6 +35,8 @@ pub struct ChosenNames {
 #[derive(Debug, Default)]
 struct State {
     device: Option<JoiningDevice>,
+    /// The inviting device, until somebody agreed to its offer.
+    call: Option<JoinCall>,
     /// Kept until the approval of a recovering device was checked.
     code: Option<RecoveryCode>,
     /// Kept until the device joined, only when it recovers.
@@ -65,8 +71,18 @@ impl PendingJoinApproval {
             device: Some(device),
             code: Some(code),
             names: Some(names),
-            approval: None,
+            ..State::default()
         };
+    }
+
+    /// Keeps the inviting device waiting while somebody reads its offer.
+    pub fn hold_call(&self, call: JoinCall) {
+        self.state().call = Some(call);
+    }
+
+    /// The inviting device. An offer is answered once.
+    pub fn take_call(&self) -> Option<JoinCall> {
+        self.state().call.take()
     }
 
     /// The names a recovering device will carry once it joined.
@@ -99,7 +115,7 @@ impl PendingJoinApproval {
     pub fn read_approval_of(&self, approval_id: &str) -> Option<ApprovedDevice> {
         let state = self.state();
         let device = state.device.as_ref()?;
-        (Self::approval_id(&device.request.public_keys) == approval_id)
+        (Self::approval_id(&device.public_keys) == approval_id)
             .then(|| state.approval.clone())
             .flatten()
     }
@@ -116,7 +132,7 @@ impl PendingJoinApproval {
             && state
                 .device
                 .as_ref()
-                .is_some_and(|device| device.request.public_keys == *asked_as);
+                .is_some_and(|device| device.public_keys == *asked_as);
         if is_current {
             state.approval = Some(approval);
             state.code = None;
@@ -142,7 +158,7 @@ impl PendingJoinApproval {
             && state
                 .device
                 .as_ref()
-                .is_some_and(|device| device.request.public_keys == *asked_as);
+                .is_some_and(|device| device.public_keys == *asked_as);
         if is_current {
             *state = State::default();
         }
@@ -160,10 +176,12 @@ mod tests {
     use mentalibra_store::secret_provider::SecretProvider;
 
     use super::*;
-    use crate::join_request_factory::JoinRequestFactory;
+    use crate::{
+        join_request_factory::JoinRequestFactory, setup_interactors::test_data::known_devices,
+    };
 
     fn device() -> JoiningDevice {
-        JoinRequestFactory::create(SecretProvider::draw_device_secrets(), "Phone")
+        JoinRequestFactory::create_device(SecretProvider::draw_device_secrets(), "Phone")
     }
 
     fn approval(device: &JoiningDevice) -> ApprovedDevice {
@@ -175,6 +193,7 @@ mod tests {
             family_key: keys.family_key,
             personal_key: None,
             documents: Vec::new(),
+            known_devices: known_devices(),
         }
     }
 
@@ -198,14 +217,14 @@ mod tests {
     fn only_the_current_attempt_gets_its_approval() {
         let pending = PendingJoinApproval::default();
         let first = device();
-        assert!(!pending.hold_approval_for(&first.request.public_keys, approval(&first)));
+        assert!(!pending.hold_approval_for(&first.public_keys, approval(&first)));
         pending.hold_recovering_device(first.clone(), code(), names());
         let second = device();
         pending.hold_joining_device(second.clone());
         assert!(pending.read_recovery_code().is_none(), "a new attempt");
-        assert!(!pending.hold_approval_for(&first.request.public_keys, approval(&first)));
+        assert!(!pending.hold_approval_for(&first.public_keys, approval(&first)));
         assert!(pending.read_approval().is_none());
-        assert!(pending.hold_approval_for(&second.request.public_keys, approval(&second)));
+        assert!(pending.hold_approval_for(&second.public_keys, approval(&second)));
         assert!(pending.read_approval().is_some());
     }
 
@@ -215,7 +234,7 @@ mod tests {
         let device = device();
         pending.hold_recovering_device(device.clone(), code(), names());
         assert_eq!(pending.read_recovery_code(), Some(code()));
-        assert!(pending.hold_approval_for(&device.request.public_keys, approval(&device)));
+        assert!(pending.hold_approval_for(&device.public_keys, approval(&device)));
         assert!(pending.read_recovery_code().is_none());
         pending.hold_recovering_device(device, code(), names());
         pending.discard();
@@ -229,9 +248,9 @@ mod tests {
         let first = device();
         let second = device();
         pending.hold_joining_device(second.clone());
-        assert!(!pending.discard_for(&first.request.public_keys));
+        assert!(!pending.discard_for(&first.public_keys));
         assert!(pending.read_joining_device().is_some());
-        assert!(pending.discard_for(&second.request.public_keys));
+        assert!(pending.discard_for(&second.public_keys));
         assert!(pending.read_joining_device().is_none());
     }
 
@@ -240,12 +259,12 @@ mod tests {
         let pending = PendingJoinApproval::default();
         let first = device();
         pending.hold_joining_device(first.clone());
-        let first_id = PendingJoinApproval::approval_id(&first.request.public_keys);
+        let first_id = PendingJoinApproval::approval_id(&first.public_keys);
         let second = device();
         pending.hold_joining_device(second.clone());
-        assert!(pending.hold_approval_for(&second.request.public_keys, approval(&second)));
+        assert!(pending.hold_approval_for(&second.public_keys, approval(&second)));
         assert!(pending.read_approval_of(&first_id).is_none());
-        let second_id = PendingJoinApproval::approval_id(&second.request.public_keys);
+        let second_id = PendingJoinApproval::approval_id(&second.public_keys);
         assert!(pending.read_approval_of(&second_id).is_some());
     }
 
@@ -256,8 +275,8 @@ mod tests {
         pending.hold_joining_device(joining.clone());
         let first = approval(&joining);
         let first_device = first.device_id;
-        assert!(pending.hold_approval_for(&joining.request.public_keys, first));
-        assert!(!pending.hold_approval_for(&joining.request.public_keys, approval(&joining)));
+        assert!(pending.hold_approval_for(&joining.public_keys, first));
+        assert!(!pending.hold_approval_for(&joining.public_keys, approval(&joining)));
         assert_eq!(pending.read_approval().unwrap().device_id, first_device);
     }
 
@@ -266,8 +285,8 @@ mod tests {
         let pending = PendingJoinApproval::default();
         let joining = device();
         pending.hold_recovering_device(joining.clone(), code(), names());
-        assert!(pending.hold_approval_for(&joining.request.public_keys, approval(&joining)));
-        assert!(!pending.discard_for(&joining.request.public_keys));
+        assert!(pending.hold_approval_for(&joining.public_keys, approval(&joining)));
+        assert!(!pending.discard_for(&joining.public_keys));
         assert!(pending.read_approval().is_some());
     }
 }

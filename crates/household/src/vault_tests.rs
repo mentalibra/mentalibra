@@ -1,6 +1,10 @@
 use std::{fs, sync::Barrier, thread};
 
-use mentalibra_core::household::{StoreProblem, Timestamp};
+use mentalibra_core::{
+    device_log::Ownership,
+    household::{StoreProblem, Timestamp},
+    log_identifiers::LogIdentifiers,
+};
 use mentalibra_store::{
     household_file_provider::HouseholdFileProvider,
     keyring_protector::KeyringProtector,
@@ -244,29 +248,22 @@ fn the_vault_stays_out_of_the_household_and_out_of_another_devices_sync() {
             .change_open_area(id, |_| panic!("vault available to sync"))
             .is_none()
     );
-    let own = &household.devices[0];
-    let other_device = mentalibra_store::secret_provider::SecretProvider::draw_new_household_keys();
-    let mut peer = own.clone();
-    peer.device_id = other_device.ids.device_id;
-    peer.public_keys = other_device.ids.device_public_keys;
-    let family = before.into_family_area();
-    let family = HouseholdDocumentMapper::write_device(family.document, &peer);
-    let mut with_peer = HouseholdDocumentMapper::read_household(&[family]);
-    let partner = SyncRules::find_sync_partner(&with_peer, &peer.public_keys.endpoint).unwrap();
-    let shared =
-        SyncRules::select_shared_areas(&partner, session.read_syncable_household().unwrap());
+    let peer = device
+        .add_device(&session, Ownership::OwnDevice)
+        .public_keys();
+    let this_device = session.read_locked_keyring().device_id;
+    let find_partner = || {
+        let access = session.read_known_devices().access;
+        SyncRules::find_sync_partner(&access, this_device, &peer.endpoint)
+    };
+    let shared = SyncRules::select_shared_areas(
+        &find_partner().unwrap(),
+        session.read_syncable_household().unwrap(),
+    );
     assert_eq!(shared.len(), 2);
     assert!(shared.iter().all(|area| area.key.area_id != id));
-    with_peer
-        .devices
-        .iter_mut()
-        .find(|device| device.device_id == peer.device_id)
-        .unwrap()
-        .removal = Some(mentalibra_core::household::DeviceRemoval {
-        removed_at: Timestamp { unix_millis: 0 },
-        removed_by: own.member_id,
-    });
-    assert!(SyncRules::find_sync_partner(&with_peer, &peer.public_keys.endpoint).is_none());
+    device.remove_device(&session, LogIdentifiers::device_id(&peer.endpoint));
+    assert!(find_partner().is_none());
 
     let session = restart(&device);
     let restarted = self::vault(&device, &session);
@@ -672,7 +669,6 @@ fn unreadable_keyring_after_recording_error_blocks_access_for_this_session() {
 #[test]
 fn syncing_and_removing_a_device_keep_the_vault() {
     use crate::{family_key_rotation::FamilyKeyRotation, sync_notices::SyncNotices};
-    use mentalibra_core::household_document_mapper::HouseholdDocumentMapper;
 
     let (device, session) = founded();
     let vault = vault(&device, &session);
@@ -691,20 +687,19 @@ fn syncing_and_removing_a_device_keep_the_vault() {
         SyncNotices::default(),
     );
     let family = session.read_open_household().into_family_area();
-    let household = HouseholdDocumentMapper::read_household(std::slice::from_ref(&family.document));
-    let own_id = household.devices[0].device_id;
-    let other = mentalibra_store::secret_provider::SecretProvider::draw_new_household_keys();
-    let mut peer = household.devices[0].clone();
-    peer.device_id = other.ids.device_id;
-    peer.public_keys = other.ids.device_public_keys;
-    let received = HouseholdDocumentMapper::write_device(family.document, &peer);
+    let own_id = session.read_locked_keyring().device_id;
+    let peer = device
+        .add_device(&session, Ownership::OwnDevice)
+        .public_keys();
+    let received = family.document;
 
     rotation.receive(received, own_id).unwrap();
     assert_eq!(ciphertext(session.read_locked_keyring()), expected);
     assert_eq!(vault.status(), VaultStatus::Open);
 
     let version = session.read_locked_keyring().family_key.version;
-    rotation.run(peer.device_id, None).unwrap();
+    device.remove_device(&session, LogIdentifiers::device_id(&peer.endpoint));
+    rotation.run();
     assert!(session.read_locked_keyring().family_key.version > version);
     assert_eq!(ciphertext(session.read_locked_keyring()), expected);
     assert_eq!(ciphertext(saved(&device)), expected);
