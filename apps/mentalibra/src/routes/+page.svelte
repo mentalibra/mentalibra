@@ -1,4 +1,8 @@
 <script lang="ts">
+  import AppFrame from "#lib/frame/AppFrame.svelte";
+  import EmptyPage from "#lib/frame/EmptyPage.svelte";
+  import MorePage from "#lib/frame/MorePage.svelte";
+  import type { FramedPageName } from "#lib/frame/navigation.ts";
   import { current } from "#lib/household/current-page.svelte.ts";
   import { pageAfterStart, startApp } from "#lib/household/setup.ts";
   import { joinRequest } from "#lib/household/join-request.svelte.ts";
@@ -6,7 +10,10 @@
   import { onJoinRequest } from "#lib/household/pairing.ts";
   import PairingPage from "#lib/household/PairingPage.svelte";
   import PrivatePage from "#lib/household/PrivatePage.svelte";
-  import { lockPrivate } from "#lib/household/private-area.svelte.ts";
+  import {
+    lockPrivate,
+    privateArea,
+  } from "#lib/household/private-area.svelte.ts";
   import { createAutoLock } from "#lib/household/private.ts";
   import RecoverySheetPage from "#lib/household/RecoverySheetPage.svelte";
   import RestorePage from "#lib/household/RestorePage.svelte";
@@ -20,6 +27,13 @@
   import { VAULT_IDLE_MILLIS } from "#lib/household/vault.ts";
 
   const page = $derived(current.page);
+
+  /** Leaves the household as it is. Does nothing without one. */
+  function openFramed(name: FramedPageName) {
+    if ("household" in current.page) {
+      current.page = { name, household: current.page.household };
+    }
+  }
 
   // Both areas lock when the app is left, or after their own idle interval.
   $effect(() => {
@@ -93,12 +107,31 @@
   <StorageProblemPage problem={page.problem} />
 {:else if page.name === "recoverySheet"}
   <RecoverySheetPage household={page.household} />
-{:else if page.name === "today"}
-  <TodayPage household={page.household} />
-{:else if page.name === "private"}
-  <PrivatePage household={page.household} />
-{:else if page.name === "vault"}
-  <VaultPage household={page.household} />
-{:else if page.name === "pairing"}
-  <PairingPage household={page.household} />
+{:else if page.name !== "starting"}
+  <AppFrame
+    page={page.name}
+    privateOpen={privateArea.open}
+    onopen={openFramed}
+    onlock={lockPrivate}
+  >
+    {#if page.name === "today"}
+      <TodayPage household={page.household} />
+    {:else if page.name === "tasks"}
+      <EmptyPage title="tasksTitle" />
+    {:else if page.name === "calendar"}
+      <EmptyPage title="calendarTitle" />
+    {:else if page.name === "lists"}
+      <EmptyPage title="listsTitle" />
+    {:else if page.name === "more"}
+      <MorePage onopen={openFramed} />
+    {:else if page.name === "private"}
+      <PrivatePage />
+    {:else if page.name === "vault"}
+      <VaultPage household={page.household} />
+    {:else if page.name === "pairing"}
+      <PairingPage />
+    {:else if page.name === "newSheet"}
+      <RecoverySheetPage household={page.household} />
+    {/if}
+  </AppFrame>
 {/if}

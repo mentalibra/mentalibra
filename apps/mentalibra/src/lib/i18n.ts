@@ -158,7 +158,15 @@ export const messages = {
     openPrivate: "Open",
     opening: "Opening …",
     lockNow: "Lock now",
-    backToToday: "Back to today",
+    mainPages: "Main pages",
+    todayTab: "Today",
+    tasksTitle: "Tasks",
+    calendarTitle: "Calendar",
+    listsTitle: "Lists",
+    moreTitle: "More",
+    openPrivateArea: "Open private area",
+    lockPrivateNow: "Lock private area",
+    nothingHereYet: "Nothing here yet.",
     noticeAppUpdateNeeded:
       "Another device uses a newer version of Mentalibra. Please update Mentalibra on this device. Until then, it keeps what it has.",
     noticeInvalidChanges:
@@ -487,7 +495,15 @@ export const messages = {
     openPrivate: "Öffnen",
     opening: "Wird geöffnet …",
     lockNow: "Jetzt sperren",
-    backToToday: "Zurück zu Heute",
+    mainPages: "Hauptseiten",
+    todayTab: "Heute",
+    tasksTitle: "Aufgaben",
+    calendarTitle: "Kalender",
+    listsTitle: "Listen",
+    moreTitle: "Mehr",
+    openPrivateArea: "Privaten Bereich öffnen",
+    lockPrivateNow: "Privaten Bereich sperren",
+    nothingHereYet: "Hier ist noch nichts.",
     noticeAppUpdateNeeded:
       "Ein anderes Gerät nutzt eine neuere Version von Mentalibra. Bitte aktualisiere Mentalibra auf diesem Gerät. Bis dahin behält es seinen Stand.",
     noticeInvalidChanges:

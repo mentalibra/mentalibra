@@ -1,6 +1,5 @@
 <script lang="ts">
   import { pickLocale, t, type MessageKey } from "#lib/i18n.ts";
-  import { current } from "./current-page.svelte.ts";
   import DisputedRemovalView from "./DisputedRemovalView.svelte";
   import { showDisputedRemovals, type DisputedRemoval } from "./disputes.ts";
   import Field from "./Field.svelte";
@@ -17,9 +16,6 @@
     type Invitation,
   } from "./pairing.ts";
   import RemovalView from "./RemovalView.svelte";
-  import type { HouseholdSummary } from "./setup.ts";
-
-  let { household }: { household: HouseholdSummary } = $props();
 
   const locale = pickLocale(navigator.language);
   let devices = $state<DeviceSummary[]>([]);
@@ -180,13 +176,6 @@
       {/key}
     </details>
   {/if}
-
-  <button
-    class="quiet"
-    onclick={() => (current.page = { name: "today", household })}
-  >
-    {t(locale, "backToToday")}
-  </button>
 </PageFrame>
 
 <style>

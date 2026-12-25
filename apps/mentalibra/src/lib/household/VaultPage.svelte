@@ -189,12 +189,4 @@
   {#each problems as problem (problem)}
     <p role="alert">{problem}</p>
   {/each}
-  <p>
-    <button
-      class="quiet"
-      onclick={() => (current.page = { name: "today", household })}
-    >
-      {t(locale, "backToToday")}
-    </button>
-  </p>
 </PageFrame>
