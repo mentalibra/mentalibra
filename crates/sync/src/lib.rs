@@ -5,6 +5,7 @@
 //! - [`frame`]: the wire format, one length-prefixed Automerge sync message per frame.
 //! - [`session`]: the I/O-free sync loop that decides what to send and when both
 //!   peers agree that they are in sync.
+//! - `sync_message_rules`: bounds for the messages of another device.
 //! - [`stream`]: runs a session over any ordered byte stream.
 //! - [`peer`]: an iroh endpoint that serves and starts sync sessions.
 //! - `network`: how two devices find each other.
@@ -24,6 +25,7 @@ pub mod rendezvous_provider;
 pub mod session;
 pub mod spike;
 pub mod stream;
+mod sync_message_rules;
 pub mod sync_peer_provider;
 
 pub use error::SyncError;

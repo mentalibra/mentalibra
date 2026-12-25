@@ -11,7 +11,7 @@ use automerge::{
     sync::{self, SyncDoc},
 };
 
-use crate::{SyncError, frame::Frame};
+use crate::{SyncError, frame::Frame, sync_message_rules::SyncMessageRules};
 
 /// Default upper bound of frames one side sends in a session.
 ///
@@ -105,6 +105,9 @@ impl SyncSession {
         };
         let message = sync::Message::decode(&bytes)
             .map_err(|error| SyncError::InvalidMessage(error.to_string()))?;
+        if !SyncMessageRules::is_usable(&message) {
+            return Err(SyncError::InvalidMessage("out of bounds".into()));
+        }
         if self.is_split {
             return Ok(false);
         }
@@ -202,6 +205,16 @@ mod tests {
         assert!(!frame.is_quiet());
         assert!(!session.receive(&mut doc, frame).unwrap());
         assert_eq!(session.sent_frames(), 1);
+    }
+
+    #[test]
+    fn a_message_out_of_bounds_is_refused() {
+        let mut doc = doc_with("entry", "milk");
+        let filter = [1, 8, 65, 0];
+        let start = [0x42, 0, 0, 1, 0, filter.len() as u8];
+        let bytes = [&start[..], &filter, &[0]].concat();
+        let refused = SyncSession::new().receive(&mut doc, Frame::Message(bytes));
+        assert!(matches!(refused, Err(SyncError::InvalidMessage(_))));
     }
 
     #[test]
