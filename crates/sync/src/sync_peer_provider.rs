@@ -52,10 +52,9 @@ pub struct NotReachable;
 /// What an exchange with another device brought.
 #[derive(Debug, Default)]
 pub struct ExchangedAreas {
-    /// The areas the other device changed.
+    /// The areas the other device changed. If its history contradicts the own
+    /// one, this is its version alone.
     pub changed: Vec<KeyedArea>,
-    /// The other version of each area whose history contradicts the own one.
-    pub contradicting: Vec<KeyedArea>,
 }
 
 /// A device that wants to sync. Nothing was exchanged yet; dropping it turns
@@ -389,14 +388,12 @@ async fn sync_each(
         let document = Mutex::new(own.clone());
         let outcome = sync_over(&document, role, SyncSession::new(), receive, send).await?;
         let is_split = agree_on_split(outcome.is_split, receive, send).await?;
-        if is_split {
-            let document = exchange_whole(role, own, may_go_on, receive, send).await?;
-            exchanged.contradicting.push(KeyedArea {
-                document: AreaDocument { area_id, document },
-                key,
-            });
-        } else if outcome.changed {
-            let document = into_document(document);
+        let received = if is_split {
+            Some(exchange_whole(role, own, may_go_on, receive, send).await?)
+        } else {
+            outcome.changed.then(|| into_document(document))
+        };
+        if let Some(document) = received {
             exchanged.changed.push(KeyedArea {
                 document: AreaDocument { area_id, document },
                 key,
@@ -698,16 +695,15 @@ mod tests {
         let received = pair.exchange(&areas);
         let (_, sent) = pair.answered();
         for (side, own, other) in [(&received, "milk", "bread"), (&sent, "bread", "milk")] {
-            assert_eq!(side.changed.len(), 4);
+            assert_eq!(area_ids(&side.changed), area_ids(&areas));
             for area in &side.changed {
-                assert!(has_note(area, "diary") && has_note(area, "letter"));
+                if area.document.area_id == split {
+                    assert!(has_note(area, "common") && has_note(area, other));
+                    assert!(!has_note(area, own));
+                } else {
+                    assert!(has_note(area, "diary") && has_note(area, "letter"));
+                }
             }
-            let [area] = &side.contradicting[..] else {
-                panic!("one area is split");
-            };
-            assert_eq!(area.document.area_id, split);
-            assert!(has_note(area, "common") && has_note(area, other));
-            assert!(!has_note(area, own));
         }
     }
 
