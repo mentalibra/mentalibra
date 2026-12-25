@@ -112,7 +112,7 @@ impl Entries {
     }
 
     fn insert(&mut self, index: usize) {
-        self.grow(index / 64 + 1);
+        self.grow((index + 1).div_ceil(64));
         self.0[index / 64] |= 1 << (index % 64);
     }
 
