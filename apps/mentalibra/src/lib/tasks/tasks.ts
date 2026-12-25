@@ -1,6 +1,7 @@
 /** Calls of the task interactions and what the page makes of them. */
 import { invoke } from "@tauri-apps/api/core";
 import type { Locale, MessageKey } from "../i18n.ts";
+import type { ListKey } from "../lists/lists.ts";
 import type { Rhythm } from "./rhythm.ts";
 
 export const taskFilters = ["Mine", "All", "Private", "Done"] as const;
@@ -47,6 +48,8 @@ export type TaskRow = {
   assignee_name: string | null;
   person_names: string[];
   has_unreadable_due: boolean;
+  /** The list it comes from. */
+  list: { key: ListKey; name: string } | null;
   /** Only for what was done. */
   completion: {
     /** Like 2026-12-24. */

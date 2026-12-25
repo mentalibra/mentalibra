@@ -20,9 +20,10 @@
 
   h1 {
     font-weight: 600;
-    font-size: 1.75rem;
+    font-size: min(1.75rem, 9vw);
     line-height: 1.25;
     margin: 0 0 0.5rem;
+    overflow-wrap: anywhere;
     /* Room for the actions of the app frame, if there is one. */
     padding-right: var(--actions-width, 0);
   }
@@ -36,6 +37,8 @@
     font-weight: 600;
     min-height: var(--touch-size);
     margin: 1.75rem 0.75rem 0 0;
+    max-width: calc(100% - 0.75rem);
+    overflow-wrap: anywhere;
     padding: 0.6rem 1.4rem;
     border: 0;
     border-radius: var(--radius);

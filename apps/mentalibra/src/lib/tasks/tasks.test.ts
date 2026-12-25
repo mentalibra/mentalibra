@@ -33,6 +33,7 @@ const row = (title: string, group: TaskGroup, is_private = false): TaskRow => ({
   person_names: [],
   has_unreadable_due: false,
   completion: null,
+  list: null,
 });
 
 describe("suggestAssignee", () => {

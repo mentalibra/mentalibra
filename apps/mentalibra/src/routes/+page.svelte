@@ -29,17 +29,34 @@
   import VaultPage from "#lib/household/VaultPage.svelte";
   import { lockVault } from "#lib/household/vault-area.svelte.ts";
   import { VAULT_IDLE_MILLIS } from "#lib/household/vault.ts";
+  import ListsPage from "#lib/lists/ListsPage.svelte";
+  import type { ListKey } from "#lib/lists/lists.ts";
+  import type { TaskFilter } from "#lib/tasks/tasks.ts";
   import TasksPage from "#lib/tasks/TasksPage.svelte";
 
   const page = $derived(current.page);
   const canGoBack = $derived(pageBefore(page.name) !== null);
 
+  /** What the page begins with, if a link led there. */
+  let linked = $state.raw<{
+    list?: ListKey;
+    task?: { taskId: string; filter: TaskFilter };
+  }>({});
+
   /** Leaves the household as it is. Does nothing without one. */
   function openFramed(name: FramedPageName) {
     if (name === current.page.name || !mayLeave(leaving)) return;
+    linked = {};
     if ("household" in current.page) {
       current.page = { name, household: current.page.household };
     }
+  }
+
+  /** Opens another page at something certain. */
+  function follow(name: FramedPageName, target: typeof linked) {
+    if (!mayLeave(leaving)) return;
+    openFramed(name);
+    linked = target;
   }
 
   // The back button of Android. Without a listener it leaves the app.
@@ -134,11 +151,20 @@
     {#if page.name === "today"}
       <TodayPage household={page.household} />
     {:else if page.name === "tasks"}
-      <TasksPage household={page.household} />
+      <TasksPage
+        household={page.household}
+        begin={linked.task}
+        onopenlist={(list) => follow("lists", { list })}
+      />
     {:else if page.name === "calendar"}
       <EmptyPage title="calendarTitle" />
     {:else if page.name === "lists"}
-      <EmptyPage title="listsTitle" />
+      <ListsPage
+        household={page.household}
+        begin={linked.list}
+        onopentask={(taskId, filter) =>
+          follow("tasks", { task: { taskId, filter } })}
+      />
     {:else if page.name === "more"}
       <MorePage onopen={openFramed} />
     {:else if page.name === "household"}
