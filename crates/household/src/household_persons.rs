@@ -44,6 +44,16 @@ impl HouseholdPersons {
         PersonDocumentMapper::find(&family.document, person_id)
     }
 
+    /// Whoever uses this device.
+    ///
+    /// # Panics
+    /// If the household does not know this device. It cannot be open then.
+    pub fn find_own(&self) -> MemberId {
+        let device_id = self.session.read_locked_keyring().device_id;
+        HouseholdMembers::find_own(&self.session.read_known_devices().access, device_id)
+            .expect("an open household knows this device")
+    }
+
     /// Everybody a task can be for, in the order the pages show them.
     ///
     /// # Panics

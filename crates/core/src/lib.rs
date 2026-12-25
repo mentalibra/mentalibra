@@ -35,6 +35,8 @@ pub mod task_document_mapper;
 pub mod task_draft;
 pub mod task_entries;
 pub mod task_factory;
+pub mod task_occurrence;
+pub mod task_occurrences;
 pub mod task_rules;
 pub mod time_zone_conversion;
 pub mod visibility;

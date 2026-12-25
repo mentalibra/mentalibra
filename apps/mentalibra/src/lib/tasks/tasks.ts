@@ -1,0 +1,113 @@
+/** Calls of the task interactions and what the page makes of them. */
+import { invoke } from "@tauri-apps/api/core";
+import type { Locale, MessageKey } from "../i18n.ts";
+
+export const taskFilters = ["Mine", "All", "Private"] as const;
+
+export type TaskFilter = (typeof taskFilters)[number];
+
+/** In the order the page shows them. */
+export const taskGroups = [
+  "StillOpen",
+  "Today",
+  "ThisWeek",
+  "Later",
+  "WithoutDate",
+] as const;
+
+export type TaskGroup = (typeof taskGroups)[number];
+
+export type PersonName = {
+  person_id: string;
+  name: string;
+  is_member: boolean;
+  is_me: boolean;
+};
+
+export type TaskRow = {
+  task_id: string;
+  title: string;
+  is_private: boolean;
+  group: TaskGroup;
+  /** Like 2026-12-24. */
+  date: string | null;
+  /** Like 17:30:00. */
+  time: string | null;
+  assignee_name: string | null;
+  person_names: string[];
+  has_unreadable_due: boolean;
+};
+
+export type TasksSummary = {
+  filter: TaskFilter;
+  rows: TaskRow[];
+  persons: PersonName[];
+  is_private_area_open: boolean;
+};
+
+export type TaskInput = {
+  title: string;
+  visibility: "Shared" | "Private";
+  assignee: string | null;
+  person_ids: string[];
+  due: { date: string; time: string | null } | null;
+};
+
+export type TaskProblem = "TitleMissing" | "TitleTooLong";
+
+export type CreateTaskOutcome =
+  | { kind: "Saved" }
+  | { kind: "Invalid"; value: TaskProblem }
+  | { kind: "PrivateAreaLocked" };
+
+export const filterLabels: Record<TaskFilter, MessageKey> = {
+  Mine: "filterMine",
+  All: "filterAll",
+  Private: "filterPrivate",
+};
+
+export const groupLabels: Record<TaskGroup, MessageKey> = {
+  StillOpen: "groupStillOpen",
+  Today: "groupToday",
+  ThisWeek: "groupThisWeek",
+  Later: "groupLater",
+  WithoutDate: "groupWithoutDate",
+};
+
+export const showTasks = (filter: TaskFilter) =>
+  invoke<TasksSummary>("show_tasks", { filter });
+
+/** Rejects if the task could not be saved. */
+export const createTask = (input: TaskInput) =>
+  invoke<CreateTaskOutcome>("create_task", { input });
+
+/**
+ * The groups that have rows. Private rows disappear the moment the private
+ * area is locked, before anything is read again.
+ */
+export function groupRows(rows: TaskRow[], privateOpen: boolean) {
+  const visible = rows.filter((row) => privateOpen || !row.is_private);
+  return taskGroups
+    .map((group) => ({
+      group,
+      rows: visible.filter((row) => row.group === group),
+    }))
+    .filter(({ rows }) => rows.length > 0);
+}
+
+/** Day and time as the language writes them, with the year if it is another. */
+export function dueText(
+  locale: Locale,
+  { date, time }: Pick<TaskRow, "date" | "time">,
+  now: Date,
+): string | null {
+  if (date === null) return null;
+  const at = new Date(`${date}T${time ?? "00:00:00"}`);
+  return new Intl.DateTimeFormat(locale, {
+    weekday: "short",
+    day: "numeric",
+    month: "short",
+    ...(at.getFullYear() === now.getFullYear() ? {} : { year: "numeric" }),
+    ...(time === null ? {} : { hour: "2-digit", minute: "2-digit" }),
+  }).format(at);
+}

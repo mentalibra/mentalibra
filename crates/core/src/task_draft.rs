@@ -1,7 +1,7 @@
 //! What the user typed about a task: plain data without behaviour.
 
 use jiff::civil::{Date, Time};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{household::MemberId, task::Task, visibility::Visibility};
 
@@ -18,7 +18,7 @@ pub struct TaskDraft {
 }
 
 /// When a task is due, in the time zone of the device.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub struct TaskDueDraft {
     pub date: Date,
     pub time: Option<Time>,

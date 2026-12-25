@@ -3,7 +3,7 @@
 use std::iter;
 
 use mentalibra_core::{
-    household::{AreaId, MemberId, NewHouseholdIds},
+    household::{AreaId, MemberId, NewHouseholdIds, TaskId},
     log_identifiers::LogIdentifiers,
 };
 
@@ -76,6 +76,11 @@ impl SecretProvider {
     /// Names a cared-for person.
     pub fn draw_person_id() -> MemberId {
         MemberId::from_bytes(draw_bytes())
+    }
+
+    /// Names a task.
+    pub fn draw_task_id() -> TaskId {
+        TaskId::from_bytes(draw_bytes())
     }
 
     /// A new salt with the current cost of guessing a PIN.

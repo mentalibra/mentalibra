@@ -14,6 +14,7 @@ mod scan_spike;
 mod setup;
 mod sync;
 mod sync_spike;
+mod tasks;
 mod vault;
 mod wake_spike;
 
@@ -82,6 +83,8 @@ pub fn run() {
             sync_spike::sync_spike_status,
             sync_spike::sync_spike_set_entry,
             sync_spike::sync_spike_sync,
+            tasks::create_task,
+            tasks::show_tasks,
             vault::lock_vault,
             vault::open_vault,
             vault::set_up_vault,

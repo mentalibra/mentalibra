@@ -1,7 +1,11 @@
 //! Data the pages show: plain data without behaviour.
 
-use jiff::civil::Date;
-use mentalibra_core::household::{CodeLine, Timestamp};
+use jiff::civil::{Date, Time};
+use mentalibra_core::{
+    household::{CodeLine, Timestamp},
+    task_draft::TaskDueDraft,
+    visibility::Visibility,
+};
 use serde::{Deserialize, Serialize};
 
 /// What the pages show about a household.
@@ -49,6 +53,64 @@ pub struct PersonName {
     pub is_member: bool,
     /// Whoever uses this device.
     pub is_me: bool,
+}
+
+/// A task as it was typed, with the identifiers the page was given.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct TaskInput {
+    pub title: String,
+    pub visibility: Visibility,
+    pub assignee: Option<String>,
+    pub person_ids: Vec<String>,
+    pub due: Option<TaskDueDraft>,
+}
+
+/// Which tasks the page shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TaskFilter {
+    /// Those I take care of.
+    Mine,
+    All,
+    Private,
+}
+
+/// When a task is due, seen from today.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum TaskGroup {
+    /// Due before today. The app does not call it late.
+    StillOpen,
+    Today,
+    ThisWeek,
+    Later,
+    WithoutDate,
+}
+
+/// A task as the page shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TaskRow {
+    /// Hexadecimal.
+    pub task_id: String,
+    pub title: String,
+    pub is_private: bool,
+    pub group: TaskGroup,
+    /// On the clock of this device.
+    pub date: Option<Date>,
+    pub time: Option<Time>,
+    /// Missing while nobody of the household takes care of it.
+    pub assignee_name: Option<String>,
+    /// Whom it is for.
+    pub person_names: Vec<String>,
+    /// Another app wrote a due date that this one cannot read.
+    pub has_unreadable_due: bool,
+}
+
+/// The tasks that match a filter, and what a new one needs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TasksSummary {
+    pub filter: TaskFilter,
+    pub rows: Vec<TaskRow>,
+    pub persons: Vec<PersonName>,
+    pub is_private_area_open: bool,
 }
 
 /// One device of the household as the device page shows it.
