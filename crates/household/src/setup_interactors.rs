@@ -459,10 +459,11 @@ pub(crate) mod test_data {
 
     /// The first device of a household and what it wrote.
     pub fn founding_log() -> (DeviceSecrets, DeviceLog) {
-        let secrets = SecretProvider::draw_device_secrets();
+        let drawn = SecretProvider::draw_new_household_keys();
+        let secrets = drawn.device_secrets;
         let now = Timestamp { unix_millis: 1 };
         let keys = secrets.public_keys();
-        let entry = LogEntryFactory::create_founding("Phone", keys, [4; 32], now);
+        let entry = LogEntryFactory::create_founding("Phone", keys, drawn.founding_nonce, now);
         let entry = MessageSigner::sign_entry(&entry, &secrets.endpoint).unwrap();
         let log = DeviceLog {
             household_anchor: entry.entry_id,

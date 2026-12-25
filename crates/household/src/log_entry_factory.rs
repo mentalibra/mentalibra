@@ -135,7 +135,8 @@ mod tests {
     const NOW: Timestamp = Timestamp { unix_millis: 5 };
 
     fn founded(secrets: &DeviceSecrets) -> DeviceLog {
-        let entry = LogEntryFactory::create_founding("Phone", secrets.public_keys(), [4; 32], NOW);
+        let nonce = SecretProvider::draw_new_household_keys().founding_nonce;
+        let entry = LogEntryFactory::create_founding("Phone", secrets.public_keys(), nonce, NOW);
         let entry = MessageSigner::sign_entry(&entry, &secrets.endpoint).unwrap();
         let log = DeviceLog {
             household_anchor: entry.entry_id,
