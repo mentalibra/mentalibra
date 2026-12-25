@@ -87,6 +87,8 @@ pub fn run() {
             tasks::create_task,
             tasks::delete_task,
             tasks::reopen_task,
+            tasks::assign_task,
+            tasks::edit_task,
             tasks::restore_task,
             tasks::show_tasks,
             vault::lock_vault,

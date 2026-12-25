@@ -1,5 +1,7 @@
 //! Everybody the household is about: its members and whoever they care for.
 
+use std::collections::BTreeSet;
+
 use mentalibra_core::{
     household::MemberId, household_document_mapper::HouseholdDocumentMapper,
     person::CaredForPerson, person_document_mapper::PersonDocumentMapper,
@@ -66,5 +68,17 @@ impl HouseholdPersons {
             &PersonDocumentMapper::list_cared_for_persons(&family.document),
             self.session.read_locked_keyring().device_id,
         )
+    }
+
+    /// The members except whoever uses this device, by their devices: nobody
+    /// can change those in the family area.
+    ///
+    /// # Panics
+    /// If the household does not know this device. It cannot be open then.
+    pub fn list_other_members(&self) -> BTreeSet<MemberId> {
+        let me = self.find_own();
+        let devices = self.session.read_known_devices().access.devices.into_iter();
+        let members = devices.map(|device| device.member_id);
+        members.filter(|&member_id| member_id != me).collect()
     }
 }

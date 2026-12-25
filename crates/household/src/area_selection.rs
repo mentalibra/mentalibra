@@ -6,7 +6,7 @@ use mentalibra_store::keys::{KeyedArea, Keyring};
 use crate::session::OpenHousehold;
 
 /// An open area and who sees what is in it.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct VisibleArea {
     pub area: KeyedArea,
     pub visibility: Visibility,

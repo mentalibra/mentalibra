@@ -35,12 +35,21 @@ impl TaskOccurrences {
         let local_due = due
             .zip(current)
             .map(|(due, current)| find_local_due(due, current.date, local_time));
+        let undated = entry.task.open_number.unwrap_or(1);
+        let first_open = due.map_or(undated, |due| due.number);
+        let done = last.filter(|last| last.number >= first_open);
+        let undated = done.map_or(first_open, |done| done.number);
+        let number = current.map_or(undated, |current| current.number);
+        let substitute = entry.task.substitute;
+        let substitute = substitute.filter(|substitute| substitute.number == number);
         TaskOccurrence {
-            number: current.map_or(last.map_or(1, |last| last.number), |current| current.number),
+            number,
+            assignee: substitute.map_or(entry.task.assignee, |substitute| substitute.assignee),
+            is_substituted: substitute.is_some(),
             date: current.map(|current| current.date),
             due: local_due,
-            is_done: current.map_or(last.is_some(), |current| current.is_done),
-            can_reopen: CompletionRules::can_reopen(due, last),
+            is_done: current.map_or(done.is_some(), |current| current.is_done),
+            can_reopen: CompletionRules::can_reopen(first_open, last),
             completions,
             entry,
         }
@@ -64,8 +73,8 @@ mod tests {
 
     use super::*;
     use crate::{
-        household::Timestamp,
-        task::{DueTime, test_data::once},
+        household::{MemberId, Timestamp},
+        task::{DueTime, Substitute, test_data::once},
         task_draft::test_data::task_entry,
         visibility::Visibility,
     };
@@ -119,5 +128,26 @@ mod tests {
         };
         let entry = task_entry(1, Visibility::Shared);
         assert_eq!(TaskOccurrences::find(entry, &local_time).due, None);
+    }
+
+    #[test]
+    fn a_substitute_takes_care_of_one_occurrence_only() {
+        let [alex, robin] = [1, 2].map(|id| MemberId::from_bytes([id; 16]));
+        let local_time = LocalTime {
+            now: Timestamp { unix_millis: 0 },
+            today: date(2026, 12, 24),
+            time_zone: "UTC".into(),
+        };
+        for (number, assignee, is_substituted) in [(1, robin, true), (2, alex, false)] {
+            let mut entry = task_entry(1, Visibility::Shared);
+            entry.task.assignee = Some(alex);
+            entry.task.substitute = Some(Substitute {
+                number,
+                assignee: Some(robin),
+            });
+            let found = TaskOccurrences::find(entry, &local_time);
+            assert_eq!(found.assignee, Some(assignee));
+            assert_eq!(found.is_substituted, is_substituted);
+        }
     }
 }

@@ -13,14 +13,29 @@ pub struct Task {
     pub title: String,
     /// The member who takes care of it. Missing while nobody does.
     pub assignee: Option<MemberId>,
+    /// Who takes care of a single occurrence instead.
+    pub substitute: Option<Substitute>,
     /// Whom the task is for: members and cared-for persons.
     pub person_ids: BTreeSet<MemberId>,
     pub due: Option<TaskDue>,
+    /// Which occurrence is next while the task has no date, if it had others
+    /// before. Otherwise the first one.
+    pub open_number: Option<u32>,
     /// What was done of it, by any device, ordered by number and device.
     pub completions: Vec<Completion>,
     pub created_at: Timestamp,
     /// Set while the task is in the trash.
     pub trashed_at: Option<Timestamp>,
+}
+
+/// Who takes care of one occurrence. After that the assignee of the task
+/// does again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Substitute {
+    /// The occurrence, counted from 1.
+    pub number: u32,
+    /// Missing while nobody has taken it on.
+    pub assignee: Option<MemberId>,
 }
 
 /// When a task is due, and whether it comes back.

@@ -3,7 +3,11 @@
 use jiff::civil::{Date, Time};
 use serde::{Deserialize, Serialize};
 
-use crate::{household::MemberId, task::Task, visibility::Visibility};
+use crate::{
+    household::MemberId,
+    task::{Rhythm, Task},
+    visibility::Visibility,
+};
 
 /// A task as it was typed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,10 +22,62 @@ pub struct TaskDraft {
 }
 
 /// When a task is due, in the time zone of the device.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskDueDraft {
     pub date: Date,
     pub time: Option<Time>,
+    pub rhythm: Option<RhythmDraft>,
+}
+
+/// How a task comes back: every so many days, weeks, months or years.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RhythmDraft {
+    pub every: u16,
+    pub rhythm: Rhythm,
+}
+
+/// What was changed about a task on its form.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskEdit {
+    /// The occurrence the form showed.
+    pub number: u32,
+    /// As the form showed it. Only what differs from it is changed.
+    pub before: TaskDraft,
+    pub after: TaskDraft,
+}
+
+/// What is left to do about an edit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditStep {
+    Apply,
+    /// An earlier try got that far. Applying it again would undo what
+    /// happened since.
+    AlreadyDone,
+}
+
+/// Why a change is not made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditProblem {
+    Invalid(TaskProblem),
+    /// The task is no longer as the form showed it.
+    OutOfDate,
+}
+
+/// Who is to take care of a task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TaskAssignment {
+    /// The occurrence the page showed.
+    pub number: u32,
+    /// Missing if nobody has taken it on.
+    pub assignee: Option<MemberId>,
+    pub scope: AssignmentScope,
+}
+
+/// How long somebody takes care of a recurring task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub enum AssignmentScope {
+    OnlyThisTime,
+    FromNowOn,
 }
 
 /// Why a task cannot be saved with this input.
@@ -29,6 +85,16 @@ pub struct TaskDueDraft {
 pub enum TaskProblem {
     TitleMissing,
     TitleTooLong,
+    /// It would disappear for that person without a word.
+    AssignedToSomeoneElse,
+    /// The family would get the task without its date.
+    DateUnreadable,
+    /// A weekly rhythm without a weekday.
+    NoWeekday,
+    /// Every zero or far too many days, weeks, months or years.
+    EveryOutOfRange,
+    /// The first date would be after the last one the calendar knows.
+    DateOutOfRange,
 }
 
 /// A task and the kind of area it is kept in.
@@ -59,6 +125,8 @@ pub(crate) mod test_data {
                 completions: Vec::new(),
                 created_at: Timestamp { unix_millis: 7 },
                 trashed_at: None,
+                substitute: None,
+                open_number: None,
             },
             visibility,
             has_unreadable_due: false,

@@ -3,7 +3,7 @@
 use jiff::civil::{Date, Time};
 use mentalibra_core::{
     household::{CodeLine, Timestamp},
-    task_draft::TaskDueDraft,
+    task_draft::AssignmentScope,
     visibility::Visibility,
 };
 use serde::{Deserialize, Serialize};
@@ -56,13 +56,67 @@ pub struct PersonName {
 }
 
 /// A task as it was typed, with the identifiers the page was given.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskInput {
     pub title: String,
     pub visibility: Visibility,
     pub assignee: Option<String>,
     pub person_ids: Vec<String>,
-    pub due: Option<TaskDueDraft>,
+    pub due: Option<DueInput>,
+}
+
+/// One occurrence of a task as the page shows it. The page hands it back, so
+/// that a tap never reaches another one.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct OccurrenceKey {
+    /// Hexadecimal.
+    pub task_id: String,
+    pub number: u32,
+    pub is_private: bool,
+}
+
+/// When a task is due, on the clock of this device.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DueInput {
+    pub date: Date,
+    pub time: Option<Time>,
+    pub rhythm: Option<RhythmInput>,
+}
+
+/// How a task comes back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RhythmInput {
+    pub every: u16,
+    pub unit: RhythmUnit,
+    /// Only for weeks, 1 for Monday, in order.
+    pub weekdays: Vec<i8>,
+}
+
+/// What a rhythm counts in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RhythmUnit {
+    Days,
+    Weeks,
+    Months,
+    Years,
+}
+
+/// What was changed on the form of a task.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct TaskEditInput {
+    pub key: OccurrenceKey,
+    /// The draft the row came with.
+    pub before: TaskInput,
+    pub after: TaskInput,
+}
+
+/// Who is to take care of a task.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct AssignmentInput {
+    pub key: OccurrenceKey,
+    /// Missing if nobody has taken it on.
+    pub assignee: Option<String>,
+    pub scope: AssignmentScope,
 }
 
 /// Which tasks the page shows.
@@ -102,8 +156,15 @@ pub struct TaskRow {
     /// On the clock of this device.
     pub date: Option<Date>,
     pub time: Option<Time>,
+    /// Hexadecimal. Whoever takes care of this occurrence.
+    pub assignee: Option<String>,
+    /// Somebody other than usual takes care of it, only this time.
+    pub is_substituted: bool,
+    pub is_recurring: bool,
     /// Missing while nobody of the household takes care of it.
     pub assignee_name: Option<String>,
+    /// What the form begins with to edit the task.
+    pub draft: TaskInput,
     /// Whom it is for.
     pub person_names: Vec<String>,
     /// Another app wrote a due date that this one cannot read.

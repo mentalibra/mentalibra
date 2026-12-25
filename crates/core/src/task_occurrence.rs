@@ -2,7 +2,7 @@
 
 use jiff::civil::{Date, Time};
 
-use crate::{task::Completion, task_draft::TaskEntry};
+use crate::{household::MemberId, task::Completion, task_draft::TaskEntry};
 
 /// The occurrence of a task that is up now.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -13,6 +13,10 @@ pub struct TaskOccurrence {
     /// Where the task is due, not converted to this device.
     pub date: Option<Date>,
     pub due: Option<LocalDue>,
+    /// Whoever takes care of this one.
+    pub assignee: Option<MemberId>,
+    /// Somebody other than usual does, only this time.
+    pub is_substituted: bool,
     /// It was the last one.
     pub is_done: bool,
     /// The one that counts for each occurrence done so far, oldest first.

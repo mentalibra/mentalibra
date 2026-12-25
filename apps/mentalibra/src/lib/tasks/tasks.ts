@@ -1,6 +1,7 @@
 /** Calls of the task interactions and what the page makes of them. */
 import { invoke } from "@tauri-apps/api/core";
 import type { Locale, MessageKey } from "../i18n.ts";
+import type { Rhythm } from "./rhythm.ts";
 
 export const taskFilters = ["Mine", "All", "Private", "Done"] as const;
 
@@ -36,6 +37,13 @@ export type TaskRow = {
   date: string | null;
   /** Like 17:30:00. */
   time: string | null;
+  /** Who takes care of this occurrence. */
+  assignee: string | null;
+  /** Somebody other than usual does, only this time. */
+  is_substituted: boolean;
+  is_recurring: boolean;
+  /** What the form begins with. */
+  draft: TaskInput;
   assignee_name: string | null;
   person_names: string[];
   has_unreadable_due: boolean;
@@ -60,15 +68,26 @@ export type TaskInput = {
   visibility: "Shared" | "Private";
   assignee: string | null;
   person_ids: string[];
-  due: { date: string; time: string | null } | null;
+  due: { date: string; time: string | null; rhythm: Rhythm | null } | null;
 };
 
-export type TaskProblem = "TitleMissing" | "TitleTooLong";
+export type AssignmentScope = "OnlyThisTime" | "FromNowOn";
+
+export type TaskProblem =
+  | "TitleMissing"
+  | "TitleTooLong"
+  | "AssignedToSomeoneElse"
+  | "DateUnreadable"
+  | "NoWeekday"
+  | "EveryOutOfRange"
+  | "DateOutOfRange";
 
 export type CreateTaskOutcome =
   | { kind: "Saved" }
   | { kind: "Invalid"; value: TaskProblem }
   | { kind: "PrivateAreaLocked" };
+
+export type EditTaskOutcome = CreateTaskOutcome | { kind: "Missing" };
 
 /** Missing: gone, private and locked by now, or no longer as shown. */
 export type ChangeTaskOutcome = "Saved" | "Missing";
@@ -88,6 +107,14 @@ export const groupLabels: Record<TaskGroup, MessageKey> = {
   WithoutDate: "groupWithoutDate",
 };
 
+/** What the time field has, which knows no seconds. */
+export const fieldTime = (time: string | null | undefined) =>
+  time?.slice(0, 5) ?? "";
+
+/** Whoever leaves the field alone changes nothing, not even the seconds. */
+export const typedTime = (field: string, before: string | null | undefined) =>
+  before && field === fieldTime(before) ? before : field || null;
+
 export const showTasks = (filter: TaskFilter) =>
   invoke<TasksSummary>("show_tasks", { filter });
 
@@ -95,21 +122,72 @@ export const showTasks = (filter: TaskFilter) =>
 export const createTask = (input: TaskInput) =>
   invoke<CreateTaskOutcome>("create_task", { input });
 
-/** Rejects if the change could not be saved. */
-export const deleteTask = (taskId: string) =>
-  invoke<ChangeTaskOutcome>("delete_task", { taskId });
+/** What the form of a new task begins with. */
+export const newDraft = (
+  persons: PersonName[],
+  visibility: TaskInput["visibility"],
+): TaskInput => ({
+  title: "",
+  visibility,
+  assignee: persons.find((person) => person.is_me)?.person_id ?? null,
+  person_ids: [],
+  due: null,
+});
+
+/** What the app needs to find exactly this row again. */
+const keyOf = ({ task_id, number, is_private }: TaskRow) => ({
+  task_id,
+  number,
+  is_private,
+});
 
 /** Rejects if the change could not be saved. */
-export const restoreTask = (taskId: string) =>
-  invoke<ChangeTaskOutcome>("restore_task", { taskId });
+export const editTask = (row: TaskRow, before: TaskInput, after: TaskInput) =>
+  invoke<EditTaskOutcome>("edit_task", {
+    input: { key: keyOf(row), before, after },
+  });
 
 /** Rejects if the change could not be saved. */
-export const completeTask = ({ task_id, number }: TaskRow) =>
-  invoke<ChangeTaskOutcome>("complete_task", { taskId: task_id, number });
+export const deleteTask = (row: TaskRow) =>
+  invoke<ChangeTaskOutcome>("delete_task", { key: keyOf(row) });
 
 /** Rejects if the change could not be saved. */
-export const reopenTask = ({ task_id, number }: TaskRow) =>
-  invoke<ChangeTaskOutcome>("reopen_task", { taskId: task_id, number });
+export const restoreTask = (row: TaskRow) =>
+  invoke<ChangeTaskOutcome>("restore_task", { key: keyOf(row) });
+
+/** Rejects if the change could not be saved. */
+export const completeTask = (row: TaskRow) =>
+  invoke<ChangeTaskOutcome>("complete_task", { key: keyOf(row) });
+
+/** Rejects if the change could not be saved. */
+export const reopenTask = (row: TaskRow) =>
+  invoke<ChangeTaskOutcome>("reopen_task", { key: keyOf(row) });
+
+/** Rejects if the change could not be saved. */
+export const assignTask = (
+  row: TaskRow,
+  assignee: string | null,
+  scope: AssignmentScope,
+) =>
+  invoke<ChangeTaskOutcome>("assign_task", {
+    input: { key: keyOf(row), assignee, scope },
+  });
+
+/**
+ * Whoever opens the form for a task of somebody else mostly wants to take it
+ * on. With an own one, the other member is the likely choice if there is
+ * exactly one.
+ */
+export function suggestAssignee(
+  row: Pick<TaskRow, "assignee">,
+  persons: PersonName[],
+): string {
+  const members = persons.filter((person) => person.is_member);
+  const me = members.find((person) => person.is_me)?.person_id ?? "";
+  if (row.assignee !== me) return me;
+  const others = members.filter((person) => !person.is_me);
+  return others.length === 1 ? others[0].person_id : me;
+}
 
 /** Tells occurrences of the same task apart. */
 export const rowKey = (row: TaskRow) => `${row.task_id}:${row.number}`;

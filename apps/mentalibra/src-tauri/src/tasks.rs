@@ -1,8 +1,8 @@
 //! Commands behind the task page. They only call the interactors.
 
 use mentalibra_household::{
-    dialog::{TaskFilter, TaskInput, TasksSummary},
-    household_tasks::ChangeTaskOutcome,
+    dialog::{AssignmentInput, OccurrenceKey, TaskEditInput, TaskFilter, TaskInput, TasksSummary},
+    household_tasks::{ChangeTaskOutcome, EditTaskOutcome},
     task_interactors::CreateTaskOutcome,
 };
 use tauri::{AppHandle, State};
@@ -33,10 +33,10 @@ pub fn create_task(
 pub fn delete_task(
     app: AppHandle,
     interactors: State<'_, SharedInteractors>,
-    task_id: String,
+    key: OccurrenceKey,
 ) -> Result<ChangeTaskOutcome, String> {
     interactors
-        .run(&app, |interactors| interactors.tasks.delete_task(&task_id))
+        .run(&app, |interactors| interactors.tasks.delete_task(&key))
         .map_err(|error| error.to_string())
 }
 
@@ -44,10 +44,10 @@ pub fn delete_task(
 pub fn restore_task(
     app: AppHandle,
     interactors: State<'_, SharedInteractors>,
-    task_id: String,
+    key: OccurrenceKey,
 ) -> Result<ChangeTaskOutcome, String> {
     interactors
-        .run(&app, |interactors| interactors.tasks.restore_task(&task_id))
+        .run(&app, |interactors| interactors.tasks.restore_task(&key))
         .map_err(|error| error.to_string())
 }
 
@@ -55,13 +55,10 @@ pub fn restore_task(
 pub fn complete_task(
     app: AppHandle,
     interactors: State<'_, SharedInteractors>,
-    task_id: String,
-    number: u32,
+    key: OccurrenceKey,
 ) -> Result<ChangeTaskOutcome, String> {
     interactors
-        .run(&app, |interactors| {
-            interactors.tasks.complete_task(&task_id, number)
-        })
+        .run(&app, |interactors| interactors.tasks.complete_task(&key))
         .map_err(|error| error.to_string())
 }
 
@@ -69,12 +66,31 @@ pub fn complete_task(
 pub fn reopen_task(
     app: AppHandle,
     interactors: State<'_, SharedInteractors>,
-    task_id: String,
-    number: u32,
+    key: OccurrenceKey,
 ) -> Result<ChangeTaskOutcome, String> {
     interactors
-        .run(&app, |interactors| {
-            interactors.tasks.reopen_task(&task_id, number)
-        })
+        .run(&app, |interactors| interactors.tasks.reopen_task(&key))
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(async)]
+pub fn assign_task(
+    app: AppHandle,
+    interactors: State<'_, SharedInteractors>,
+    input: AssignmentInput,
+) -> Result<ChangeTaskOutcome, String> {
+    interactors
+        .run(&app, |interactors| interactors.tasks.assign_task(&input))
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(async)]
+pub fn edit_task(
+    app: AppHandle,
+    interactors: State<'_, SharedInteractors>,
+    input: TaskEditInput,
+) -> Result<EditTaskOutcome, String> {
+    interactors
+        .run(&app, |interactors| interactors.tasks.edit_task(input))
         .map_err(|error| error.to_string())
 }

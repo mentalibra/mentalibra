@@ -3,14 +3,18 @@
 use std::path::Path;
 
 use mentalibra_core::{
-    household::TaskId,
+    due_factory::DueFactory,
+    household::{MemberId, TaskId},
     task::Task,
     task_completions::TaskCompletions,
-    task_draft::{TaskDraft, TaskEntry, TaskProblem},
+    task_draft::{
+        EditProblem, EditStep, TaskAssignment, TaskDraft, TaskEdit, TaskEntry, TaskProblem,
+    },
     task_factory::TaskFactory,
     task_occurrences::TaskOccurrences,
     task_rules::TaskRules,
     task_update::TaskUpdate,
+    visibility::Visibility,
 };
 use mentalibra_store::{
     area_store::AreaStore, household_file_provider::HouseholdFileProvider, save_error::SaveError,
@@ -21,14 +25,17 @@ use serde::Serialize;
 use crate::{
     area_changes::AreaChanges,
     clock_provider::ClockProvider,
-    dialog::{TaskFilter, TaskInput, TasksSummary},
+    dialog::{AssignmentInput, OccurrenceKey, TaskEditInput, TaskFilter, TaskInput, TasksSummary},
     household_persons::HouseholdPersons,
-    household_tasks::{ChangeTaskOutcome, HouseholdTasks, SaveTaskOutcome},
+    household_tasks::{ChangeTaskOutcome, EditTaskOutcome, HouseholdTasks, SaveTaskOutcome},
     session::Session,
     sync_notices::SyncNotices,
     sync_queue::SyncQueue,
     task_overview::TaskOverview,
 };
+
+/// Occurrences are counted from 1.
+const FIRST: u32 = 1;
 
 /// How creating a task ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -68,6 +75,8 @@ impl TaskInteractors {
     /// # Panics
     /// If the household is locked.
     pub fn show_tasks(&self, filter: TaskFilter) -> TasksSummary {
+        // If it fails, the next time tries again.
+        let _ = self.tasks.finish_moves();
         let local_time = ClockProvider::read_local_time();
         let occurrences = TaskOccurrences::list(self.tasks.list(), &local_time);
         let persons = self.persons.list_names();
@@ -86,11 +95,19 @@ impl TaskInteractors {
         if let Err(problem) = TaskRules::check(&draft) {
             return Ok(CreateTaskOutcome::Invalid(problem));
         }
+        let local_time = ClockProvider::read_local_time();
+        let due = draft.due.as_ref();
+        let due = due.map(|due| DueFactory::create(due, FIRST, &local_time));
+        let due = match due.transpose() {
+            Ok(due) => due,
+            Err(problem) => return Ok(CreateTaskOutcome::Invalid(problem.into())),
+        };
         let entry = TaskFactory::create(
             draft,
+            due,
             self.persons.find_own(),
             SecretProvider::draw_task_id(),
-            &ClockProvider::read_local_time(),
+            &local_time,
         );
         Ok(match self.tasks.save(&entry)? {
             SaveTaskOutcome::Saved => CreateTaskOutcome::Saved,
@@ -98,17 +115,48 @@ impl TaskInteractors {
         })
     }
 
-    /// Moves a task to the trash.
-    pub fn delete_task(&self, task_id: &str) -> Result<ChangeTaskOutcome, SaveError> {
+    /// Changes what was changed on the form, and nothing else. If somebody
+    /// else may see the task from now on or nobody else any more, it moves to
+    /// the other area.
+    ///
+    /// # Panics
+    /// If the household is locked.
+    pub fn edit_task(&self, input: TaskEditInput) -> Result<EditTaskOutcome, SaveError> {
+        let TaskEditInput { key, before, after } = input;
+        let Some(task_id) = TaskId::parse(&key.task_id) else {
+            return Ok(EditTaskOutcome::Missing);
+        };
+        let edit = TaskEdit {
+            number: key.number,
+            before: before.into(),
+            after: after.into(),
+        };
         let local_time = ClockProvider::read_local_time();
-        change_task(&self.tasks, task_id, |entry| {
+        let me = self.persons.find_own();
+        let others = self.persons.list_other_members();
+        let visibilities = [edit.before.visibility, edit.after.visibility];
+        self.tasks.edit(task_id, visibilities, |entry| {
+            let occurrence = TaskOccurrences::find(entry, &local_time);
+            let current = TaskInput::from(&occurrence).into();
+            match TaskRules::check_edit(&occurrence, &edit, &current, &others)? {
+                EditStep::Apply => TaskUpdate::apply(&occurrence, &edit, me, &local_time)
+                    .map_err(|problem| EditProblem::Invalid(problem.into())),
+                EditStep::AlreadyDone => Ok(occurrence.entry),
+            }
+        })
+    }
+
+    /// Moves a task to the trash.
+    pub fn delete_task(&self, key: &OccurrenceKey) -> Result<ChangeTaskOutcome, SaveError> {
+        let local_time = ClockProvider::read_local_time();
+        change_task(&self.tasks, key, |entry| {
             Some(TaskUpdate::trash(entry.task, &local_time))
         })
     }
 
     /// Brings a task back from the trash.
-    pub fn restore_task(&self, task_id: &str) -> Result<ChangeTaskOutcome, SaveError> {
-        change_task(&self.tasks, task_id, |entry| {
+    pub fn restore_task(&self, key: &OccurrenceKey) -> Result<ChangeTaskOutcome, SaveError> {
+        change_task(&self.tasks, key, |entry| {
             Some(TaskUpdate::restore(entry.task))
         })
     }
@@ -118,24 +166,41 @@ impl TaskInteractors {
     ///
     /// # Panics
     /// If the household does not know this device. It cannot be open then.
-    pub fn complete_task(
-        &self,
-        task_id: &str,
-        number: u32,
-    ) -> Result<ChangeTaskOutcome, SaveError> {
+    pub fn complete_task(&self, key: &OccurrenceKey) -> Result<ChangeTaskOutcome, SaveError> {
         let local_time = ClockProvider::read_local_time();
         let me = self.persons.find_own();
         let device_id = self.session.read_locked_keyring().device_id;
-        change_task(&self.tasks, task_id, |entry| {
-            TaskCompletions::complete(entry, number, &local_time, me, device_id)
+        change_task(&self.tasks, key, |entry| {
+            TaskCompletions::complete(entry, key.number, &local_time, me, device_id)
         })
     }
 
     /// Takes back that this occurrence was done.
-    pub fn reopen_task(&self, task_id: &str, number: u32) -> Result<ChangeTaskOutcome, SaveError> {
+    pub fn reopen_task(&self, key: &OccurrenceKey) -> Result<ChangeTaskOutcome, SaveError> {
         let local_time = ClockProvider::read_local_time();
-        change_task(&self.tasks, task_id, |entry| {
-            TaskCompletions::reopen(entry, number, &local_time)
+        change_task(&self.tasks, key, |entry| {
+            TaskCompletions::reopen(entry, key.number, &local_time)
+        })
+    }
+
+    /// Hands a shared task to somebody else, or to nobody yet, for this
+    /// occurrence or for good.
+    pub fn assign_task(&self, input: &AssignmentInput) -> Result<ChangeTaskOutcome, SaveError> {
+        let AssignmentInput { key, scope, .. } = input;
+        let assignee = input.assignee.as_deref().map(MemberId::parse);
+        if assignee == Some(None) {
+            return Ok(ChangeTaskOutcome::Missing);
+        }
+        let assignment = TaskAssignment {
+            number: key.number,
+            assignee: assignee.flatten(),
+            scope: *scope,
+        };
+        let local_time = ClockProvider::read_local_time();
+        change_task(&self.tasks, key, |entry| {
+            let occurrence = TaskOccurrences::find(entry, &local_time);
+            TaskRules::can_assign(&occurrence, key.number)
+                .then(|| TaskUpdate::assign(occurrence.entry.task, assignment))
         })
     }
 }
@@ -143,11 +208,16 @@ impl TaskInteractors {
 /// The page hands back what it was given. Anything else is no task.
 fn change_task(
     tasks: &HouseholdTasks,
-    task_id: &str,
+    key: &OccurrenceKey,
     change: impl FnOnce(TaskEntry) -> Option<Task>,
 ) -> Result<ChangeTaskOutcome, SaveError> {
-    match TaskId::parse(task_id) {
-        Some(task_id) => tasks.change(task_id, change),
+    let visibility = if key.is_private {
+        Visibility::Private
+    } else {
+        Visibility::Shared
+    };
+    match TaskId::parse(&key.task_id) {
+        Some(task_id) => tasks.change(task_id, visibility, change),
         None => Ok(ChangeTaskOutcome::Missing),
     }
 }
@@ -160,12 +230,14 @@ mod tests {
     use mentalibra_core::{
         household::Timestamp,
         task::{Recurrence, Rhythm, TaskDue},
-        task_draft::TaskDueDraft,
-        visibility::Visibility,
+        task_draft::AssignmentScope,
     };
 
     use super::*;
-    use crate::{dialog::TaskGroup, setup_interactors::test_data::*};
+    use crate::{
+        dialog::{DueInput, RhythmInput, RhythmUnit, TaskGroup},
+        setup_interactors::test_data::*,
+    };
 
     /// A founded household, open in the session.
     fn founded() -> (TestDevice, Session, TaskInteractors) {
@@ -182,6 +254,14 @@ mod tests {
             SyncNotices::default(),
         );
         (device, session, interactors)
+    }
+
+    fn key(task_id: &str, number: u32) -> OccurrenceKey {
+        OccurrenceKey {
+            task_id: task_id.into(),
+            number,
+            is_private: false,
+        }
     }
 
     fn input(title: &str, visibility: Visibility) -> TaskInput {
@@ -202,9 +282,10 @@ mod tests {
         let typed = TaskInput {
             assignee: Some(me.person_id.clone()),
             person_ids: vec![me.person_id.clone(), "nobody".into()],
-            due: Some(TaskDueDraft {
+            due: Some(DueInput {
                 date: date(9999, 1, 1),
                 time: Some(time(17, 30, 0, 0)),
+                rhythm: None,
             }),
             ..input("  Buy shoes ", Visibility::Shared)
         };
@@ -225,11 +306,17 @@ mod tests {
     #[test]
     fn the_form_of_the_page_is_understood() {
         let typed = r#"{"title":"Buy shoes","visibility":"Shared","assignee":null,
-            "person_ids":[],"due":{"date":"2026-12-24","time":"17:30"}}"#;
+            "person_ids":[],"due":{"date":"2026-12-24","time":"17:30",
+            "rhythm":{"every":2,"unit":"Weeks","weekdays":[1,4]}}}"#;
         let typed: TaskInput = serde_json::from_str(typed).unwrap();
-        let due = TaskDueDraft {
+        let due = DueInput {
             date: date(2026, 12, 24),
             time: Some(time(17, 30, 0, 0)),
+            rhythm: Some(RhythmInput {
+                every: 2,
+                unit: RhythmUnit::Weeks,
+                weekdays: vec![1, 4],
+            }),
         };
         assert_eq!(typed.due, Some(due));
     }
@@ -265,6 +352,189 @@ mod tests {
     }
 
     #[test]
+    fn a_form_that_is_out_of_date_shares_nothing() {
+        let (_device, _session, interactors) = founded();
+        interactors
+            .create_task(input("Buy shoes", Visibility::Private))
+            .unwrap();
+        let row = || interactors.show_tasks(TaskFilter::All).rows.remove(0);
+        let shown = row();
+        let edit = |before: &TaskInput, title: &str, visibility| {
+            let input = TaskEditInput {
+                key: OccurrenceKey {
+                    is_private: true,
+                    ..key(&shown.task_id, 1)
+                },
+                before: before.clone(),
+                after: TaskInput {
+                    visibility,
+                    title: title.into(),
+                    ..before.clone()
+                },
+            };
+            interactors.edit_task(input).unwrap()
+        };
+        // Meanwhile it becomes a secret, on another own device for example.
+        let outcome = edit(&shown.draft, "Buy a present", Visibility::Private);
+        assert_eq!(outcome, EditTaskOutcome::Saved);
+        let outcome = edit(&shown.draft, "Buy shoes", Visibility::Shared);
+        assert_eq!(outcome, EditTaskOutcome::Missing);
+        assert!(row().is_private);
+        // With the present form it works.
+        let outcome = edit(&row().draft, "Go to town", Visibility::Shared);
+        assert_eq!(outcome, EditTaskOutcome::Saved);
+        assert!(!row().is_private);
+    }
+
+    #[test]
+    fn sharing_again_with_the_same_form_changes_nothing_any_more() {
+        let (_device, _session, interactors) = founded();
+        interactors
+            .create_task(input("Buy shoes", Visibility::Private))
+            .unwrap();
+        let row = || interactors.show_tasks(TaskFilter::All).rows.remove(0);
+        let shown = row();
+        let edit = |before: &TaskInput, title: &str| {
+            interactors
+                .edit_task(TaskEditInput {
+                    key: OccurrenceKey {
+                        is_private: before.visibility == Visibility::Private,
+                        ..key(&shown.task_id, 1)
+                    },
+                    before: before.clone(),
+                    after: input(title, Visibility::Shared),
+                })
+                .unwrap()
+        };
+        // The page hears of the first try only that it failed.
+        for _ in 0..2 {
+            assert_eq!(edit(&shown.draft, "Buy boots"), EditTaskOutcome::Saved);
+            assert_eq!(row().title, "Buy boots");
+        }
+        let renamed = edit(&row().draft, "Buy sandals");
+        assert_eq!(renamed, EditTaskOutcome::Saved);
+        assert_eq!(edit(&shown.draft, "Buy boots"), EditTaskOutcome::Missing);
+        assert_eq!(row().title, "Buy sandals");
+    }
+
+    #[test]
+    fn sharing_again_keeps_who_does_it_instead_by_now() {
+        let (_device, _session, interactors) = founded();
+        interactors
+            .create_task(input("Buy shoes", Visibility::Private))
+            .unwrap();
+        let row = || interactors.show_tasks(TaskFilter::All).rows.remove(0);
+        let shown = row();
+        let share = || {
+            let edit = TaskEditInput {
+                key: OccurrenceKey {
+                    is_private: true,
+                    ..key(&shown.task_id, 1)
+                },
+                before: shown.draft.clone(),
+                after: input("Buy shoes", Visibility::Shared),
+            };
+            interactors.edit_task(edit).unwrap()
+        };
+        assert_eq!(share(), EditTaskOutcome::Saved);
+        // Usually it is nobody's, but this time somebody takes it on.
+        let assignment = AssignmentInput {
+            key: key(&shown.task_id, 1),
+            assignee: shown.assignee.clone(),
+            scope: AssignmentScope::OnlyThisTime,
+        };
+        interactors.assign_task(&assignment).unwrap();
+        assert!(row().is_substituted);
+        assert_eq!(share(), EditTaskOutcome::Saved);
+        assert!(row().is_substituted);
+    }
+
+    #[test]
+    fn a_task_deleted_meanwhile_is_not_shared() {
+        let (_device, _session, interactors) = founded();
+        interactors
+            .create_task(input("Buy a present", Visibility::Private))
+            .unwrap();
+        let shown = interactors.show_tasks(TaskFilter::All).rows.remove(0);
+        let key = OccurrenceKey {
+            is_private: true,
+            ..key(&shown.task_id, 1)
+        };
+        interactors.delete_task(&key).unwrap();
+        let outcome = interactors.edit_task(TaskEditInput {
+            key,
+            before: shown.draft.clone(),
+            after: TaskInput {
+                visibility: Visibility::Shared,
+                ..shown.draft
+            },
+        });
+        assert_eq!(outcome.unwrap(), EditTaskOutcome::Missing);
+        let trashed = interactors.show_tasks(TaskFilter::Trash).rows;
+        assert!(trashed[0].is_private);
+    }
+
+    #[test]
+    fn an_edited_task_keeps_what_was_not_touched() {
+        let (_device, session, interactors) = founded();
+        let me = interactors.show_tasks(TaskFilter::All).persons.remove(0);
+        let due = DueInput {
+            date: date(9990, 1, 1),
+            time: Some(time(17, 30, 0, 0)),
+            rhythm: None,
+        };
+        let typed = TaskInput {
+            person_ids: vec![me.person_id.clone()],
+            due: Some(due),
+            ..input("Buy shoes", Visibility::Shared)
+        };
+        interactors.create_task(typed.clone()).unwrap();
+        let row = || interactors.show_tasks(TaskFilter::All).rows.remove(0);
+        let before = row();
+        assert_eq!(before.draft, typed);
+        let edit = |after: &TaskInput, is_private| {
+            let input = TaskEditInput {
+                key: OccurrenceKey {
+                    is_private,
+                    ..key(&before.task_id, 1)
+                },
+                before: row().draft,
+                after: after.clone(),
+            };
+            interactors.edit_task(input).unwrap()
+        };
+        let after = TaskInput {
+            title: " Buy a present ".into(),
+            visibility: Visibility::Private,
+            ..typed
+        };
+        assert_eq!(edit(&after, false), EditTaskOutcome::Saved);
+        let moved = row();
+        assert!(moved.is_private);
+        assert_eq!(moved.title, "Buy a present");
+        assert_eq!(moved.assignee, Some(me.person_id));
+        assert_eq!((moved.date, moved.time), (before.date, before.time));
+        assert_eq!(moved.person_names, before.person_names);
+
+        let problem = edit(&input(" ", Visibility::Shared), true);
+        assert_eq!(problem, EditTaskOutcome::Invalid(TaskProblem::TitleMissing));
+        let gone = TaskEditInput {
+            key: key("no id", 1),
+            before: after.clone(),
+            after: after.clone(),
+        };
+        let outcome = interactors.edit_task(gone.clone()).unwrap();
+        assert_eq!(outcome, EditTaskOutcome::Missing);
+        session.forget_private_area();
+        let locked = TaskEditInput {
+            key: key(&before.task_id, 1),
+            ..gone
+        };
+        let outcome = interactors.edit_task(locked).unwrap();
+        assert_eq!(outcome, EditTaskOutcome::PrivateAreaLocked);
+    }
+
+    #[test]
     fn a_deleted_task_can_be_restored() {
         let (_device, _session, interactors) = founded();
         interactors
@@ -273,16 +543,16 @@ mod tests {
         let before = interactors.show_tasks(TaskFilter::All).rows;
         let task_id = &before[0].task_id;
         let saved = ChangeTaskOutcome::Saved;
-        assert_eq!(interactors.delete_task(task_id).unwrap(), saved);
+        assert_eq!(interactors.delete_task(&key(task_id, 1)).unwrap(), saved);
         assert_eq!(interactors.show_tasks(TaskFilter::All).rows, []);
         assert_eq!(interactors.show_tasks(TaskFilter::Trash).rows, before);
-        assert_eq!(interactors.restore_task(task_id).unwrap(), saved);
+        assert_eq!(interactors.restore_task(&key(task_id, 1)).unwrap(), saved);
         assert_eq!(interactors.show_tasks(TaskFilter::Trash).rows, []);
         assert_eq!(interactors.show_tasks(TaskFilter::All).rows, before);
         for unknown in ["no id", &TaskId::from_bytes([1; 16]).to_string()] {
             let missing = ChangeTaskOutcome::Missing;
-            assert_eq!(interactors.delete_task(unknown).unwrap(), missing);
-            assert_eq!(interactors.restore_task(unknown).unwrap(), missing);
+            assert_eq!(interactors.delete_task(&key(unknown, 1)).unwrap(), missing);
+            assert_eq!(interactors.restore_task(&key(unknown, 1)).unwrap(), missing);
         }
     }
 
@@ -295,7 +565,7 @@ mod tests {
         let before = interactors.show_tasks(TaskFilter::All);
         let task_id = &before.rows[0].task_id;
         let saved = ChangeTaskOutcome::Saved;
-        assert_eq!(interactors.complete_task(task_id, 1).unwrap(), saved);
+        assert_eq!(interactors.complete_task(&key(task_id, 1)).unwrap(), saved);
         assert_eq!(interactors.show_tasks(TaskFilter::All).rows, []);
         let done = interactors.show_tasks(TaskFilter::Done).rows;
         let completion = done[0].completion.as_ref().unwrap();
@@ -304,19 +574,24 @@ mod tests {
             completion.completed_by.as_ref(),
             Some(&before.persons[0].name)
         );
-        assert_eq!(interactors.reopen_task(task_id, 1).unwrap(), saved);
+        assert_eq!(interactors.reopen_task(&key(task_id, 1)).unwrap(), saved);
         assert_eq!(interactors.show_tasks(TaskFilter::All), before);
         let missing = ChangeTaskOutcome::Missing;
-        assert_eq!(interactors.reopen_task(task_id, 1).unwrap(), missing);
-        assert_eq!(interactors.complete_task(task_id, 2).unwrap(), missing);
-        assert_eq!(interactors.complete_task("no id", 1).unwrap(), missing);
+        assert_eq!(interactors.reopen_task(&key(task_id, 1)).unwrap(), missing);
+        assert_eq!(
+            interactors.complete_task(&key(task_id, 2)).unwrap(),
+            missing
+        );
+        assert_eq!(
+            interactors.complete_task(&key("no id", 1)).unwrap(),
+            missing
+        );
     }
 
-    #[test]
-    fn after_a_recurring_task_the_next_one_appears() {
-        let (_device, _session, interactors) = founded();
+    /// Every three days, beginning on 9990-01-01.
+    fn recurring(visibility: Visibility) -> TaskEntry {
         let day = date(9990, 1, 1);
-        let entry = TaskEntry {
+        TaskEntry {
             task: Task {
                 task_id: TaskId::from_bytes([7; 16]),
                 title: "Water the plants".into(),
@@ -336,13 +611,110 @@ mod tests {
                 completions: Vec::new(),
                 created_at: Timestamp { unix_millis: 1 },
                 trashed_at: None,
+                substitute: None,
+                open_number: None,
             },
-            visibility: Visibility::Private,
+            visibility,
             has_unreadable_due: false,
-        };
+        }
+    }
+
+    #[test]
+    fn somebody_steps_in_once_or_for_good() {
+        let (_device, _session, interactors) = founded();
+        let me = interactors.show_tasks(TaskFilter::All).persons.remove(0);
+        let entry = recurring(Visibility::Shared);
         interactors.tasks.save(&entry).unwrap();
         let task_id = entry.task.task_id.to_string();
-        interactors.complete_task(&task_id, 1).unwrap();
+        let assign = |number, assignee: Option<&str>, scope| {
+            let input = AssignmentInput {
+                key: key(&task_id, number),
+                assignee: assignee.map(Into::into),
+                scope,
+            };
+            interactors.assign_task(&input).unwrap()
+        };
+        let mine = || interactors.show_tasks(TaskFilter::Mine).rows;
+        let my_id = Some(me.person_id.as_str());
+        let (saved, missing) = (ChangeTaskOutcome::Saved, ChangeTaskOutcome::Missing);
+
+        assert_eq!(assign(2, my_id, AssignmentScope::OnlyThisTime), missing);
+        assert_eq!(
+            assign(1, Some("no id"), AssignmentScope::FromNowOn),
+            missing
+        );
+        assert_eq!(assign(1, my_id, AssignmentScope::OnlyThisTime), saved);
+        let row = mine().remove(0);
+        assert_eq!(row.assignee.as_deref(), my_id);
+        assert!(row.is_substituted && row.is_recurring);
+        // The next one is nobody's again.
+        interactors.complete_task(&key(&task_id, 1)).unwrap();
+        assert_eq!(mine(), []);
+        assert_eq!(assign(2, my_id, AssignmentScope::FromNowOn), saved);
+        interactors.complete_task(&key(&task_id, 2)).unwrap();
+        let row = mine().remove(0);
+        assert!(row.number == 3 && !row.is_substituted);
+        assert_eq!(assign(3, None, AssignmentScope::FromNowOn), saved);
+        assert_eq!(mine(), []);
+    }
+
+    #[test]
+    fn a_task_is_created_with_a_rhythm_and_gets_another_one() {
+        let (_device, _session, interactors) = founded();
+        let with = |date, unit| TaskInput {
+            due: Some(DueInput {
+                date,
+                time: None,
+                rhythm: Some(RhythmInput {
+                    every: 1,
+                    unit,
+                    weekdays: vec![4],
+                }),
+            }),
+            ..input("Take out the bins", Visibility::Shared)
+        };
+        // A Monday. The first Thursday is three days later.
+        let typed = with(date(9990, 1, 1), RhythmUnit::Weeks);
+        let outcome = interactors.create_task(typed).unwrap();
+        assert_eq!(outcome, CreateTaskOutcome::Saved);
+        let row = || interactors.show_tasks(TaskFilter::All).rows.remove(0);
+        let before = row();
+        assert_eq!(before.date, Some(date(9990, 1, 4)));
+        let edit = |after| {
+            let input = TaskEditInput {
+                key: key(&before.task_id, 1),
+                before: row().draft,
+                after,
+            };
+            interactors.edit_task(input).unwrap()
+        };
+        let mut end = with(date(9999, 12, 31), RhythmUnit::Weeks);
+        end.due.as_mut().unwrap().rhythm.as_mut().unwrap().weekdays = vec![1];
+        let too_late = TaskProblem::DateOutOfRange;
+        assert_eq!(edit(end.clone()), EditTaskOutcome::Invalid(too_late));
+        let outcome = interactors.create_task(end).unwrap();
+        assert_eq!(outcome, CreateTaskOutcome::Invalid(too_late));
+        let monthly = with(date(9990, 2, 1), RhythmUnit::Months);
+        assert_eq!(edit(monthly), EditTaskOutcome::Saved);
+        interactors.complete_task(&key(&before.task_id, 1)).unwrap();
+        assert_eq!(row().date, Some(date(9990, 3, 1)));
+    }
+
+    #[test]
+    fn after_a_recurring_task_the_next_one_appears() {
+        let (_device, _session, interactors) = founded();
+        let entry = recurring(Visibility::Private);
+        interactors.tasks.save(&entry).unwrap();
+        let task_id = entry.task.task_id.to_string();
+        let private = OccurrenceKey {
+            is_private: true,
+            ..key(&task_id, 1)
+        };
+        assert_eq!(
+            interactors.complete_task(&key(&task_id, 1)).unwrap(),
+            ChangeTaskOutcome::Missing
+        );
+        interactors.complete_task(&private).unwrap();
         let rows = interactors.show_tasks(TaskFilter::All).rows;
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].date, Some(date(9990, 1, 4)));
