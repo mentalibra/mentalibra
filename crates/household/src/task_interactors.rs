@@ -76,11 +76,17 @@ impl TaskInteractors {
         }
     }
 
+    /// Removes the old copies of tasks that were moved, as soon as the private
+    /// area is open: until then the others may still see one.
+    pub fn tidy_up(&self) {
+        // If it fails, the list of tasks tries again.
+        let _ = self.tasks.finish_moves();
+    }
+
     /// # Panics
     /// If the household is locked.
     pub fn show_tasks(&self, filter: TaskFilter) -> TasksSummary {
-        // If it fails, the next time tries again.
-        let _ = self.tasks.finish_moves();
+        self.tidy_up();
         let local_time = ClockProvider::read_local_time();
         let occurrences = TaskOccurrences::list(self.tasks.list(), &local_time);
         let persons = self.persons.list_names();

@@ -67,11 +67,17 @@ impl CalendarInteractors {
         }
     }
 
+    /// Removes what is left of events that were moved or saved only in part,
+    /// as soon as the private area is open: until then the others see me busy.
+    pub fn tidy_up(&self) {
+        // If it fails, the calendar tries again.
+        let _ = self.events.finish_moves();
+    }
+
     /// # Panics
     /// If the household is locked.
     pub fn show_calendar(&self, period: CalendarPeriod) -> CalendarSummary {
-        // If it fails, the next time tries again.
-        let _ = self.events.finish_moves();
+        self.tidy_up();
         let local_time = ClockProvider::read_local_time();
         let date = period.date.unwrap_or(local_time.today);
         let days = CalendarOverview::find_days(period.view, date);
@@ -197,6 +203,8 @@ impl CalendarInteractors {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use jiff::civil::{Date, date, time};
     use mentalibra_core::{event::EventTime, event_draft::EventVisibility};
 
@@ -209,7 +217,7 @@ mod tests {
     use EventVisibility::{BusyOnly, Private, Shared};
 
     struct Fixture {
-        _device: TestDevice,
+        device: TestDevice,
         session: Session,
         calendar: CalendarInteractors,
     }
@@ -224,7 +232,7 @@ mod tests {
         let notices = SyncNotices::default();
         let calendar = CalendarInteractors::new(folder, session.clone(), unheard_queue(), notices);
         Fixture {
-            _device: device,
+            device,
             session,
             calendar,
         }
@@ -507,5 +515,30 @@ mod tests {
         assert_eq!(summary.date, summary.today);
         assert_eq!(summary.days.len(), 7);
         assert!(summary.days.iter().any(|day| day.date == summary.today));
+    }
+
+    #[test]
+    fn a_block_left_behind_goes_without_a_look_at_the_calendar() {
+        let fixture = founded();
+        fixture.create(input("Judo", BusyOnly));
+        let event = fixture.list().0.remove(0);
+        // The family area cannot be saved while the event becomes private.
+        let folder = fixture.device.folder.path();
+        let family = fixture.session.read_locked_keyring().family_key.area_id;
+        let file = folder.join("areas").join(format!("{family}.area"));
+        fs::rename(&file, folder.join("aside")).unwrap();
+        fs::create_dir_all(file.join("in the way")).unwrap();
+        let edit = EventEditInput {
+            key: event.key,
+            before: event.draft,
+            after: input("Judo", Private),
+        };
+        assert!(fixture.calendar.edit_event(edit).is_err());
+        fs::remove_dir_all(&file).unwrap();
+        fs::rename(folder.join("aside"), &file).unwrap();
+        let count = || fixture.calendar.events.list_busy_blocks().len();
+        assert_eq!(count(), 1);
+        fixture.calendar.tidy_up();
+        assert_eq!(count(), 0);
     }
 }

@@ -22,7 +22,7 @@ Tasks also come back. If completing a task created the next one, two devices com
 - A device only records **that** an occurrence of a task was done, under `<number>:<device>`, with the date it had. Which one is next is calculated from that. The next occurrence is never stored.
 - The occurrence with the highest number that was done counts, even if earlier ones are missing. Without this rule, undoing one device's completion would hide what another device did after it.
 - Events and busy blocks have no map of their own. Each field is a value at the root: `event:<id>:title`. So several devices can create the same event at the same time, which calendar synchronization will do, and what one deleted can come back. Title, place, time, excluded days and trash are JSON texts, so that a newer app can note next to the value what it was based on. Time and rhythm are one value.
-- An event that only says "busy" is in the private area. A **busy block** in the family area stands for it, with an identifier of its own, the member and the time. Only the event knows its block. A single event becomes a point in time without its time zone; a rhythm needs the time zone, or it would be off by an hour after a clock change.
+- An event that only says "busy" is in the private area. A **busy block** in the family area stands for it, with an identifier of its own, the member and the time. Only the event knows its block. A single event becomes a point in time without its time zone; a rhythm needs the time zone, or it would be off by an hour after a clock change. The rule of another calendar never gets into a block, only its first time.
 - The private event is saved before its block. The private area notes every block an event ever had, so a block that arrives late or lost against another one is removed. A missing block is never added on its own: a device with an old private area would bring old times back. The next time the event is saved brings it.
 
 ## Alternatives
@@ -32,7 +32,8 @@ Tasks also come back. If completing a task created the next one, two devices com
 
 ## Consequences
 
-- Listing one kind of entry reads all keys of the document.
+- Listing one kind of entry reads all keys of the document, or all keys of its kind for events.
+- Every step of a move is a finished change of its own. Otherwise a device that got the first one in between could not take the next.
 - Two devices that complete the same occurrence come to the same next one in whatever order they sync.
 - While both areas of a moved entry are on their way to another own device, the entry may be missing there for a moment.
 - What others change about an entry while somebody makes it private is lost, and what another own device changes about it while it is on its way to the family.
@@ -40,5 +41,6 @@ Tasks also come back. If completing a task created the next one, two devices com
 - Trying a move again changes nothing about an entry that has arrived. If what the form asked for is not there any more, the page says so.
 - Of several private copies made at the same time on own devices, only the one that shows is kept when the entry is shared or tidied up.
 - What is left of an event in the private area after it was shared are the identifiers of its blocks. They are never cleaned up.
-- The others see how many busy blocks there are and how long they last, and in the history that a block was moved.
+- The others see how many busy blocks there are and how long they last, and in the history that a block was moved. When a shared event becomes a busy block or the other way round, the history also shows which block it was: both change at the same moment, and the others knew or know the event anyway.
+- A shared event also says when it was created, even if it was private then.
 - Completions are not cleaned up. A daily task gathers about 365 a year.

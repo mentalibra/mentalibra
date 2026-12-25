@@ -2,9 +2,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use automerge::{AutoCommit, ROOT, ReadDoc, ScalarValue};
+use automerge::{AutoCommit, ROOT, ReadDoc, ScalarValue, iter::MapRangeItem};
 
-use crate::document_fields::{delete, put, scalar};
+use crate::document_fields::{delete, put};
 
 /// Reads and writes the fields of an entry. All keys of one entry begin with
 /// the same prefix. Without a map of its own, an entry that several devices
@@ -17,10 +17,10 @@ pub(crate) type Fields = BTreeMap<String, ScalarValue>;
 
 impl EntryFields {
     pub fn read(document: &AutoCommit, prefix: &str) -> Fields {
-        keys(document, prefix)
-            .filter_map(|key| {
-                let value = scalar(document, &ROOT, &key)?;
-                Some((key[prefix.len()..].to_owned(), value))
+        items(document, prefix)
+            .filter_map(|item| {
+                let value = item.value.into_value().into_scalar().ok()?;
+                Some((item.key[prefix.len()..].to_owned(), value))
             })
             .collect()
     }
@@ -58,8 +58,14 @@ impl EntryFields {
 }
 
 fn keys(document: &AutoCommit, prefix: &str) -> impl Iterator<Item = String> {
-    let keys = document.keys(ROOT);
-    keys.filter(move |key| key.starts_with(prefix))
+    items(document, prefix).map(|item| item.key.into_owned())
+}
+
+/// Reads only what begins with the prefix: a calendar has thousands of keys,
+/// and looks for every event among them.
+fn items<'a>(document: &'a AutoCommit, prefix: &str) -> impl Iterator<Item = MapRangeItem<'a>> {
+    let end = format!("{prefix}{}", char::MAX);
+    document.map_range(ROOT, prefix.to_owned()..end)
 }
 
 #[cfg(test)]

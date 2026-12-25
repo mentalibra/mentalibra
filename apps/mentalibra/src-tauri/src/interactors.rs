@@ -127,8 +127,11 @@ impl Interactors {
         self.synced.list_notices()
     }
 
-    /// After unlocking there is more to sync than before.
+    /// After unlocking there is more to sync than before, and what an earlier
+    /// run left behind can go first.
     pub fn sync_after_unlocking(&self) {
+        self.calendar.tidy_up();
+        self.tasks.tidy_up();
         self.synced.sync_queue.add(SyncTrigger::Started);
     }
 }

@@ -7,7 +7,7 @@ use automerge::{ROOT, ReadDoc, transaction::Transactable};
 use crate::{
     area_schema as schema,
     busy_block_document_mapper::BusyBlockDocumentMapper,
-    document_fields::values,
+    document_fields::{commit, values},
     entry_fields::EntryFields,
     event::BusyBlock,
     event_document_mapper::EventDocumentMapper,
@@ -107,10 +107,10 @@ impl EventPlacement {
         let MovedAreas { family, private } = finished;
         let mut changed = Vec::new();
         if has_changed(&areas.private, &private) {
-            changed.push(private);
+            changed.push(commit(private));
         }
         if has_changed(&areas.family, &family) {
-            changed.push(family);
+            changed.push(commit(family));
         }
         changed
     }
@@ -123,22 +123,28 @@ fn finish_after(
     private: AreaDocument,
     family: AreaDocument,
 ) -> Vec<AreaDocument> {
+    // Each is saved on its own, and may be synced before the next one is.
+    let private = commit(private);
+    let mut is_family_new = has_changed(&before.family, &family);
     let mut areas = MovedAreas {
-        family,
+        family: commit(family),
         private: private.clone(),
     };
+    let mut last_step = None;
     for area in EventPlacement::finish(&areas) {
-        areas.replace(area);
+        if area.area_id == private.area_id {
+            last_step = Some(area);
+        } else {
+            is_family_new = true;
+            areas.family = area;
+        }
     }
-    let has_left = has_changed(&private, &areas.private);
-    let mut steps = vec![private];
-    if has_changed(&before.family, &areas.family) {
-        steps.push(areas.family);
-    }
-    if has_left {
-        steps.push(areas.private);
-    }
-    steps
+    let family = is_family_new.then_some(areas.family);
+    [private]
+        .into_iter()
+        .chain(family)
+        .chain(last_step)
+        .collect()
 }
 
 fn finish_event(areas: MovedAreas, event_id: EventId) -> MovedAreas {
@@ -159,8 +165,9 @@ fn finish_event(areas: MovedAreas, event_id: EventId) -> MovedAreas {
     let current = EventDocumentMapper::find(&private, event_id, Visibility::Private);
     if current.is_some() {
         let origins = find_origins(&family, event_id);
-        // Without any, it is what somebody changed while it was moved.
-        if origins.is_empty() || !origins.is_disjoint(&moved_from) {
+        // Without any, it is what somebody changed while it was moved. One
+        // that is not known was shared again by another own device.
+        if origins.is_subset(&moved_from) {
             EntryFields::remove(&mut family.document, &prefix);
         }
     }
@@ -684,5 +691,47 @@ mod tests {
         let other = BusyBlockFactory::create(&entry(BusyOnly, 9), MemberId::from_bytes([4; 16]));
         areas.family = write_block(areas.family, other.as_ref());
         assert!(EventPlacement::finish(&areas).is_empty());
+    }
+
+    #[test]
+    fn a_device_that_got_one_step_can_take_the_next() {
+        for from in [Shared, BusyOnly, Private] {
+            for to in [Shared, BusyOnly, Private] {
+                let mut start = areas(&entry(from, 5));
+                let mut other = fork(&mut start);
+                let new = titled("Judo", entry(to, 6));
+                for step in list_steps(&start, &new) {
+                    let mut saved = AreaDocument {
+                        area_id: step.area_id,
+                        document: AutoCommit::load(&step.document.clone().save()).unwrap(),
+                    };
+                    let is_family = step.area_id == other.family.area_id;
+                    let area = if is_family {
+                        &mut other.family
+                    } else {
+                        &mut other.private
+                    };
+                    receive(area, &mut saved);
+                }
+                assert_placed(&other, &new);
+            }
+        }
+    }
+
+    #[test]
+    fn what_another_own_device_shared_at_the_same_time_stays() {
+        for saves_all in [true, false] {
+            let mut one = areas(&entry(Private, 0));
+            let mut other = fork(&mut one);
+            one = place(&one, &entry(Shared, 0));
+            other = place(&other, &titled("Judo", entry(Shared, 0)));
+            let steps = list_steps(&one, &entry(Private, 0));
+            let count = if saves_all { steps.len() } else { 1 };
+            one = after(&one, steps[..count].to_vec());
+            sync(&mut one, &mut other);
+            // One was made private again, the other one was not.
+            assert_eq!(shared(&finish(&one)).len(), 1);
+            assert_eq!(shared(&finish(&one)), shared(&finish(&other)));
+        }
     }
 }

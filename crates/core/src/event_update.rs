@@ -49,11 +49,11 @@ impl EventUpdate {
     }
 
     /// The event in the trash. Everything else stays, so that it can come
-    /// back.
+    /// back. One that is there already stays as it is.
     pub fn trash(entry: EventEntry, local_time: &LocalTime) -> EventEntry {
         EventEntry {
             event: Event {
-                trashed_at: Some(local_time.now),
+                trashed_at: entry.event.trashed_at.or(Some(local_time.now)),
                 ..entry.event
             },
             ..entry
@@ -61,8 +61,11 @@ impl EventUpdate {
     }
 
     /// The old block is gone, and nobody shall see that the new one is of the
-    /// same event.
+    /// same event. One that is not in the trash keeps its block.
     pub fn restore(entry: EventEntry, busy_id: BusyId) -> EventEntry {
+        if entry.event.trashed_at.is_none() {
+            return entry;
+        }
         EventEntry {
             event: Event {
                 trashed_at: None,
@@ -227,5 +230,18 @@ mod tests {
             };
             assert_eq!(restored, expected);
         }
+    }
+
+    #[test]
+    fn a_second_tap_on_delete_or_restore_changes_nothing() {
+        let at = |unix_millis| LocalTime {
+            now: Timestamp { unix_millis },
+            today: DAY,
+            time_zone: "UTC".into(),
+        };
+        let active = entry(EventVisibility::BusyOnly);
+        assert_eq!(EventUpdate::restore(active.clone(), NEW_BLOCK), active);
+        let trashed = EventUpdate::trash(active, &at(9));
+        assert_eq!(EventUpdate::trash(trashed.clone(), &at(10)), trashed);
     }
 }

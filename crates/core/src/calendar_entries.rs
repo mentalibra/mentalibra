@@ -35,10 +35,10 @@ impl CalendarEntries {
     ) -> Vec<CalendarEntry> {
         entries.retain(|entry| entry.event.trashed_at.is_none());
         let blocks = BusyBlocks::remove_own(blocks, &entries, me);
-        // It can be another day elsewhere.
+        // Between the first and the last time zone lie 26 hours.
         let wider = DateRange {
-            first_day: days.first_day.saturating_sub(1.day()),
-            last_day: days.last_day.saturating_add(1.day()),
+            first_day: days.first_day.saturating_sub(2.days()),
+            last_day: days.last_day.saturating_add(2.days()),
         };
         let time_zone = &local_time.time_zone;
         let events = OccurrenceTimes::list_events(entries, wider).into_iter();
@@ -339,5 +339,20 @@ mod tests {
         let mut trashed = entry.clone();
         trashed.event.trashed_at = Some(Timestamp { unix_millis: 1 });
         assert_eq!(list(vec![trashed], OTHER), 1);
+    }
+
+    #[test]
+    fn a_rhythm_is_found_even_at_the_other_end_of_the_world() {
+        let (first, last) = ("Pacific/Kiritimati", "Etc/GMT+12");
+        let at = |hour| time(hour, 30, 0, 0);
+        for (from, start, to, day) in [
+            (first, at(0), last, date(2027, 1, 3)),
+            (last, at(22), first, date(2027, 1, 7)),
+        ] {
+            let end = start.saturating_add(1.hour());
+            let time = timed(DAY.to_datetime(start), DAY.to_datetime(end), from);
+            let entry = entry(time, Some(every_tuesday(None)));
+            assert_eq!(list(&entry, [day, day], to).len(), 1);
+        }
     }
 }

@@ -78,6 +78,7 @@ fn decode(busy_id: BusyId, fields: &Fields) -> Option<BusyBlock> {
     let text = |field: &str| fields.get(field)?.as_str();
     let days = excluded_fields(fields);
     let excluded_days: BTreeSet<Date> = days
+        .filter(|field| fields[*field].as_bool() == Some(true))
         .filter_map(|field| field[schema::EXCLUDED.len()..].parse().ok())
         .collect();
     Some(BusyBlock {
@@ -168,5 +169,17 @@ mod tests {
                 assert_eq!(BusyBlockDocumentMapper::list(&area), []);
             }
         }
+    }
+
+    #[test]
+    fn a_day_that_is_not_marked_takes_place() {
+        let mut area = BusyBlockDocumentMapper::write(area(), &weekly(&[]));
+        let prefix = schema::busy_prefix(weekly(&[]).busy_id);
+        let mark = [(
+            format!("{}2027-01-12", schema::EXCLUDED),
+            Some(false.into()),
+        )];
+        EntryFields::write(&mut area.document, &prefix, mark);
+        assert_eq!(BusyBlockDocumentMapper::list(&area), [weekly(&[])]);
     }
 }

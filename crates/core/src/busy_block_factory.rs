@@ -1,7 +1,7 @@
 //! Creating the block that says somebody is busy.
 
 use crate::{
-    event::{BusyBlock, BusyTime, Event, EventTime},
+    event::{BusyBlock, BusyTime, Event, EventRecurrence, EventRule, EventTime},
     event_draft::{EventEntry, EventVisibility},
     household::MemberId,
     task::DueTime,
@@ -29,7 +29,15 @@ impl BusyBlockFactory {
 }
 
 fn create_time(event: &Event) -> BusyTime {
-    if let Some(recurrence) = &event.recurrence {
+    // The rule of another calendar can say more than when I am busy, and this
+    // app shows only the first time of it anyway.
+    if let Some(
+        recurrence @ EventRecurrence {
+            rule: EventRule::Rhythm(_),
+            ..
+        },
+    ) = &event.recurrence
+    {
         return BusyTime::Recurring {
             time: event.time.clone(),
             recurrence: recurrence.clone(),
@@ -56,7 +64,11 @@ fn create_time(event: &Event) -> BusyTime {
                 TimeZoneConversion::to_timestamp(date, &DueTime { time, time_zone })
             };
             match (at(*start, *start_time), at(*end, *end_time)) {
-                (Ok(from), Ok(until)) => BusyTime::Span { from, until },
+                (Ok(from), Ok(until)) => BusyTime::Span {
+                    from,
+                    // An hour skipped by a clock change can turn both around.
+                    until: until.max(from),
+                },
                 // Better busy for whole days than not at all.
                 _ => BusyTime::Days {
                     first_day: *start,
@@ -71,7 +83,7 @@ fn create_time(event: &Event) -> BusyTime {
 mod tests {
     use std::collections::BTreeSet;
 
-    use jiff::civil::date;
+    use jiff::civil::{date, time};
 
     use super::*;
     use crate::{
@@ -189,5 +201,41 @@ mod tests {
             excluded_days: event.excluded_days,
         };
         assert_eq!(block.time, expected);
+    }
+
+    #[test]
+    fn the_rule_of_another_calendar_stays_with_me() {
+        let event = Event {
+            recurrence: Some(EventRecurrence {
+                rule: EventRule::Imported("FREQ=SECRET".into()),
+                last_date: None,
+            }),
+            ..full_event()
+        };
+        let block = create(&event, EventVisibility::BusyOnly).unwrap();
+        assert_eq!(block.time, time_of(event.time));
+    }
+
+    #[test]
+    fn a_time_skipped_by_a_clock_change_never_ends_before_it_starts() {
+        let day = date(2027, 3, 28);
+        let block = time_of(EventTime::Timed {
+            start: day,
+            start_time: time(2, 50, 0, 0),
+            end: day,
+            end_time: time(3, 10, 0, 0),
+            time_zone: "Europe/Berlin".into(),
+        });
+        // 03:50 in summer time.
+        let at = Timestamp {
+            unix_millis: 1_806_198_600_000,
+        };
+        assert_eq!(
+            block,
+            BusyTime::Span {
+                from: at,
+                until: at
+            }
+        );
     }
 }
