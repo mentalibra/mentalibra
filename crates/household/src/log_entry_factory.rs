@@ -62,7 +62,8 @@ impl LogEntryFactory {
             return entries;
         }
         let mut last = DeviceLogOrder::find_last(log);
-        while last.len() > MAX_PARENTS {
+        // One more than an entry may have.
+        while last.get(MAX_PARENTS).is_some() {
             let mut combined = Vec::new();
             for parents in last.chunks(MAX_PARENTS) {
                 let entry = write(LogChange::EntriesCombined, parents.to_vec());
