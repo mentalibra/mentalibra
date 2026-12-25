@@ -713,11 +713,8 @@ mod tests {
         for allowed in [1, 2] {
             let (mine, theirs) = split_area();
             let [(caller, connection), (host, called)] = connected();
-            let left = AtomicUsize::new(allowed);
-            let while_allowed: AccessCheck = Arc::new(move || {
-                let taken = left.fetch_update(SeqCst, SeqCst, |left| left.checked_sub(1));
-                taken.is_ok()
-            });
+            let asked = AtomicUsize::new(0);
+            let while_allowed: AccessCheck = Arc::new(move || asked.fetch_add(1, SeqCst) < allowed);
             let hosting =
                 thread::spawn(move || host.exchange_areas(called, vec![theirs], always()).is_err());
             let exchanged = caller.exchange_areas(connection, vec![mine], while_allowed);
