@@ -190,8 +190,8 @@ export const messages = {
       "Another device uses a newer version of Mentalibra. Please update Mentalibra on this device. Until then, it keeps what it has.",
     noticeInvalidChanges:
       "Changes from “{device}” do not fit your household and were not taken over. Everything on this device is still there.",
-    noticeSplitHistory:
-      "This device and “{device}” can no longer be brought into line. Everything on this device is still there.",
+    noticeHistoryRepaired:
+      "A device sent changes that contradict each other. Mentalibra has brought everything together again. This only happens if a changed app runs on a device. Check under “Devices” whether you know all of them.",
     noticeUnusableKey:
       "A key from or for “{device}” cannot be used. Syncing goes on. If you do not know this device, remove it under “Devices”.",
     noticeNewerEntries:
@@ -547,8 +547,8 @@ export const messages = {
       "Ein anderes Gerät nutzt eine neuere Version von Mentalibra. Bitte aktualisiere Mentalibra auf diesem Gerät. Bis dahin behält es seinen Stand.",
     noticeInvalidChanges:
       "Änderungen von „{device}“ passen nicht zu eurem Haushalt und wurden nicht übernommen. Auf diesem Gerät ist noch alles da.",
-    noticeSplitHistory:
-      "Dieses Gerät und „{device}“ lassen sich nicht mehr abgleichen. Auf diesem Gerät ist noch alles da.",
+    noticeHistoryRepaired:
+      "Ein Gerät hat widersprüchliche Änderungen verschickt. Mentalibra hat alles wieder zusammengeführt. Das passiert nur, wenn auf einem Gerät eine veränderte App läuft. Schau unter „Geräte“ nach, ob du alle kennst.",
     noticeUnusableKey:
       "Ein Schlüssel von oder für „{device}“ ist nicht nutzbar. Der Abgleich läuft weiter. Falls du dieses Gerät nicht kennst, entferne es unter „Geräte“.",
     noticeNewerEntries:

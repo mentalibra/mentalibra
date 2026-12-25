@@ -106,16 +106,8 @@ impl DeviceSync {
 
     fn save(&self, partner: &SyncPartner, exchanged: ExchangedAreas) {
         let sender = partner.device_id;
-        self.notices.forget(|notice| {
-            [
-                SyncNotice::InvalidChanges(sender),
-                SyncNotice::SplitHistory(sender),
-            ]
-            .contains(notice)
-        });
-        if !exchanged.split.is_empty() {
-            self.notices.add(SyncNotice::SplitHistory(sender));
-        }
+        let outdated = SyncNotice::InvalidChanges(sender);
+        self.notices.forget(|notice| *notice == outdated);
         for area in exchanged.changed {
             let family = self.session.read_locked_keyring().family_key.area_id;
             if area.document.area_id == family {

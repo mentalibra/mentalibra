@@ -112,12 +112,15 @@ impl FamilyKeyRotation {
         let checked = AreaMerge::run(own.clone(), received)
             .map_err(|problem| SyncNotice::from((problem, sender)))
             .and_then(|merged| {
-                ReceivedAreaRules::check_merged_area(&own, &merged)
+                ReceivedAreaRules::check_merged_area(&own, &merged.document)
                     .map_err(|problem| SyncNotice::from((problem, sender)))?;
                 Ok(merged)
             });
         match checked {
-            Ok(document) => self.area_changes.save_received(document, keyring)?,
+            Ok(merged) => {
+                self.area_changes.save_received(merged.document, keyring)?;
+                self.notices.add_repair(merged.is_repaired);
+            }
             Err(notice) => {
                 self.notices.add(notice);
                 return Ok(());

@@ -93,21 +93,22 @@ impl AreaChanges {
         let checked = AreaMerge::run(own.clone(), area.document)
             .map_err(|problem| SyncNotice::from((problem, sender)))
             .and_then(|merged| {
-                ReceivedAreaRules::check_merged_area(&own, &merged)
+                ReceivedAreaRules::check_merged_area(&own, &merged.document)
                     .map_err(|problem| SyncNotice::from((problem, sender)))?;
                 Ok(merged)
             });
-        let document = match checked {
-            Ok(document) => document,
+        let merged = match checked {
+            Ok(merged) => merged,
             Err(notice) => {
                 self.notices.add(notice);
                 return Ok(());
             }
         };
         let key = self.choose_active_key(area.key);
-        let document = self.save(document, key)?;
+        let document = self.save(merged.document, key)?;
         self.session
             .change_open_area(document.area_id, |_| document);
+        self.notices.add_repair(merged.is_repaired);
         Ok(())
     }
 
@@ -125,7 +126,9 @@ impl AreaChanges {
         let _saving = self.session.wait_for_saving();
         let stored = self.areas.load_area(key)?;
         self.session.change_open_area(key.area_id, |open| {
-            AreaMerge::run(open, stored).expect("a copy of the same area always merges")
+            AreaMerge::run(open, stored)
+                .expect("a copy of the same area always merges")
+                .document
         });
         Ok(())
     }
@@ -136,7 +139,9 @@ impl AreaChanges {
         let _saving = self.session.wait_for_saving();
         let key = self.choose_active_key(key);
         let merged = self.session.change_open_area(document.area_id, |open| {
-            AreaMerge::run(open, document).expect("a copy of the same area always merges")
+            AreaMerge::run(open, document)
+                .expect("a copy of the same area always merges")
+                .document
         })?;
         Some(self.areas.save_area(&mut KeyedArea {
             document: merged,
@@ -178,7 +183,7 @@ impl AreaChanges {
     fn reload(&self, key: &AreaKey) {
         if let Ok(saved) = self.areas.load_area(key) {
             self.session.change_open_area(key.area_id, |open| {
-                AreaMerge::run(open.clone(), saved).unwrap_or(open)
+                AreaMerge::run(open.clone(), saved).map_or(open, |merged| merged.document)
             });
         }
     }

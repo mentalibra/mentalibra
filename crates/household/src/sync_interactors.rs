@@ -946,12 +946,12 @@ mod tests {
     #[test]
     fn a_notice_disappears_once_the_device_syncs_again() {
         let (phone, _laptop, robin) = trio();
-        for notice in [SyncNotice::InvalidChanges, SyncNotice::SplitHistory] {
-            phone.notices.add(notice(robin.device_id()));
-        }
+        let gone = SyncNotice::InvalidChanges(robin.device_id());
         let other = SyncNotice::InvalidChanges(DeviceId::from_bytes([1; 16]));
-        phone.notices.add(other);
-        phone.sync_until(|| phone.notices.list() == [other]);
+        for notice in [gone, other, SyncNotice::HistoryRepaired] {
+            phone.notices.add(notice);
+        }
+        phone.sync_until(|| phone.notices.list() == [other, SyncNotice::HistoryRepaired]);
     }
 
     /// The area with a change that no honest device writes: every version
@@ -966,49 +966,84 @@ mod tests {
     }
 
     #[test]
-    fn a_split_family_area_is_reported_and_the_private_one_goes_on() {
+    fn devices_that_were_told_two_things_find_together_again() {
         let (phone, laptop, robin) = trio();
         let (family, _) = robin.open_areas();
         for (home, face) in [(&phone, "one"), (&laptop, "other")] {
             let sent = two_faced(&family, face).document;
             home.rotation().receive(sent, robin.device_id()).unwrap();
+            assert_eq!(home.has_note(face), BOTH);
         }
-        phone.note_in_private("diary");
-        laptop.note_in_private("letter");
-        phone.sync_until(|| laptop.has_note("diary") == BOTH && phone.has_note("letter") == BOTH);
-        let split = [SyncNoticeKind::SplitHistory];
-        assert!(kinds(&phone) == split || kinds(&laptop) == split);
-
-        // The same if it only comes to light while merging.
-        let sent = laptop.open_areas().0.document;
-        phone.rotation().receive(sent, laptop.device_id()).unwrap();
-        assert!(
-            phone
-                .notices
-                .list()
-                .contains(&SyncNotice::SplitHistory(laptop.device_id()))
-        );
-        assert_eq!(phone.has_note("one"), BOTH);
-        assert_eq!(phone.has_note("other"), NEITHER);
+        phone.note_for_family("milk");
+        laptop.note_for_family("bread");
+        phone.remove(robin.device_id());
+        let notes = ["one", "other", "milk", "bread"];
+        phone.sync_until(|| {
+            let has_all = |home: &TestHome| notes.iter().all(|note| home.has_note(note) == BOTH);
+            has_all(&phone) && has_all(&laptop)
+        });
+        for home in [&phone, &laptop] {
+            assert_eq!(kinds(home), [SyncNoticeKind::HistoryRepaired]);
+        }
+        // From now on they sync as before.
+        assert_still_working(&phone, &laptop);
+        let heads = |home: &TestHome| home.open_areas().0.document.document.get_heads();
+        phone.sync_until(|| heads(&phone) == heads(&laptop));
     }
 
     #[test]
-    fn a_bad_private_area_is_reported_and_not_taken_over() {
+    fn a_forged_founding_is_not_taken_over() {
+        let (phone, laptop, robin) = trio();
+        let mut forged = robin.open_areas().0.document;
+        let founding = forged.document.get_changes(&[]).remove(0);
+        let mut document = AutoCommit::new();
+        document.set_actor(founding.actor_id().clone());
+        document.put(ROOT, "household", "another one").unwrap();
+        document.commit();
+        forged.document = document;
+        phone.rotation().receive(forged, robin.device_id()).unwrap();
+        assert_eq!(
+            phone.notices.list(),
+            [SyncNotice::InvalidChanges(robin.device_id())]
+        );
+        assert_still_working(&phone, &laptop);
+    }
+
+    #[test]
+    fn a_change_from_before_the_repair_is_not_lost() {
+        let (phone, _, robin) = trio();
+        let (family, _) = robin.open_areas();
+        let send = |face| {
+            let sent = two_faced(&family, face).document;
+            phone.rotation().receive(sent, robin.device_id()).unwrap();
+        };
+        send("one");
+        let mut page = phone.open_areas().0;
+        page.document.document.put(ROOT, "typed", true).unwrap();
+        // The repair happens while the page is still open.
+        send("other");
+        phone.changes().commit(page).unwrap();
+        for note in ["one", "other", "typed"] {
+            assert_eq!(phone.has_note(note), BOTH, "{note}");
+        }
+        assert_eq!(phone.notices.list(), [SyncNotice::HistoryRepaired]);
+    }
+
+    #[test]
+    fn a_private_area_is_repaired_and_invalid_changes_are_not_taken_over() {
         let phone = TestHome::founded(loopback_peers(1).remove(0));
         let sender = DeviceId::from_bytes([1; 16]);
         let (_, private) = phone.open_areas();
-        phone
-            .changes()
-            .commit_received(two_faced(&private, "one"), sender)
-            .unwrap();
+        for face in ["one", "other"] {
+            assert_eq!(phone.notices.list(), []);
+            phone
+                .changes()
+                .commit_received(two_faced(&private, face), sender)
+                .unwrap();
+            assert_eq!(phone.has_note(face), BOTH);
+        }
         assert_eq!(phone.has_note("one"), BOTH);
-        assert_eq!(phone.notices.list(), []);
-        phone
-            .changes()
-            .commit_received(two_faced(&private, "other"), sender)
-            .unwrap();
-        assert_eq!(phone.has_note("other"), NEITHER);
-        assert_eq!(phone.notices.list(), [SyncNotice::SplitHistory(sender)]);
+        assert_eq!(phone.notices.list(), [SyncNotice::HistoryRepaired]);
 
         let mut retyped = phone.open_areas().1;
         let document = &mut retyped.document.document;
@@ -1017,7 +1052,7 @@ mod tests {
         assert_eq!(
             phone.notices.list(),
             [
-                SyncNotice::SplitHistory(sender),
+                SyncNotice::HistoryRepaired,
                 SyncNotice::InvalidChanges(sender)
             ]
         );
