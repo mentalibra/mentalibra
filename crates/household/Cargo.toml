@@ -11,6 +11,7 @@ publish = false
 
 [dependencies]
 ed25519-dalek.workspace = true
+iana-time-zone.workspace = true
 jiff.workspace = true
 mentalibra-core.workspace = true
 mentalibra-store.workspace = true

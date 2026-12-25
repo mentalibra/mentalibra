@@ -1,6 +1,6 @@
 //! Data types of a task: plain data without behaviour.
 
-use std::num::NonZeroU16;
+use std::{collections::BTreeSet, num::NonZeroU16};
 
 use jiff::civil::{Date, Time, Weekday};
 
@@ -11,8 +11,12 @@ use crate::household::{MemberId, TaskId, Timestamp};
 pub struct Task {
     pub task_id: TaskId,
     pub title: String,
+    /// The member who takes care of it. Missing while nobody does.
     pub assignee: Option<MemberId>,
+    /// Whom the task is for: members and cared-for persons.
+    pub person_ids: BTreeSet<MemberId>,
     pub due: Option<TaskDue>,
+    pub created_at: Timestamp,
     /// Set once the task is done.
     pub completion: Option<Completion>,
 }

@@ -18,6 +18,7 @@ pub mod household;
 pub mod household_document_mapper;
 pub mod household_factory;
 pub mod load;
+pub mod local_time;
 pub mod log_identifiers;
 #[cfg(test)]
 mod log_test_data;
@@ -30,7 +31,11 @@ pub mod received_area_rules;
 pub mod recovery_request_codec;
 pub mod recurrence_schedule;
 pub mod task;
+pub mod task_draft;
+pub mod task_factory;
+pub mod task_rules;
 pub mod time_zone_conversion;
+pub mod visibility;
 
 /// Core version as shown in the app.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
