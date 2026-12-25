@@ -37,15 +37,7 @@ impl HistoryRepair {
     ) -> Result<MergedArea, MergeProblem> {
         let mine_first = mine.document.get_changes(&[]);
         let changes = collect_changes(mine_first, other.document.get_changes(&[]));
-        let mut names = Names::new(changes.len());
-        loop {
-            let named = names.apply(&changes);
-            let losers = find_losers(&changes, &named);
-            if losers.is_empty() {
-                break;
-            }
-            names.rename(&losers, &changes, &named);
-        }
+        let names = settle_names(&changes)?;
         let mut document = AutoCommit::new();
         document
             .apply_changes(rewrite(&changes, &names))
@@ -58,6 +50,24 @@ impl HistoryRepair {
             is_repaired: true,
         })
     }
+}
+
+/// Renames until no two different changes have the same name.
+///
+/// Even long chains take fewer rounds than there are changes. The limit is for
+/// what nobody thought of: whoever writes the changes must not keep this
+/// device busy without end.
+fn settle_names(changes: &[Entry]) -> Result<Names, MergeProblem> {
+    let mut names = Names::new(changes.len());
+    for _ in 0..=changes.len() {
+        let named = names.apply(changes);
+        let losers = find_losers(changes, &named);
+        if losers.is_empty() {
+            return Ok(names);
+        }
+        names.rename(&losers, changes, &named);
+    }
+    Err(MergeProblem::Rejected("too many contradictions".into()))
 }
 
 /// A change of the common history, before anything was renamed.
