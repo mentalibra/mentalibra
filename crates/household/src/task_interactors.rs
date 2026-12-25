@@ -6,7 +6,7 @@ use mentalibra_core::{
     household::{MemberId, TaskId},
     task::Task,
     task_completions::TaskCompletions,
-    task_draft::{TaskAssignment, TaskDraft, TaskEntry, TaskProblem},
+    task_draft::{TaskAssignment, TaskDraft, TaskEdit, TaskEntry, TaskProblem},
     task_factory::TaskFactory,
     task_occurrences::TaskOccurrences,
     task_rules::TaskRules,
@@ -22,9 +22,9 @@ use serde::Serialize;
 use crate::{
     area_changes::AreaChanges,
     clock_provider::ClockProvider,
-    dialog::{AssignmentInput, OccurrenceKey, TaskFilter, TaskInput, TasksSummary},
+    dialog::{AssignmentInput, OccurrenceKey, TaskEditInput, TaskFilter, TaskInput, TasksSummary},
     household_persons::HouseholdPersons,
-    household_tasks::{ChangeTaskOutcome, HouseholdTasks, SaveTaskOutcome},
+    household_tasks::{ChangeTaskOutcome, EditTaskOutcome, HouseholdTasks, SaveTaskOutcome},
     session::Session,
     sync_notices::SyncNotices,
     sync_queue::SyncQueue,
@@ -69,6 +69,8 @@ impl TaskInteractors {
     /// # Panics
     /// If the household is locked.
     pub fn show_tasks(&self, filter: TaskFilter) -> TasksSummary {
+        // If it fails, the next time tries again.
+        let _ = self.tasks.finish_moves();
         let local_time = ClockProvider::read_local_time();
         let occurrences = TaskOccurrences::list(self.tasks.list(), &local_time);
         let persons = self.persons.list_names();
@@ -96,6 +98,32 @@ impl TaskInteractors {
         Ok(match self.tasks.save(&entry)? {
             SaveTaskOutcome::Saved => CreateTaskOutcome::Saved,
             SaveTaskOutcome::PrivateAreaLocked => CreateTaskOutcome::PrivateAreaLocked,
+        })
+    }
+
+    /// Changes what was changed on the form, and nothing else. If somebody
+    /// else may see the task from now on or nobody else any more, it moves to
+    /// the other area.
+    ///
+    /// # Panics
+    /// If the household is locked.
+    pub fn edit_task(&self, input: TaskEditInput) -> Result<EditTaskOutcome, SaveError> {
+        let TaskEditInput { key, before, after } = input;
+        let Some(task_id) = TaskId::parse(&key.task_id) else {
+            return Ok(EditTaskOutcome::Missing);
+        };
+        let edit = TaskEdit {
+            number: key.number,
+            before: before.into(),
+            after: after.into(),
+        };
+        let local_time = ClockProvider::read_local_time();
+        let me = self.persons.find_own();
+        let visibilities = [edit.before.visibility, edit.after.visibility];
+        self.tasks.edit(task_id, visibilities, |entry| {
+            let occurrence = TaskOccurrences::find(entry, &local_time);
+            TaskRules::check_edit(&occurrence, &edit, me)?;
+            Ok(TaskUpdate::apply(&occurrence, &edit, me, &local_time))
         })
     }
 
@@ -295,6 +323,65 @@ mod tests {
     }
 
     #[test]
+    fn an_edited_task_keeps_what_was_not_touched() {
+        let (_device, session, interactors) = founded();
+        let me = interactors.show_tasks(TaskFilter::All).persons.remove(0);
+        let due = TaskDueDraft {
+            date: date(9990, 1, 1),
+            time: Some(time(17, 30, 0, 0)),
+        };
+        let typed = TaskInput {
+            person_ids: vec![me.person_id.clone()],
+            due: Some(due),
+            ..input("Buy shoes", Visibility::Shared)
+        };
+        interactors.create_task(typed.clone()).unwrap();
+        let row = || interactors.show_tasks(TaskFilter::All).rows.remove(0);
+        let before = row();
+        assert_eq!(before.draft, typed);
+        let edit = |after: &TaskInput, is_private| {
+            let input = TaskEditInput {
+                key: OccurrenceKey {
+                    is_private,
+                    ..key(&before.task_id, 1)
+                },
+                before: row().draft,
+                after: after.clone(),
+            };
+            interactors.edit_task(input).unwrap()
+        };
+        let after = TaskInput {
+            title: " Buy a present ".into(),
+            visibility: Visibility::Private,
+            ..typed
+        };
+        assert_eq!(edit(&after, false), EditTaskOutcome::Saved);
+        let moved = row();
+        assert!(moved.is_private);
+        assert_eq!(moved.title, "Buy a present");
+        assert_eq!(moved.assignee, Some(me.person_id));
+        assert_eq!((moved.date, moved.time), (before.date, before.time));
+        assert_eq!(moved.person_names, before.person_names);
+
+        let problem = edit(&input(" ", Visibility::Shared), true);
+        assert_eq!(problem, EditTaskOutcome::Invalid(TaskProblem::TitleMissing));
+        let gone = TaskEditInput {
+            key: key("no id", 1),
+            before: after.clone(),
+            after: after.clone(),
+        };
+        let outcome = interactors.edit_task(gone.clone()).unwrap();
+        assert_eq!(outcome, EditTaskOutcome::Missing);
+        session.forget_private_area();
+        let locked = TaskEditInput {
+            key: key(&before.task_id, 1),
+            ..gone
+        };
+        let outcome = interactors.edit_task(locked).unwrap();
+        assert_eq!(outcome, EditTaskOutcome::PrivateAreaLocked);
+    }
+
+    #[test]
     fn a_deleted_task_can_be_restored() {
         let (_device, _session, interactors) = founded();
         interactors
@@ -372,6 +459,7 @@ mod tests {
                 created_at: Timestamp { unix_millis: 1 },
                 trashed_at: None,
                 substitute: None,
+                open_number: None,
             },
             visibility,
             has_unreadable_due: false,

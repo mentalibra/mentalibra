@@ -18,10 +18,28 @@ pub struct TaskDraft {
 }
 
 /// When a task is due, in the time zone of the device.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskDueDraft {
     pub date: Date,
     pub time: Option<Time>,
+}
+
+/// What was changed about a task on its form.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskEdit {
+    /// The occurrence the form showed.
+    pub number: u32,
+    /// As the form showed it. Only what differs from it is changed.
+    pub before: TaskDraft,
+    pub after: TaskDraft,
+}
+
+/// Why a change is not made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditProblem {
+    Invalid(TaskProblem),
+    /// The task is no longer as the form showed it.
+    OutOfDate,
 }
 
 /// Who is to take care of a task.
@@ -46,6 +64,8 @@ pub enum AssignmentScope {
 pub enum TaskProblem {
     TitleMissing,
     TitleTooLong,
+    /// It would disappear for that person without a word.
+    AssignedToSomeoneElse,
 }
 
 /// A task and the kind of area it is kept in.
@@ -77,6 +97,7 @@ pub(crate) mod test_data {
                 created_at: Timestamp { unix_millis: 7 },
                 trashed_at: None,
                 substitute: None,
+                open_number: None,
             },
             visibility,
             has_unreadable_due: false,

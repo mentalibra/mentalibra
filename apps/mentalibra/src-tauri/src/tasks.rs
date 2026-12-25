@@ -1,8 +1,8 @@
 //! Commands behind the task page. They only call the interactors.
 
 use mentalibra_household::{
-    dialog::{AssignmentInput, OccurrenceKey, TaskFilter, TaskInput, TasksSummary},
-    household_tasks::ChangeTaskOutcome,
+    dialog::{AssignmentInput, OccurrenceKey, TaskEditInput, TaskFilter, TaskInput, TasksSummary},
+    household_tasks::{ChangeTaskOutcome, EditTaskOutcome},
     task_interactors::CreateTaskOutcome,
 };
 use tauri::{AppHandle, State};
@@ -81,5 +81,16 @@ pub fn assign_task(
 ) -> Result<ChangeTaskOutcome, String> {
     interactors
         .run(&app, |interactors| interactors.tasks.assign_task(&input))
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(async)]
+pub fn edit_task(
+    app: AppHandle,
+    interactors: State<'_, SharedInteractors>,
+    input: TaskEditInput,
+) -> Result<EditTaskOutcome, String> {
+    interactors
+        .run(&app, |interactors| interactors.tasks.edit_task(input))
         .map_err(|error| error.to_string())
 }

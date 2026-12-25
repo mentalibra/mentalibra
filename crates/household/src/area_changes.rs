@@ -67,18 +67,29 @@ impl AreaChanges {
         &self,
         change: impl FnOnce(OpenHousehold) -> Option<KeyedArea>,
     ) -> Result<bool, SaveError> {
+        self.save_and_commit_all(|household| change(household).map(|area| vec![area]))
+    }
+
+    /// The same for several areas, one after the other. If one cannot be
+    /// saved, those after it are not either.
+    pub fn save_and_commit_all(
+        &self,
+        change: impl FnOnce(OpenHousehold) -> Option<Vec<KeyedArea>>,
+    ) -> Result<bool, SaveError> {
         let saving = self.session.wait_for_saving();
         let Some(household) = self.session.read_syncable_household() else {
             return Ok(false);
         };
-        let Some(KeyedArea { document, key }) = change(household) else {
+        let Some(areas) = change(household) else {
             return Ok(false);
         };
-        let document = self.save(document, key)?;
-        self.session
-            .change_open_area(document.area_id, |_| document);
+        for KeyedArea { document, key } in areas {
+            let document = self.save(document, key)?;
+            self.session
+                .change_open_area(document.area_id, |_| document);
+            self.sync_queue.add(SyncTrigger::Changed);
+        }
         drop(saving);
-        self.sync_queue.add(SyncTrigger::Changed);
         Ok(true)
     }
 

@@ -37,7 +37,7 @@ impl TaskDocumentMapper {
     /// unless it gets a new one.
     pub fn write(mut area: AreaDocument, task: &Task) -> AreaDocument {
         let document = &mut area.document;
-        let field = field_of(task.task_id);
+        let field = schema::task_key(task.task_id);
         let entry = child(document, &ROOT, &field)
             .unwrap_or_else(|| create_entry(document, &field, task.created_at));
         if text(document, &entry, schema::TITLE).as_ref() != Some(&task.title) {
@@ -55,6 +55,12 @@ impl TaskDocumentMapper {
         write_persons(document, &entry, &task.person_ids);
         write_due(document, &entry, task.due.as_ref());
         write_completions(document, &entry, &task.completions);
+        if open_number_in(document, &entry) != task.open_number {
+            match task.open_number {
+                Some(number) => put(document, &entry, schema::NUMBER, number.to_string()),
+                None => delete(document, &entry, schema::NUMBER),
+            }
+        }
         if trashed_at_in(document, &entry) != task.trashed_at {
             match task.trashed_at {
                 Some(at) => put(document, &entry, schema::TRASHED_AT, at.unix_millis),
@@ -76,10 +82,6 @@ impl TaskDocumentMapper {
             })
             .collect()
     }
-}
-
-fn field_of(task_id: TaskId) -> String {
-    format!("{}{task_id}", schema::TASK)
 }
 
 /// The collections are there from the beginning: two devices creating one of
@@ -236,6 +238,7 @@ fn task_in(
                 StoredDue::Readable(due) => Some(due),
                 StoredDue::Missing | StoredDue::Unreadable => None,
             },
+            open_number: open_number_in(document, entry),
             completions: completions_in(document, entry),
             created_at: Timestamp {
                 unix_millis: number(document, entry, schema::CREATED_AT).unwrap_or_default(),
@@ -259,6 +262,10 @@ fn substitute_in(document: &AutoCommit, entry: &ObjId) -> Option<Substitute> {
         number: decode_number(&text(document, &map, schema::NUMBER)?)?,
         assignee,
     })
+}
+
+fn open_number_in(document: &AutoCommit, entry: &ObjId) -> Option<u32> {
+    decode_number(&text(document, entry, schema::NUMBER)?)
 }
 
 fn trashed_at_in(document: &AutoCommit, entry: &ObjId) -> Option<Timestamp> {
@@ -424,7 +431,7 @@ mod tests {
     }
 
     fn entry_of(area: &AreaDocument, number: u8) -> ObjId {
-        let field = field_of(TaskId::from_bytes([number; 16]));
+        let field = schema::task_key(TaskId::from_bytes([number; 16]));
         child(&area.document, &ROOT, &field).unwrap()
     }
 
@@ -476,6 +483,7 @@ mod tests {
                 due,
                 completions: (1..u32::from(number)).map(done).collect(),
                 assignee: (number % 2 == 0).then_some(ALEX),
+                open_number: (number > 5).then_some(number.into()),
                 substitute: (number > 1).then(|| Substitute {
                     number: number.into(),
                     assignee: (number % 3 == 0).then_some(ALEX),
@@ -636,9 +644,18 @@ mod tests {
         let mut area = Mapper::write(family(), &task(1));
         let document = &mut area.document;
         put(document, &ROOT, "task:no id", "text");
-        put(document, &ROOT, &field_of(TaskId::from_bytes([2; 16])), 1);
+        put(
+            document,
+            &ROOT,
+            &schema::task_key(TaskId::from_bytes([2; 16])),
+            1,
+        );
         // Without a title there is nothing to show.
-        new_map(document, &ROOT, &field_of(TaskId::from_bytes([3; 16])));
+        new_map(
+            document,
+            &ROOT,
+            &schema::task_key(TaskId::from_bytes([3; 16])),
+        );
         let entry = entry_of(&area, 1);
         let document = &mut area.document;
         put(document, &entry, schema::ASSIGNEE, "nobody");

@@ -1,9 +1,6 @@
 //! Which completions of a task count.
 
-use crate::{
-    task::{Completion, TaskDue},
-    task_occurrence::TaskOccurrence,
-};
+use crate::{task::Completion, task_occurrence::TaskOccurrence};
 
 /// How far a task is with one of its occurrences.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,9 +33,8 @@ impl CompletionRules {
 
     /// Only the last occurrence can be undone, and not once the one after it
     /// was given a date of its own.
-    pub fn can_reopen(due: Option<&TaskDue>, last: Option<&Completion>) -> bool {
-        let anchor = due.map_or(1, |due| due.number);
-        last.is_some_and(|last| last.number >= anchor)
+    pub fn can_reopen(first_open: u32, last: Option<&Completion>) -> bool {
+        last.is_some_and(|last| last.number >= first_open)
     }
 
     pub fn find_state(occurrence: &TaskOccurrence, number: u32) -> OccurrenceState {

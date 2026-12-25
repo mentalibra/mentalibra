@@ -1,7 +1,7 @@
 //! Reads and writes single values of an area document.
 
 use automerge::{
-    AutoCommit, ObjId, ObjType, ReadDoc, ScalarValue, Value, transaction::Transactable,
+    AutoCommit, ObjId, ObjType, ROOT, ReadDoc, ScalarValue, Value, transaction::Transactable,
 };
 
 // Writing: only ever to maps found or created here, which Automerge accepts.
@@ -26,6 +26,14 @@ pub(crate) fn map_in(document: &mut AutoCommit, parent: &ObjId, key: &str) -> Ob
 pub(crate) fn new_map(document: &mut AutoCommit, parent: &ObjId, key: &str) -> ObjId {
     document
         .put_object(parent, key, ObjType::Map)
+        .expect("a map takes any object")
+}
+
+/// Copies a map with everything in it, also what this app does not know, to
+/// the root of another document.
+pub(crate) fn copy_map(from: &AutoCommit, map: &ObjId, to: &mut AutoCommit, key: &str) -> ObjId {
+    let content = from.hydrate(map, None).expect("the map was just read");
+    to.batch_create_object(ROOT, key, &content, false)
         .expect("a map takes any object")
 }
 

@@ -35,7 +35,11 @@ impl TaskOccurrences {
         let local_due = due
             .zip(current)
             .map(|(due, current)| find_local_due(due, current.date, local_time));
-        let number = current.map_or(last.map_or(1, |last| last.number), |current| current.number);
+        let undated = entry.task.open_number.unwrap_or(1);
+        let first_open = due.map_or(undated, |due| due.number);
+        let done = last.filter(|last| last.number >= first_open);
+        let undated = done.map_or(first_open, |done| done.number);
+        let number = current.map_or(undated, |current| current.number);
         let substitute = entry.task.substitute;
         let substitute = substitute.filter(|substitute| substitute.number == number);
         TaskOccurrence {
@@ -44,8 +48,8 @@ impl TaskOccurrences {
             is_substituted: substitute.is_some(),
             date: current.map(|current| current.date),
             due: local_due,
-            is_done: current.map_or(last.is_some(), |current| current.is_done),
-            can_reopen: CompletionRules::can_reopen(due, last),
+            is_done: current.map_or(done.is_some(), |current| current.is_done),
+            can_reopen: CompletionRules::can_reopen(first_open, last),
             completions,
             entry,
         }

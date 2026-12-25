@@ -18,6 +18,9 @@ pub struct Task {
     /// Whom the task is for: members and cared-for persons.
     pub person_ids: BTreeSet<MemberId>,
     pub due: Option<TaskDue>,
+    /// Which occurrence is next while the task has no date, if it had others
+    /// before. Otherwise the first one.
+    pub open_number: Option<u32>,
     /// What was done of it, by any device, ordered by number and device.
     pub completions: Vec<Completion>,
     pub created_at: Timestamp,

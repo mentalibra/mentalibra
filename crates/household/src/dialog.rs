@@ -56,7 +56,7 @@ pub struct PersonName {
 }
 
 /// A task as it was typed, with the identifiers the page was given.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskInput {
     pub title: String,
     pub visibility: Visibility,
@@ -73,6 +73,15 @@ pub struct OccurrenceKey {
     pub task_id: String,
     pub number: u32,
     pub is_private: bool,
+}
+
+/// What was changed on the form of a task.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct TaskEditInput {
+    pub key: OccurrenceKey,
+    /// The draft the row came with.
+    pub before: TaskInput,
+    pub after: TaskInput,
 }
 
 /// Who is to take care of a task.
@@ -128,6 +137,8 @@ pub struct TaskRow {
     pub is_recurring: bool,
     /// Missing while nobody of the household takes care of it.
     pub assignee_name: Option<String>,
+    /// What the form begins with to edit the task.
+    pub draft: TaskInput,
     /// Whom it is for.
     pub person_names: Vec<String>,
     /// Another app wrote a due date that this one cannot read.
