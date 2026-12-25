@@ -12,6 +12,7 @@ pub mod device_log_merge;
 pub mod device_log_order;
 pub mod device_log_rules;
 pub mod disputed_removals;
+mod document_fields;
 pub mod family_key_update_codec;
 pub mod household;
 pub mod household_document_mapper;

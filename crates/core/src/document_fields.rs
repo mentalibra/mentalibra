@@ -1,0 +1,59 @@
+//! Reads and writes single values of an area document.
+
+use automerge::{
+    AutoCommit, ObjId, ObjType, ReadDoc, ScalarValue, Value, transaction::Transactable,
+};
+
+// Writing: only ever to maps found or created here, which Automerge accepts.
+
+pub(crate) fn put(
+    document: &mut AutoCommit,
+    map: &ObjId,
+    key: &str,
+    value: impl Into<ScalarValue>,
+) {
+    document
+        .put(map, key, value)
+        .expect("a map takes any value");
+}
+
+/// The map under `key`, created if it is missing.
+pub(crate) fn map_in(document: &mut AutoCommit, parent: &ObjId, key: &str) -> ObjId {
+    child(document, parent, key).unwrap_or_else(|| new_map(document, parent, key))
+}
+
+/// An empty map under `key`, in place of whatever was there.
+pub(crate) fn new_map(document: &mut AutoCommit, parent: &ObjId, key: &str) -> ObjId {
+    document
+        .put_object(parent, key, ObjType::Map)
+        .expect("a map takes any object")
+}
+
+// Reading: anything missing or of another type is `None`.
+
+pub(crate) fn scalar(document: &AutoCommit, map: &ObjId, key: &str) -> Option<ScalarValue> {
+    let (value, _) = document.get(map, key).ok()??;
+    value.into_scalar().ok()
+}
+
+/// Every value under `key`, also those that lost against another one.
+pub(crate) fn values<'a>(
+    document: &'a AutoCommit,
+    map: &ObjId,
+    key: &str,
+) -> impl Iterator<Item = (Value<'a>, ObjId)> {
+    document.get_all(map, key).unwrap_or_default().into_iter()
+}
+
+pub(crate) fn text(document: &AutoCommit, map: &ObjId, key: &str) -> Option<String> {
+    scalar(document, map, key)?.into_string().ok()
+}
+
+pub(crate) fn number(document: &AutoCommit, map: &ObjId, key: &str) -> Option<i64> {
+    scalar(document, map, key)?.as_i64()
+}
+
+pub(crate) fn child(document: &AutoCommit, parent: &ObjId, key: &str) -> Option<ObjId> {
+    let (value, id) = document.get(parent, key).ok()??;
+    (value.to_objtype() == Some(ObjType::Map)).then_some(id)
+}
