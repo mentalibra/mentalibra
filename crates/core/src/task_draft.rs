@@ -39,3 +39,27 @@ pub struct TaskEntry {
     /// Another app wrote a due date that this one cannot read.
     pub has_unreadable_due: bool,
 }
+
+#[cfg(test)]
+pub(crate) mod test_data {
+    use std::collections::BTreeSet;
+
+    use super::*;
+    use crate::household::{TaskId, Timestamp};
+
+    /// A task with nothing but a title.
+    pub fn task_entry(number: u8, visibility: Visibility) -> TaskEntry {
+        TaskEntry {
+            task: Task {
+                task_id: TaskId::from_bytes([number; 16]),
+                title: format!("Task {number}"),
+                assignee: None,
+                person_ids: BTreeSet::new(),
+                due: None,
+                created_at: Timestamp { unix_millis: 7 },
+            },
+            visibility,
+            has_unreadable_due: false,
+        }
+    }
+}

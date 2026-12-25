@@ -17,8 +17,6 @@ pub struct Task {
     pub person_ids: BTreeSet<MemberId>,
     pub due: Option<TaskDue>,
     pub created_at: Timestamp,
-    /// Set once the task is done.
-    pub completion: Option<Completion>,
 }
 
 /// When a task is due, and whether it comes back.

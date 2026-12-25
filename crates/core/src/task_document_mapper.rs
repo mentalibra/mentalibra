@@ -1,0 +1,550 @@
+//! Translates between tasks and the document of the area they are kept in.
+
+use std::{collections::BTreeSet, num::NonZeroU16};
+
+use automerge::{AutoCommit, ObjId, ROOT, ReadDoc, transaction::Transactable};
+use jiff::civil::Weekday;
+
+use crate::{
+    area_schema as schema,
+    document_fields::{child, map_in, new_map, number, put, text},
+    household::{AreaDocument, MemberId, TaskId, Timestamp},
+    task::{DueTime, Recurrence, Rhythm, Task, TaskDue},
+    task_draft::TaskEntry,
+    visibility::Visibility,
+};
+
+/// Writes and reads tasks. Each has an entry of its own at the root, for the
+/// same reason as in `PersonDocumentMapper`.
+#[derive(Debug)]
+pub struct TaskDocumentMapper;
+
+/// A due date as the document has it.
+#[derive(Debug, PartialEq, Eq)]
+enum StoredDue {
+    Missing,
+    Readable(TaskDue),
+    /// Broken, or written by a newer app.
+    Unreadable,
+}
+
+impl TaskDocumentMapper {
+    /// Writes only what differs, so that a change made elsewhere at the same
+    /// time is kept. That also leaves a value alone that this app cannot read,
+    /// unless it gets a new one.
+    pub fn write(mut area: AreaDocument, task: &Task) -> AreaDocument {
+        let document = &mut area.document;
+        let field = field_of(task.task_id);
+        let entry = child(document, &ROOT, &field)
+            .unwrap_or_else(|| create_entry(document, &field, task.created_at));
+        if text(document, &entry, schema::TITLE).as_ref() != Some(&task.title) {
+            put(document, &entry, schema::TITLE, task.title.as_str());
+        }
+        if assignee_in(document, &entry) != task.assignee {
+            match task.assignee {
+                Some(member_id) => {
+                    put(document, &entry, schema::ASSIGNEE, member_id.to_string());
+                }
+                None => delete(document, &entry, schema::ASSIGNEE),
+            }
+        }
+        write_persons(document, &entry, &task.person_ids);
+        write_due(document, &entry, task.due.as_ref());
+        area
+    }
+
+    /// The area without the task, or `None` if the task was not in it. The
+    /// entry is gone, not in the trash: it was moved to another area.
+    pub fn remove(mut area: AreaDocument, task_id: TaskId) -> Option<AreaDocument> {
+        let field = field_of(task_id);
+        area.document.get(ROOT, &field).ok()??;
+        delete(&mut area.document, &ROOT, &field);
+        Some(area)
+    }
+
+    /// Every task with a readable title, ordered by identifier.
+    pub fn list(area: &AreaDocument, visibility: Visibility) -> Vec<TaskEntry> {
+        let document = &area.document;
+        document
+            .keys(ROOT)
+            .filter_map(|field| {
+                let task_id = TaskId::parse(field.strip_prefix(schema::TASK)?)?;
+                let entry = child(document, &ROOT, &field)?;
+                task_in(document, &entry, task_id, visibility)
+            })
+            .collect()
+    }
+}
+
+fn field_of(task_id: TaskId) -> String {
+    format!("{}{task_id}", schema::TASK)
+}
+
+/// The collections are there from the beginning: two devices creating one of
+/// them at once would lose what the other put into it.
+fn create_entry(document: &mut AutoCommit, field: &str, created_at: Timestamp) -> ObjId {
+    let entry = new_map(document, &ROOT, field);
+    put(document, &entry, schema::CREATED_AT, created_at.unix_millis);
+    new_map(document, &entry, schema::PERSONS);
+    new_map(document, &entry, schema::COMPLETIONS);
+    entry
+}
+
+fn write_persons(document: &mut AutoCommit, entry: &ObjId, person_ids: &BTreeSet<MemberId>) {
+    let stored = persons_in(document, entry);
+    if stored == *person_ids {
+        return;
+    }
+    let persons = map_in(document, entry, schema::PERSONS);
+    for removed in stored.difference(person_ids) {
+        delete(document, &persons, &removed.to_string());
+    }
+    for added in person_ids.difference(&stored) {
+        put(document, &persons, &added.to_string(), true);
+    }
+}
+
+/// Replaces the due date as a whole: the date of one device and the time of
+/// another must not come together.
+fn write_due(document: &mut AutoCommit, entry: &ObjId, due: Option<&TaskDue>) {
+    let stored = due_in(document, entry);
+    match (due, stored) {
+        (Some(due), StoredDue::Readable(stored)) if *due == stored => {}
+        (Some(due), _) => {
+            let map = new_map(document, entry, schema::DUE);
+            for (key, value) in encode_due(due) {
+                put(document, &map, key, value);
+            }
+        }
+        (None, StoredDue::Readable(_)) => delete(document, entry, schema::DUE),
+        (None, StoredDue::Missing | StoredDue::Unreadable) => {}
+    }
+}
+
+fn delete(document: &mut AutoCommit, map: &ObjId, key: &str) {
+    document.delete(map, key).expect("the value was just read");
+}
+
+fn encode_due(due: &TaskDue) -> Vec<(&'static str, String)> {
+    let mut fields = vec![(schema::DATE, due.date.to_string())];
+    if let Some(DueTime { time, time_zone }) = &due.time {
+        fields.push((schema::TIME, time.to_string()));
+        fields.push((schema::TIME_ZONE, time_zone.clone()));
+    }
+    if let Some(recurrence) = &due.recurrence {
+        let (rhythm, weekdays) = encode_rhythm(&recurrence.rhythm);
+        fields.push((schema::START, recurrence.start.to_string()));
+        fields.push((schema::EVERY, recurrence.every.to_string()));
+        fields.push((schema::RHYTHM, rhythm.to_owned()));
+        fields.extend(weekdays.map(|weekdays| (schema::WEEKDAYS, weekdays)));
+    }
+    fields
+}
+
+/// The weekdays as numbers in a row, 1 for Monday.
+fn encode_rhythm(rhythm: &Rhythm) -> (&'static str, Option<String>) {
+    match rhythm {
+        Rhythm::Days => ("days", None),
+        Rhythm::Weeks { weekdays } => {
+            let numbers = weekdays.iter().map(|day| day.to_monday_one_offset());
+            ("weeks", Some(numbers.map(|day| day.to_string()).collect()))
+        }
+        Rhythm::Months => ("months", None),
+        Rhythm::Years => ("years", None),
+    }
+}
+
+fn task_in(
+    document: &AutoCommit,
+    entry: &ObjId,
+    task_id: TaskId,
+    visibility: Visibility,
+) -> Option<TaskEntry> {
+    let due = due_in(document, entry);
+    Some(TaskEntry {
+        has_unreadable_due: due == StoredDue::Unreadable,
+        task: Task {
+            task_id,
+            title: text(document, entry, schema::TITLE)?,
+            assignee: assignee_in(document, entry),
+            person_ids: persons_in(document, entry),
+            due: match due {
+                StoredDue::Readable(due) => Some(due),
+                StoredDue::Missing | StoredDue::Unreadable => None,
+            },
+            created_at: Timestamp {
+                unix_millis: number(document, entry, schema::CREATED_AT).unwrap_or_default(),
+            },
+        },
+        visibility,
+    })
+}
+
+fn assignee_in(document: &AutoCommit, entry: &ObjId) -> Option<MemberId> {
+    MemberId::parse(&text(document, entry, schema::ASSIGNEE)?)
+}
+
+fn persons_in(document: &AutoCommit, entry: &ObjId) -> BTreeSet<MemberId> {
+    let persons = child(document, entry, schema::PERSONS);
+    persons
+        .iter()
+        .flat_map(|persons| document.keys(persons))
+        .filter_map(|person_id| MemberId::parse(&person_id))
+        .collect()
+}
+
+fn due_in(document: &AutoCommit, entry: &ObjId) -> StoredDue {
+    if !matches!(document.get(entry, schema::DUE), Ok(Some(_))) {
+        return StoredDue::Missing;
+    }
+    child(document, entry, schema::DUE)
+        .and_then(|map| decode_due(document, &map))
+        .map_or(StoredDue::Unreadable, StoredDue::Readable)
+}
+
+/// `None` if anything in it is broken or unknown: half a due date would be a
+/// wrong one.
+fn decode_due(document: &AutoCommit, map: &ObjId) -> Option<TaskDue> {
+    let field = |key: &str| text(document, map, key);
+    let has = |key: &str| document.keys(map).any(|found| found == key);
+    let time = if has(schema::TIME) {
+        Some(DueTime {
+            time: field(schema::TIME)?.parse().ok()?,
+            time_zone: field(schema::TIME_ZONE)?,
+        })
+    } else {
+        None
+    };
+    let recurrence = if has(schema::RHYTHM) {
+        Some(Recurrence {
+            start: field(schema::START)?.parse().ok()?,
+            every: field(schema::EVERY)?.parse::<NonZeroU16>().ok()?,
+            rhythm: decode_rhythm(&field(schema::RHYTHM)?, field(schema::WEEKDAYS))?,
+        })
+    } else {
+        None
+    };
+    let due = TaskDue {
+        date: field(schema::DATE)?.parse().ok()?,
+        time,
+        recurrence,
+    };
+    // Whatever this app would not write itself comes from a newer one.
+    (encode_due(&due).len() == document.keys(map).count()).then_some(due)
+}
+
+fn decode_rhythm(name: &str, weekdays: Option<String>) -> Option<Rhythm> {
+    match name {
+        "days" => Some(Rhythm::Days),
+        "weeks" => {
+            let weekdays: Option<Vec<_>> = weekdays?
+                .chars()
+                .map(|day| {
+                    let number = i8::try_from(day.to_digit(10)?).ok()?;
+                    Weekday::from_monday_one_offset(number).ok()
+                })
+                .collect();
+            let weekdays = weekdays.filter(|weekdays| !weekdays.is_empty())?;
+            Some(Rhythm::Weeks { weekdays })
+        }
+        "months" => Some(Rhythm::Months),
+        "years" => Some(Rhythm::Years),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use jiff::civil::{date, time};
+
+    use super::*;
+    use crate::{
+        household_document_mapper::{HouseholdDocumentMapper, test_data::*},
+        task_draft::test_data::task_entry,
+    };
+
+    type Mapper = TaskDocumentMapper;
+
+    const ALEX: MemberId = MemberId::from_bytes([1; 16]);
+    const ROBIN: MemberId = MemberId::from_bytes([2; 16]);
+
+    fn family() -> AreaDocument {
+        founding_documents().remove(0)
+    }
+
+    fn fork(area: &mut AreaDocument) -> AreaDocument {
+        AreaDocument {
+            area_id: area.area_id,
+            document: area.document.fork(),
+        }
+    }
+
+    fn task(number: u8) -> Task {
+        task_entry(number, Visibility::Shared).task
+    }
+
+    fn tasks(area: &AreaDocument) -> Vec<Task> {
+        let entries = Mapper::list(area, Visibility::Shared).into_iter();
+        entries.map(|entry| entry.task).collect()
+    }
+
+    /// Merges in both directions, which must come to the same.
+    fn tasks_after_merge(mut one: AreaDocument, mut other: AreaDocument) -> Vec<Task> {
+        let mut turned = fork(&mut other);
+        turned.document.merge(&mut one.document).unwrap();
+        one.document.merge(&mut other.document).unwrap();
+        assert_eq!(tasks(&turned), tasks(&one));
+        tasks(&one)
+    }
+
+    fn entry_of(area: &AreaDocument, number: u8) -> ObjId {
+        let field = field_of(TaskId::from_bytes([number; 16]));
+        child(&area.document, &ROOT, &field).unwrap()
+    }
+
+    fn berlin(hour: i8) -> Option<DueTime> {
+        Some(DueTime {
+            time: time(hour, 30, 0, 0),
+            time_zone: "Europe/Berlin".into(),
+        })
+    }
+
+    fn due(day: i8, time: Option<DueTime>, rhythm: Option<Rhythm>) -> Option<TaskDue> {
+        Some(TaskDue {
+            date: date(2026, 12, day),
+            time,
+            recurrence: rhythm.map(|rhythm| Recurrence {
+                start: date(2026, 12, 1),
+                every: NonZeroU16::new(2).unwrap(),
+                rhythm,
+            }),
+        })
+    }
+
+    #[test]
+    fn tasks_are_read_as_they_were_written() {
+        let weeks = Rhythm::Weeks {
+            weekdays: vec![Weekday::Thursday, Weekday::Monday, Weekday::Sunday],
+        };
+        let mut area = family();
+        let mut expected = Vec::new();
+        for (number, due) in (1..).zip([
+            None,
+            due(24, None, None),
+            due(24, berlin(17), None),
+            due(24, None, Some(Rhythm::Days)),
+            due(24, berlin(8), Some(weeks)),
+            due(24, None, Some(Rhythm::Months)),
+            due(24, None, Some(Rhythm::Years)),
+        ]) {
+            let task = Task {
+                due,
+                assignee: (number % 2 == 0).then_some(ALEX),
+                person_ids: (1..number)
+                    .map(|id| MemberId::from_bytes([id; 16]))
+                    .collect(),
+                ..task(number)
+            };
+            area = Mapper::write(area, &task);
+            expected.push(task);
+        }
+        let entries = Mapper::list(&area, Visibility::Private);
+        assert!(
+            entries.iter().all(|entry| {
+                entry.visibility == Visibility::Private && !entry.has_unreadable_due
+            })
+        );
+        assert_eq!(tasks(&area), expected);
+        // The rest of the household is untouched.
+        let before = HouseholdDocumentMapper::read_household(&[family()]);
+        assert_eq!(HouseholdDocumentMapper::read_household(&[area]), before);
+    }
+
+    #[test]
+    fn everything_but_the_creation_can_be_changed_and_taken_away() {
+        let full = Task {
+            title: "Buy boots".into(),
+            assignee: Some(ROBIN),
+            person_ids: BTreeSet::from([ALEX, ROBIN]),
+            due: due(24, berlin(17), None),
+            ..task(1)
+        };
+        let fewer = Task {
+            person_ids: BTreeSet::from([ROBIN]),
+            due: due(25, None, None),
+            ..full.clone()
+        };
+        let mut area = family();
+        for task in [task(1), full, fewer, task(1)] {
+            area = Mapper::write(area, &task);
+            assert_eq!(tasks(&area), [task]);
+        }
+    }
+
+    #[test]
+    fn writing_the_same_again_changes_nothing() {
+        let task = Task {
+            assignee: Some(ALEX),
+            person_ids: BTreeSet::from([ROBIN]),
+            due: due(24, berlin(17), Some(Rhythm::Days)),
+            ..task(1)
+        };
+        let mut area = Mapper::write(family(), &task);
+        let before = area.document.get_heads();
+        let mut area = Mapper::write(area, &task);
+        assert_eq!(area.document.get_heads(), before);
+    }
+
+    #[test]
+    fn first_tasks_created_on_two_devices_are_both_kept() {
+        let mut area = family();
+        let other = Mapper::write(fork(&mut area), &task(2));
+        let area = Mapper::write(area, &task(1));
+        assert_eq!(tasks_after_merge(area, other), [task(1), task(2)]);
+    }
+
+    #[test]
+    fn different_changes_made_on_two_devices_are_both_kept() {
+        let mut area = Mapper::write(family(), &task(1));
+        let other = Task {
+            title: "Buy boots".into(),
+            person_ids: BTreeSet::from([ALEX]),
+            ..task(1)
+        };
+        let other = Mapper::write(fork(&mut area), &other);
+        let mine = Task {
+            assignee: Some(ROBIN),
+            person_ids: BTreeSet::from([ROBIN]),
+            ..task(1)
+        };
+        let area = Mapper::write(area, &mine);
+        let both = Task {
+            title: "Buy boots".into(),
+            assignee: Some(ROBIN),
+            person_ids: BTreeSet::from([ALEX, ROBIN]),
+            ..task(1)
+        };
+        assert_eq!(tasks_after_merge(area, other), [both]);
+    }
+
+    #[test]
+    fn a_date_never_comes_together_with_the_time_of_another_device() {
+        let with = |due| Task { due, ..task(1) };
+        let before = with(due(20, berlin(8), None));
+        let (mine, other) = (with(due(24, None, None)), with(due(20, berlin(17), None)));
+        let mut area = Mapper::write(family(), &before);
+        let changed = Mapper::write(fork(&mut area), &other);
+        let area = Mapper::write(area, &mine);
+        let merged = tasks_after_merge(area, changed);
+        assert!(merged == [mine] || merged == [other], "{merged:?}");
+    }
+
+    #[test]
+    fn a_removed_task_leaves_no_key_and_only_where_it_was() {
+        let area = Mapper::write(Mapper::write(family(), &task(1)), &task(2));
+        let area = Mapper::remove(area, TaskId::from_bytes([1; 16])).unwrap();
+        assert_eq!(tasks(&area), [task(2)]);
+        let fields: Vec<_> = area.document.keys(ROOT).collect();
+        assert!(!fields.contains(&field_of(TaskId::from_bytes([1; 16]))));
+        assert!(Mapper::remove(area, TaskId::from_bytes([1; 16])).is_none());
+    }
+
+    #[test]
+    fn a_task_moved_away_stays_away_whatever_another_device_changes() {
+        let mut area = Mapper::write(family(), &task(1));
+        let changed = Task {
+            title: "Buy boots".into(),
+            ..task(1)
+        };
+        let other = Mapper::write(fork(&mut area), &changed);
+        let area = Mapper::remove(area, task(1).task_id).unwrap();
+        assert_eq!(tasks_after_merge(area, other), []);
+    }
+
+    #[test]
+    fn broken_entries_of_another_device_do_not_hide_the_others() {
+        let mut area = Mapper::write(family(), &task(1));
+        let document = &mut area.document;
+        put(document, &ROOT, "task:no id", "text");
+        put(document, &ROOT, &field_of(TaskId::from_bytes([2; 16])), 1);
+        // Without a title there is nothing to show.
+        new_map(document, &ROOT, &field_of(TaskId::from_bytes([3; 16])));
+        let entry = entry_of(&area, 1);
+        let document = &mut area.document;
+        put(document, &entry, schema::ASSIGNEE, "nobody");
+        put(document, &entry, schema::CREATED_AT, "early");
+        let persons = child(document, &entry, schema::PERSONS).unwrap();
+        put(document, &persons, "no id", true);
+        let expected = Task {
+            created_at: Timestamp { unix_millis: 0 },
+            ..task(1)
+        };
+        assert_eq!(tasks(&area), std::slice::from_ref(&expected));
+        // Writing the task leaves what this app cannot read.
+        let before = area.document.get_heads();
+        let mut area = Mapper::write(area, &expected);
+        assert_eq!(area.document.get_heads(), before);
+    }
+
+    #[test]
+    fn a_due_date_this_app_cannot_read_is_reported_and_stays_until_there_is_a_new_one() {
+        let weekly = [
+            (schema::DATE, "2026-12-24"),
+            (schema::START, "2026-12-01"),
+            (schema::EVERY, "1"),
+            (schema::RHYTHM, "weeks"),
+            (schema::WEEKDAYS, "14"),
+        ];
+        let broken = [
+            (schema::DATE, "Christmas"),
+            (schema::START, "early"),
+            (schema::EVERY, "0"),
+            (schema::RHYTHM, "moons"),
+            (schema::WEEKDAYS, "18"),
+            (schema::WEEKDAYS, "x"),
+            (schema::WEEKDAYS, ""),
+            (schema::TIME, "17:30:00"),
+            ("season", "winter"),
+        ];
+        let write = |extra: Option<(&str, &str)>| {
+            let mut area = Mapper::write(family(), &task(1));
+            let entry = entry_of(&area, 1);
+            let map = new_map(&mut area.document, &entry, schema::DUE);
+            for (key, value) in weekly.into_iter().chain(extra) {
+                put(&mut area.document, &map, key, value);
+            }
+            area
+        };
+        let intact = Mapper::list(&write(None), Visibility::Shared);
+        assert!(!intact[0].has_unreadable_due);
+        assert!(intact[0].task.due.is_some());
+
+        for (key, value) in broken {
+            let mut area = write(Some((key, value)));
+            let entries = Mapper::list(&area, Visibility::Shared);
+            assert!(entries[0].has_unreadable_due, "{key}: {value}");
+            assert_eq!(entries[0].task, task(1));
+
+            let heads = area.document.get_heads();
+            let mut area = Mapper::write(area, &task(1));
+            assert_eq!(area.document.get_heads(), heads);
+
+            let dated = Task {
+                due: due(24, None, None),
+                ..task(1)
+            };
+            let area = Mapper::write(area, &dated);
+            let entries = Mapper::list(&area, Visibility::Shared);
+            assert!(!entries[0].has_unreadable_due);
+            assert_eq!(entries[0].task, dated);
+        }
+    }
+
+    #[test]
+    fn a_due_date_that_is_no_map_cannot_be_read_either() {
+        let mut area = Mapper::write(family(), &task(1));
+        let entry = entry_of(&area, 1);
+        put(&mut area.document, &entry, schema::DUE, "tomorrow");
+        assert!(Mapper::list(&area, Visibility::Shared)[0].has_unreadable_due);
+    }
+}
