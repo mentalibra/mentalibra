@@ -34,17 +34,21 @@ impl RecurrenceSchedule {
         find_date_from(recurrence, earliest)
     }
 
-    /// The occurrence that comes after the last one that was done. Missing
-    /// ones before that do not come back: whoever got further counts.
-    pub fn find_current(due: &TaskDue, last: Option<&Completion>) -> CurrentDue {
-        let Some(last) = last.filter(|last| last.number >= due.number) else {
+    /// The occurrence that comes after the last one that was done. The
+    /// completions are in order. Missing ones before the last do not come
+    /// back: whoever got further counts.
+    pub fn find_current(due: &TaskDue, completions: &[Completion]) -> CurrentDue {
+        let before = completions.partition_point(|completion| completion.number < due.number);
+        let completions = &completions[before..];
+        let last_day = completions.iter().map(|completion| completion.on).max();
+        let Some((last, last_day)) = completions.last().zip(last_day) else {
             return CurrentDue {
                 number: due.number,
                 date: due.date,
                 is_done: false,
             };
         };
-        find_following(due, last).unwrap_or(CurrentDue {
+        find_following(due, last, last_day).unwrap_or(CurrentDue {
             number: last.number,
             date: last.due.unwrap_or(due.date),
             is_done: true,
@@ -52,18 +56,17 @@ impl RecurrenceSchedule {
     }
 }
 
+/// After every day somebody did the task, also if that was an earlier
+/// occurrence, and after the day it was moved to meanwhile.
+///
 /// `None` if the task does not come back or the calendar ends.
-fn find_following(due: &TaskDue, last: &Completion) -> Option<CurrentDue> {
-    let mut due_date = last.due.unwrap_or(last.on);
-    if last.number == due.number {
-        // It may have been moved while somebody did it. Neither that day nor
-        // the one it had by its rhythm comes again.
-        due_date = due_date.max(due.date).max(due.rhythm_date);
-    }
+fn find_following(due: &TaskDue, last: &Completion, last_day: Date) -> Option<CurrentDue> {
+    let due_date = last.due.unwrap_or(last.on);
+    let due_date = due_date.max(due.date).max(due.rhythm_date);
     let recurrence = due.recurrence.as_ref()?;
     Some(CurrentDue {
         number: last.number.checked_add(1)?,
-        date: RecurrenceSchedule::find_next(recurrence, due_date, last.on).ok()?,
+        date: RecurrenceSchedule::find_next(recurrence, due_date, last_day).ok()?,
         is_done: false,
     })
 }

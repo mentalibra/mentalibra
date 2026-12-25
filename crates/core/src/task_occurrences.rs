@@ -31,7 +31,7 @@ impl TaskOccurrences {
         };
         let due = entry.task.due.as_ref();
         let last = completions.last();
-        let current = due.map(|due| RecurrenceSchedule::find_current(due, last));
+        let current = due.map(|due| RecurrenceSchedule::find_current(due, &completions));
         let local_due = due
             .zip(current)
             .map(|(due, current)| find_local_due(due, current.date, local_time));

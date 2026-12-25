@@ -154,6 +154,11 @@ mod tests {
     /// What two devices show that begin with the same task, change it at the
     /// same time and then sync, in either direction.
     fn synced(before: &TaskEntry, mine: &TaskEntry, theirs: &TaskEntry) -> TaskEntry {
+        synced_after(before, &[mine], theirs)
+    }
+
+    /// The same if this device changes the task several times before.
+    fn synced_after(before: &TaskEntry, mine: &[&TaskEntry], theirs: &TaskEntry) -> TaskEntry {
         let write = TaskDocumentMapper::write;
         let area = AreaDocument {
             area_id: AreaId::from_bytes([1; 16]),
@@ -165,7 +170,7 @@ mod tests {
             document: area.document.fork(),
         };
         let mut other = write(fork(&mut area), &theirs.task);
-        let mut mine = write(area, &mine.task);
+        let mut mine = mine.iter().fold(area, |area, mine| write(area, &mine.task));
         let mut turned = fork(&mut other);
         turned.document.merge(&mut mine.document).unwrap();
         mine.document.merge(&mut other.document).unwrap();
@@ -244,15 +249,12 @@ mod tests {
 
     #[test]
     fn undone_while_somebody_else_does_it_stays_done() {
-        let before = done(&daily(), 1, &noon(DAY), PHONE);
-        let undone = reopened(&before, 1);
+        let before = daily();
+        let finished = done(&before, 1, &noon(DAY), PHONE);
+        let undone = reopened(&finished, 1);
         // The other device did not know yet that it was done.
-        let mut theirs = before.clone();
-        theirs.task.completions.push(Completion {
-            device_id: LAPTOP,
-            ..before.task.completions[0]
-        });
-        let both = synced(&before, &undone, &theirs);
+        let theirs = done(&before, 1, &noon(DAY), LAPTOP);
+        let both = synced_after(&before, &[&finished, &undone], &theirs);
         assert_eq!(open(&both), Some((2, Some(date(2026, 12, 23)))));
         let of_laptop = |done: &Completion| done.device_id == LAPTOP;
         assert!(find(&both).completions.iter().all(of_laptop));
@@ -340,6 +342,41 @@ mod tests {
             open(&reopened(&both, 2)),
             Some((2, Some(date(2026, 12, 24))))
         );
+        // Doing the first late still counts for that day.
+        let late = done(&before, 1, &noon(date(2026, 12, 24)), LAPTOP);
+        let both = synced(&before, &further, &late);
+        assert_eq!(open(&both), Some((3, Some(date(2026, 12, 25)))));
+    }
+
+    #[test]
+    fn who_got_further_goes_on_after_the_day_the_first_was_moved_to() {
+        let before = daily();
+        let further = done(&before, 1, &noon(DAY), PHONE);
+        let further = done(&further, 2, &noon(date(2026, 12, 23)), PHONE);
+        let mut moved = before.clone();
+        moved.task.due.as_mut().unwrap().date = date(2026, 12, 28);
+        let both = synced(&before, &further, &moved);
+        assert_eq!(open(&both), Some((3, Some(date(2026, 12, 29)))));
+    }
+
+    #[test]
+    fn the_next_one_is_at_the_same_time_there_after_the_clocks_change() {
+        let mut due = rhythm(date(2027, 3, 27), Rhythm::Days);
+        due.time = Some(DueTime {
+            time: time(8, 0, 0, 0),
+            time_zone: BERLIN.into(),
+        });
+        // Lagos has no summer time.
+        let here = clock("2027-03-27T07:00Z", "Africa/Lagos");
+        let before = with(Some(due));
+        for (entry, day, hour) in [
+            (before.clone(), 27, 8),
+            (done(&before, 1, &here, PHONE), 28, 7),
+        ] {
+            let due = TaskOccurrences::find(entry, &here).due.unwrap();
+            assert_eq!(due.date, date(2027, 3, day));
+            assert_eq!(due.time, Some(time(hour, 0, 0, 0)));
+        }
     }
 
     #[test]

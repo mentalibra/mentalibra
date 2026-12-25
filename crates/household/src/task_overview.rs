@@ -68,9 +68,13 @@ fn list_done(
             let completions = occurrence.completions.iter();
             completions.map(move |done| (occurrence, done, last == Some(done.number)))
         })
-        // A date far ahead, from a wrong clock for example, moves the task
-        // there. It stays in the list, so that it can be undone.
-        .filter(|(_, done, _)| Some(done.on).max(done.due) >= Some(since))
+        .filter(|(occurrence, done, is_last)| {
+            // A date far ahead, from a wrong clock for example, moves the
+            // task there or ends it for good. It stays in the list, so that
+            // it can be undone.
+            let has_ended = *is_last && occurrence.is_done && is_recurring(occurrence);
+            has_ended || Some(done.on).max(done.due) >= Some(since)
+        })
         .map(|(occurrence, done, is_last)| {
             let completed_by = find_person(names, done.completed_by);
             let row = TaskRow {
@@ -89,6 +93,11 @@ fn list_done(
         .collect();
     rows.sort_by_key(|(at, _)| Reverse(*at));
     rows.into_iter().map(|(_, row)| row).collect()
+}
+
+fn is_recurring(occurrence: &TaskOccurrence) -> bool {
+    let due = occurrence.entry.task.due.as_ref();
+    due.is_some_and(|due| due.recurrence.is_some())
 }
 
 fn find_person<'a>(names: &Names<'a>, id: MemberId) -> Option<&'a PersonName> {
@@ -154,12 +163,12 @@ fn choose_group(date: Option<Date>, today: Date) -> TaskGroup {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
+    use std::{collections::BTreeSet, num::NonZeroU16};
 
     use jiff::civil::{date, time};
     use mentalibra_core::{
         household::{DeviceId, TaskId, Timestamp},
-        task::{Completion, Task},
+        task::{Completion, Recurrence, Rhythm, Task, TaskDue},
         task_draft::TaskEntry,
         task_occurrence::LocalDue,
     };
@@ -353,6 +362,49 @@ mod tests {
         assert_eq!((open[0].number, open[0].completion.as_ref()), (4, None));
         assert_eq!(build(TaskFilter::Mine), []);
         assert_eq!(build(TaskFilter::Private), []);
+    }
+
+    #[test]
+    fn done_shows_the_last_one_of_a_series_that_ended_however_old_it_is() {
+        let old = date(2020, 1, 1);
+        let done = |number| Completion {
+            number,
+            device_id: DeviceId::from_bytes([1; 16]),
+            due: Some(old),
+            at: Timestamp { unix_millis: 1 },
+            on: old,
+            completed_by: ALEX,
+        };
+        let mut ended = TaskOccurrence {
+            number: 2,
+            is_done: true,
+            completions: vec![done(1), done(2)],
+            can_reopen: true,
+            ..due("ended", old, None)
+        };
+        let numbers = |task: &TaskOccurrence| -> Vec<u32> {
+            let rows = build(TaskFilter::Done, vec![task.clone()], TODAY);
+            rows.iter().map(|row| row.number).collect()
+        };
+        let mut due = TaskDue {
+            number: 1,
+            date: old,
+            rhythm_date: old,
+            time: None,
+            recurrence: None,
+        };
+        // Done once: nothing to repair.
+        ended.entry.task.due = Some(due.clone());
+        assert_eq!(numbers(&ended), Vec::<u32>::new());
+        due.recurrence = Some(Recurrence {
+            start: old,
+            every: NonZeroU16::MIN,
+            rhythm: Rhythm::Days,
+        });
+        ended.entry.task.due = Some(due);
+        assert_eq!(numbers(&ended), [2]);
+        ended.is_done = false;
+        assert_eq!(numbers(&ended), Vec::<u32>::new());
     }
 
     #[test]
