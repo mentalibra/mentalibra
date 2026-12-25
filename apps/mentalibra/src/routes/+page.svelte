@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onBackButtonPress } from "@tauri-apps/api/app";
+  import CalendarPage from "#lib/calendar/CalendarPage.svelte";
   import AppFrame from "#lib/frame/AppFrame.svelte";
-  import EmptyPage from "#lib/frame/EmptyPage.svelte";
   import { mayGoBack, mayLeave } from "#lib/frame/leaving.ts";
   import MorePage from "#lib/frame/MorePage.svelte";
   import { pageBefore, type FramedPageName } from "#lib/frame/navigation.ts";
@@ -157,7 +157,7 @@
         onopenlist={(list) => follow("lists", { list })}
       />
     {:else if page.name === "calendar"}
-      <EmptyPage title="calendarTitle" />
+      <CalendarPage household={page.household} />
     {:else if page.name === "lists"}
       <ListsPage
         household={page.household}

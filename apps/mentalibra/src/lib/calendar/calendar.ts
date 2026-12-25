@@ -1,0 +1,276 @@
+/** Calls of the calendar interactions and what the page makes of them. */
+import { invoke } from "@tauri-apps/api/core";
+import type { Locale, MessageKey } from "../i18n.ts";
+import type { Rhythm } from "../tasks/rhythm.ts";
+import type { PersonName } from "../tasks/tasks.ts";
+
+export const calendarViews = ["Week", "Month"] as const;
+
+export type CalendarView = (typeof calendarViews)[number];
+
+/** In the order the form shows them. */
+export const eventVisibilities = ["Shared", "BusyOnly", "Private"] as const;
+
+export type EventVisibility = (typeof eventVisibilities)[number];
+
+/** Dates are like 2027-01-05, times like 15:00:00. */
+export type EventTime =
+  | { kind: "AllDay"; first_day: string; last_day: string }
+  | {
+      kind: "Timed";
+      start: string;
+      start_time: string;
+      end: string;
+      end_time: string;
+      time_zone: string;
+    };
+
+export type EventInput = {
+  title: string;
+  place: string | null;
+  time: EventTime;
+  rhythm: { rhythm: Rhythm; last_date: string | null } | null;
+  person_ids: string[];
+  visibility: EventVisibility;
+};
+
+export type EventKey = { event_id: string; is_private: boolean };
+
+export type EventSummary = {
+  key: EventKey;
+  /** What the form begins with. Its time is the first one. */
+  draft: EventInput;
+  /** This time, where the event takes place. */
+  time: EventTime;
+  is_recurring: boolean;
+  has_unknown_days: boolean;
+  can_edit: boolean;
+  person_names: string[];
+};
+
+export type CalendarRow = {
+  /** On the clock of this device, if it starts on this day. */
+  start: string | null;
+  end: string | null;
+  subject:
+    | { kind: "Event"; value: EventSummary }
+    | { kind: "Busy"; value: { name: string | null; is_me: boolean } };
+};
+
+export type CalendarDay = { date: string; rows: CalendarRow[] };
+
+export type CalendarSummary = {
+  view: CalendarView;
+  date: string;
+  today: string;
+  /** Whole weeks from Monday on. */
+  days: CalendarDay[];
+  persons: PersonName[];
+  is_private_area_open: boolean;
+  time_zone: string;
+};
+
+export type EventProblem =
+  | "TitleMissing"
+  | "TitleTooLong"
+  | "PlaceTooLong"
+  | "EndBeforeStart"
+  | "NoWeekday"
+  | "EveryOutOfRange"
+  | "LastDateBeforeStart"
+  | "TooLongToRepeat"
+  | "DateOutOfRange";
+
+export type CreateEventOutcome =
+  | { kind: "Saved" }
+  /** Saved, but the others do not see yet that I am busy. */
+  | { kind: "BlockMissing" }
+  | { kind: "Invalid"; value: EventProblem }
+  | { kind: "PrivateAreaLocked" };
+
+export type EditEventOutcome =
+  Exclude<CreateEventOutcome, { kind: "BlockMissing" }> | { kind: "Missing" };
+
+/** Missing: gone, private and locked by now, or no longer as shown. */
+export type ChangeEventOutcome = "Saved" | "Missing";
+
+export const visibilityLabels: Record<
+  EventVisibility,
+  [name: MessageKey, hint: MessageKey]
+> = {
+  Shared: ["eventShared", "eventSharedHint"],
+  BusyOnly: ["eventBusyOnly", "eventBusyOnlyHint"],
+  Private: ["eventPrivate", "eventPrivateHint"],
+};
+
+/** Without a date it is today. */
+export const showCalendar = (view: CalendarView, date: string | null) =>
+  invoke<CalendarSummary>("show_calendar", { period: { view, date } });
+
+export const showDeletedEvents = () =>
+  invoke<EventSummary[]>("show_deleted_events");
+
+/** Rejects if the event could not be saved. */
+export const createEvent = (input: EventInput) =>
+  invoke<CreateEventOutcome>("create_event", { input });
+
+/** Rejects if the change could not be saved. */
+export const editEvent = (
+  key: EventKey,
+  before: EventInput,
+  after: EventInput,
+) => invoke<EditEventOutcome>("edit_event", { input: { key, before, after } });
+
+/** Rejects if the change could not be saved. */
+export const deleteEvent = (key: EventKey) =>
+  invoke<ChangeEventOutcome>("delete_event", { key });
+
+/** Rejects if the change could not be saved. */
+export const restoreEvent = (key: EventKey) =>
+  invoke<ChangeEventOutcome>("restore_event", { key });
+
+/** As if it were UTC, so that no clock change gets in between. */
+const toUtc = (date: string, time = "00:00") => new Date(`${date}T${time}Z`);
+
+const addDays = (date: string, days: number) => {
+  const moved = toUtc(date);
+  moved.setUTCDate(moved.getUTCDate() + days);
+  return moved.toISOString().slice(0, 10);
+};
+
+/** The same place in the period before or after this one. */
+export function turnPage(
+  { view, date }: Pick<CalendarSummary, "view" | "date">,
+  pages: -1 | 1,
+): string {
+  if (view === "Week") return addDays(date, 7 * pages);
+  const first = toUtc(`${date.slice(0, 7)}-01`);
+  first.setUTCMonth(first.getUTCMonth() + pages);
+  return first.toISOString().slice(0, 10);
+}
+
+/** Like "January 2027" or "Jan 4 – 10, 2027". */
+export function periodName(
+  locale: Locale,
+  { view, date, days }: Pick<CalendarSummary, "view" | "date" | "days">,
+): string {
+  const [first, last] = [days.at(0), days.at(-1)];
+  if (view === "Month" || !first || !last) {
+    const month = { month: "long", year: "numeric" } as const;
+    return formatDay(locale, date, month);
+  }
+  return new Intl.DateTimeFormat(locale, {
+    dateStyle: "medium",
+    timeZone: "UTC",
+  }).formatRange(toUtc(first.date), toUtc(last.date));
+}
+
+export const formatDay = (
+  locale: Locale,
+  date: string,
+  format: Intl.DateTimeFormatOptions,
+) =>
+  new Intl.DateTimeFormat(locale, { ...format, timeZone: "UTC" }).format(
+    toUtc(date),
+  );
+
+const formatTime = (locale: Locale, time: string) =>
+  new Intl.DateTimeFormat(locale, {
+    timeStyle: "short",
+    timeZone: "UTC",
+  }).format(toUtc("2000-01-01", time));
+
+/** Like "15:00 – 16:00". Only what is on this day. Empty for whole days. */
+export function hoursText(
+  locale: Locale,
+  { start, end }: Pick<CalendarRow, "start" | "end">,
+): string {
+  const [from, until] = [start, end].map((time) =>
+    time === null ? "" : formatTime(locale, time),
+  );
+  return from === until ? (from ?? "") : `${from} – ${until}`.trim();
+}
+
+/**
+ * The hours where the event takes place, if the clock shows others there than
+ * here. Like "09:00 – 10:00 (New York)".
+ */
+export function hoursThere(
+  locale: Locale,
+  { start }: Pick<CalendarRow, "start">,
+  time: EventTime,
+): string | null {
+  if (time.kind !== "Timed" || !start || start === time.start_time) return null;
+  const hours = { start: time.start_time, end: time.end_time };
+  return `${hoursText(locale, hours)} (${placeOf(time.time_zone)})`;
+}
+
+/** Like "New York" for "America/New_York". */
+export const placeOf = (timeZone: string) =>
+  timeZone.slice(timeZone.lastIndexOf("/") + 1).replaceAll("_", " ");
+
+/** The day a new event begins with: today, if the page shows it. */
+export const dayToBegin = ({
+  view,
+  date,
+  today,
+  days,
+}: Pick<CalendarSummary, "view" | "date" | "today" | "days">) => {
+  const isShown = days.some((day) => day.date === today);
+  const isThisMonth = date.slice(0, 7) === today.slice(0, 7);
+  return isShown && (view === "Week" || isThisMonth) ? today : date;
+};
+
+/** What the form of a new event begins with: an hour, on a full one. */
+export const newEvent = (
+  date: string,
+  startHour: number,
+  timeZone: string,
+): EventInput => {
+  const start_time = `${String(startHour).padStart(2, "0")}:00:00`;
+  const begin = { date, time: start_time };
+  const end = moveEnd(begin, { date, time: "00:00:00" }, begin, 60);
+  return {
+    title: "",
+    place: null,
+    time: {
+      kind: "Timed",
+      start: date,
+      start_time,
+      end: end.date,
+      end_time: end.time,
+      time_zone: timeZone,
+    },
+    rhythm: null,
+    person_ids: [],
+    visibility: "Shared",
+  };
+};
+
+export type Moment = { date: string; time: string };
+
+const MINUTE_MILLIS = 60 * 1000;
+
+const isComplete = ({ date, time }: Moment) =>
+  !Number.isNaN(toUtc(date, time).getTime());
+
+/**
+ * Whoever moves the start wants the event to last as long as before. While a
+ * field is empty or the end is before the start, the end stays.
+ */
+export function moveEnd(
+  before: Moment,
+  end: Moment,
+  start: Moment,
+  minutes?: number,
+): Moment {
+  if (![before, end, start].every(isComplete)) return end;
+  const at = ({ date, time }: Moment) => toUtc(date, time).getTime();
+  const lasts =
+    minutes === undefined ? at(end) - at(before) : minutes * MINUTE_MILLIS;
+  const moved = new Date(at(start) + lasts);
+  // Years with five digits have another form.
+  if (lasts < 0 || moved.getUTCFullYear() > 9999) return end;
+  const [date = "", time = ""] = moved.toISOString().split("T");
+  return { date, time: time.slice(0, 8) };
+}
