@@ -1,14 +1,78 @@
 package org.mentalibra.app
 
+import android.Manifest
+import android.content.Intent
+import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
+import android.provider.Settings
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import java.lang.ref.WeakReference
+import java.util.concurrent.CountDownLatch
 
 class MainActivity : TauriActivity() {
+  private var answer: CountDownLatch? = null
+  private var askedAt = 0L
+
+  private val question =
+    registerForActivityResult(ActivityResultContracts.RequestPermission()) { isGranted ->
+      // Whoever refused twice is not asked by Android any more.
+      val wasShown = SystemClock.elapsedRealtime() - askedAt > SHORTEST_QUESTION_MILLIS
+      if (!isGranted && !wasShown) openNotificationSettings()
+      answer?.countDown()
+      answer = null
+    }
+
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
-    BackgroundSync.makeRoomForActivity()
-    super.onCreate(savedInstanceState)
+    BackgroundSync.startActivity(this) { super.onCreate(savedInstanceState) }
+    current = WeakReference(this)
     BackgroundSync.schedule(applicationContext)
     BackgroundSync.watchNetwork(applicationContext)
+  }
+
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    Reminders.open(intent)
+  }
+
+  private fun ask(answer: CountDownLatch) {
+    val isAsked = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+      checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PERMISSION_GRANTED
+    if (isAsked) {
+      this.answer?.countDown()
+      this.answer = answer
+      askedAt = SystemClock.elapsedRealtime()
+      question.launch(Manifest.permission.POST_NOTIFICATIONS)
+    } else {
+      openNotificationSettings()
+      answer.countDown()
+    }
+  }
+
+  private fun openNotificationSettings() {
+    startActivity(
+      Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+        .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+    )
+  }
+
+  companion object {
+    private const val PERMISSION_GRANTED =
+      android.content.pm.PackageManager.PERMISSION_GRANTED
+
+    /** Nobody answers faster than that. */
+    private const val SHORTEST_QUESTION_MILLIS = 300L
+
+    private var current = WeakReference<MainActivity>(null)
+
+    /** Counts down once there is an answer. Null without an open page. */
+    fun askForNotifications(): CountDownLatch? {
+      val activity = current.get() ?: return null
+      val answer = CountDownLatch(1)
+      activity.runOnUiThread { activity.ask(answer) }
+      return answer
+    }
   }
 }

@@ -45,6 +45,13 @@ serde_json.workspace = true
 jni = "0.21"
 ndk-context = "0.1"
 
+[target.'cfg(not(target_os = "android"))'.dependencies]
+sys-locale = "0.3"
+
+[target.'cfg(windows)'.dependencies]
+# The version that the notification plugin of Tauri uses.
+tauri-winrt-notification = "0.8"
+
 [features]
 spike-llm = ["dep:llama-cpp-2"]
 spike-stt = ["dep:whisper-rs"]

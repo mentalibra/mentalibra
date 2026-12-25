@@ -5,27 +5,47 @@
 
 use std::{
     path::Path,
-    sync::{Arc, Mutex, OnceLock, PoisonError},
+    sync::{
+        Arc, Mutex, OnceLock, PoisonError,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
+    time::Duration,
 };
 
 use mentalibra_household::{
     dialog::{DeviceSummary, HouseholdSummary, SyncNoticeSummary},
     pending_join_approval::PendingJoinApproval,
     recovery_interactors::RecoveryInteractors,
+    reminder_interactors::ReminderInteractors,
     session::Session,
     setup_interactors::{SetupInteractors, StartOutcome},
     sync_interactors::SyncInteractors,
     sync_notices::SyncNotices,
     sync_queue::{SyncPauses, SyncQueue, SyncRequests, SyncTrigger},
 };
-use mentalibra_store::keystore_provider::KeystoreProvider;
+use mentalibra_store::{
+    household_file_provider::HouseholdFileProvider, keystore_provider::KeystoreProvider,
+    reminder_store::ReminderStore,
+};
 use mentalibra_sync::{
     rendezvous_provider::RendezvousProvider, sync_peer_provider::SyncPeerProvider,
 };
+#[cfg(windows)]
+use tauri::Manager;
 use tauri::{AppHandle, Emitter, State};
 
-use crate::interactors::SharedInteractors;
+use crate::{
+    android_context::with_context, interactors::SharedInteractors, reminder_system::ReminderSystem,
+};
+
+/// Long enough for several changes at once, short enough to be done before the
+/// private area is locked again.
+const PLAN_PAUSE: Duration = Duration::from_millis(200);
+
+/// How long a lock waits for the reminders at most.
+const LOCK_PAUSE: Duration = Duration::from_millis(500);
 
 static HOUSEHOLD: OnceLock<SyncedHousehold> = OnceLock::new();
 
@@ -38,12 +58,16 @@ pub struct SyncedHousehold {
     pub session: Session,
     pub sync_queue: SyncQueue,
     pub notices: SyncNotices,
+    pub reminders: Arc<ReminderInteractors>,
+    pub reminder_store: ReminderStore,
+    pub reminder_system: Arc<ReminderSystem>,
     sync: Arc<SyncInteractors>,
     /// Android's one-time sync lets recovering devices in by itself.
     #[cfg(target_os = "android")]
     recovery: Arc<RecoveryInteractors>,
     /// Loading locks the household, so only one may do it at a time.
     loading: Mutex<()>,
+    is_answering: AtomicBool,
 }
 
 impl SyncedHousehold {
@@ -54,8 +78,25 @@ impl SyncedHousehold {
 
     fn new(folder: &Path, keystore: KeystoreProvider) -> Self {
         let session = Session::default();
-        let (sync_queue, requests) = SyncQueue::new(SyncPauses::default());
+        let (mut sync_queue, requests) = SyncQueue::new(SyncPauses::default());
+        let plan_requests = sync_queue.listen(SyncPauses {
+            after_change: PLAN_PAUSE,
+            ..SyncPauses::default()
+        });
         let notices = SyncNotices::default();
+        let reminder_system = Arc::new(ReminderSystem::default());
+        let reminder_store =
+            ReminderStore::new(HouseholdFileProvider::new(folder), keystore.clone());
+        let reminders = Arc::new(ReminderInteractors::new(
+            folder,
+            session.clone(),
+            sync_queue.clone(),
+            notices.clone(),
+            reminder_store.clone(),
+            reminder_system.clone(),
+            reminder_system.clone(),
+        ));
+        let after_sync = reminders.clone();
         let sync = Arc::new(SyncInteractors::new(
             folder,
             keystore.clone(),
@@ -63,7 +104,10 @@ impl SyncedHousehold {
             SyncPeerProvider::new(),
             sync_queue.clone(),
             notices.clone(),
-            Arc::new(|household| announce(&household)),
+            Arc::new(move |household| {
+                with_context(|| after_sync.plan_reminders());
+                announce(&household);
+            }),
         ));
         // Lets in devices that hold the recovery sheet, also while locked.
         let recovery = Arc::new(RecoveryInteractors::new(
@@ -76,15 +120,22 @@ impl SyncedHousehold {
             PendingJoinApproval::default(),
             Arc::new(|_| {}),
         ));
-        sync_in_background(sync.clone(), recovery.clone(), requests);
+        sync_in_background(sync.clone(), recovery.clone(), reminders.clone(), requests);
+        plan_in_background(reminders.clone(), plan_requests);
+        #[cfg(not(target_os = "android"))]
+        remind_in_background(reminders.clone(), reminder_system.clone());
         Self {
             session,
             sync_queue,
             notices,
+            reminders,
+            reminder_store,
+            reminder_system,
             sync,
             #[cfg(target_os = "android")]
             recovery,
             loading: Mutex::default(),
+            is_answering: AtomicBool::new(false),
         }
     }
 
@@ -100,6 +151,7 @@ impl SyncedHousehold {
 
     /// Once this device has a household: the others reach it from now on.
     pub fn start_syncing(&self) {
+        self.is_answering.store(true, Ordering::Relaxed);
         self.sync.start_answering();
         self.sync_queue.add(SyncTrigger::Started);
     }
@@ -109,25 +161,49 @@ impl SyncedHousehold {
         self.sync.list_notices()
     }
 
-    /// Syncs once without any page and waits until it is done. Returns
-    /// whether this device has a household.
+    /// Loads the household without any page, for example when an alarm rings.
     #[cfg(target_os = "android")]
-    pub fn sync_once(&self, setup: &mut SetupInteractors) -> bool {
-        {
-            let _loading = self.loading.lock().unwrap_or_else(PoisonError::into_inner);
-            // Already loaded if the app ran before. Loading again would lock it.
-            if self.session.read_syncable_household().is_none() {
-                setup.start();
-                self.sync.start_answering();
-            }
+    pub fn load(&self, setup: &mut SetupInteractors) {
+        let _loading = self.loading.lock().unwrap_or_else(PoisonError::into_inner);
+        // Already loaded if the app ran before. Loading again would lock it.
+        if self.session.read_syncable_household().is_some() {
+            return;
+        }
+        if matches!(setup.start(), StartOutcome::NoHousehold) {
+            self.reminders.stop_reminders();
+        }
+    }
+
+    /// Syncs the loaded household once and waits until it is done. Returns
+    /// whether this device has one.
+    #[cfg(target_os = "android")]
+    pub fn sync_once(&self) -> bool {
+        if !self.is_answering.swap(true, Ordering::Relaxed) {
+            self.sync.start_answering();
         }
         self.sync.check_network();
         let synced = self.sync.sync_changes(SyncTrigger::Scheduled).is_some();
+        // Also in case Android has lost the alarm.
+        with_context(|| self.reminders.plan_reminders());
         // A device that waits with the recovery sheet also gets in from here.
         if let Some(device) = self.recovery.approve_by_recovery_sheet() {
             announce_recovered(&device);
         }
         synced
+    }
+
+    /// The times of private entries can only be read before the lock. A lock
+    /// does not wait long for that.
+    pub fn plan_before_lock() {
+        let Some(household) = HOUSEHOLD.get() else {
+            return;
+        };
+        let (planned, plans) = mpsc::channel();
+        thread::spawn(move || {
+            with_context(|| household.reminders.plan_reminders());
+            planned.send(())
+        });
+        let _ = plans.recv_timeout(LOCK_PAUSE);
     }
 
     /// Called whenever Android has another network.
@@ -157,6 +233,7 @@ pub fn announce_to_pages(app: &AppHandle) {
 fn sync_in_background(
     sync: Arc<SyncInteractors>,
     recovery: Arc<RecoveryInteractors>,
+    reminders: Arc<ReminderInteractors>,
     requests: SyncRequests,
 ) {
     thread::Builder::new()
@@ -164,12 +241,65 @@ fn sync_in_background(
         .spawn(move || {
             while let Some(trigger) = requests.wait_for_next() {
                 if let Some(household) = sync.sync_changes(trigger) {
+                    with_context(|| reminders.plan_reminders());
                     announce(&household);
                 }
                 approve_in_background(recovery.clone());
             }
         })
         .expect("the system can start a thread");
+}
+
+/// Sets the alarm again after every change, without waiting for a sync: that
+/// takes long if no other device answers.
+fn plan_in_background(reminders: Arc<ReminderInteractors>, requests: SyncRequests) {
+    thread::Builder::new()
+        .name("reminder-plan".into())
+        .spawn(move || {
+            while requests.wait_for_next().is_some() {
+                with_context(|| reminders.plan_reminders());
+            }
+        })
+        .expect("the system can start a thread");
+}
+
+/// Rings for as long as the process runs. On Android the system does.
+#[cfg(not(target_os = "android"))]
+fn remind_in_background(reminders: Arc<ReminderInteractors>, system: Arc<ReminderSystem>) {
+    thread::Builder::new()
+        .name("reminders".into())
+        .spawn(move || {
+            loop {
+                reminders.send_reminders(system.wait_for_alarm());
+            }
+        })
+        .expect("the system can start a thread");
+}
+
+/// For whoever clicked on a reminder. Without a page the app starts there.
+#[cfg(any(windows, target_os = "android"))]
+pub fn open_today() {
+    let Some(app) = PAGES.get() else {
+        return;
+    };
+    #[cfg(windows)]
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+    let _ = app.emit("reminder-opened", ());
+}
+
+/// The same name under which the app keeps its master key.
+#[cfg(any(windows, target_os = "android"))]
+pub fn app_identifier() -> String {
+    let config: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json"))
+        .expect("the configuration was read when the app was built");
+    config["identifier"]
+        .as_str()
+        .expect("every app has an identifier")
+        .to_owned()
 }
 
 /// Calls a device that may wait with the recovery sheet, without holding up

@@ -17,7 +17,10 @@ use jni::{
 use mentalibra_household::setup_interactors::SetupInteractors;
 use mentalibra_store::keystore_provider::KeystoreProvider;
 
-use crate::sync::SyncedHousehold;
+use crate::{
+    android_context::{set_missing, with_context},
+    sync::{SyncedHousehold, app_identifier},
+};
 
 /// Gives the key store and the name lookup access to Android. The app itself
 /// does this in Tauri; the job may run without the app.
@@ -49,8 +52,18 @@ pub extern "system" fn Java_org_mentalibra_app_BackgroundSync_releaseContext(
     _env: JNIEnv<'_>,
     _this: JObject<'_>,
 ) {
+    set_missing(true);
     // SAFETY: `BackgroundSync.kt` calls this only after `installContext`.
     unsafe { ndk_context::release_android_context() };
+}
+
+/// Tauri has installed its context.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_mentalibra_app_BackgroundSync_resumeWork(
+    _env: JNIEnv<'_>,
+    _this: JObject<'_>,
+) {
+    set_missing(false);
 }
 
 /// Syncs once. Returns whether this device has a household.
@@ -77,19 +90,15 @@ pub extern "system" fn Java_org_mentalibra_app_BackgroundSync_checkNetwork(
 }
 
 fn sync_once(data_folder: &Path) -> bool {
+    with_context(|| load_household(data_folder)).sync_once()
+}
+
+/// The household of this process, loaded without its PIN if it is not yet.
+pub fn load_household(data_folder: &Path) -> &'static SyncedHousehold {
     let folder = data_folder.join("household");
     let keystore = KeystoreProvider::for_this_system(&app_identifier());
     let household = SyncedHousehold::shared(&folder, keystore.clone());
     let mut setup = SetupInteractors::new(&folder, keystore, household.session.clone());
-    household.sync_once(&mut setup)
-}
-
-/// The same name under which the app keeps its master key.
-fn app_identifier() -> String {
-    let config: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json"))
-        .expect("the configuration was read when the app was built");
-    config["identifier"]
-        .as_str()
-        .expect("every app has an identifier")
-        .to_owned()
+    household.load(&mut setup);
+    household
 }

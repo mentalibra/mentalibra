@@ -3,6 +3,9 @@
 use serde::Serialize;
 
 mod ai_spike;
+mod android_context;
+#[cfg(target_os = "android")]
+mod background_reminders;
 #[cfg(target_os = "android")]
 mod background_sync;
 mod calendar;
@@ -12,7 +15,9 @@ mod lists;
 mod pairing;
 mod private;
 mod recovery;
+mod reminder_system;
 mod scan_spike;
+mod settings;
 mod setup;
 mod sync;
 mod sync_spike;
@@ -79,6 +84,10 @@ pub fn run() {
             recovery::verify_test_line,
             scan_spike::scan_spike_benchmark,
             scan_spike::scan_spike_detect,
+            settings::allow_notifications,
+            settings::save_reminder_settings,
+            settings::schedule_test_reminder,
+            settings::show_reminder_settings,
             setup::create_household,
             setup::start_app,
             setup::unlock_app,
