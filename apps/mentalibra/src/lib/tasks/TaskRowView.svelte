@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
   import { pickLocale, t } from "#lib/i18n.ts";
+  import { rhythmText } from "./rhythm.ts";
   import { dueText, type TaskRow } from "./tasks.ts";
 
   type Props = {
@@ -8,10 +9,11 @@
     /** Just completed. */
     crossedOut?: boolean;
     before?: Snippet;
+    onedit?: () => void;
     children?: Snippet;
   };
 
-  let { row, crossedOut = false, before, children }: Props = $props();
+  let { row, crossedOut = false, before, onedit, children }: Props = $props();
 
   const locale = pickLocale(navigator.language);
   const doneText = $derived.by(() => {
@@ -31,6 +33,9 @@
   const details = $derived(
     [
       doneText ?? dueText(locale, row, new Date()),
+      !row.completion &&
+        row.draft.due?.rhythm &&
+        rhythmText(locale, row.draft.due.rhythm),
       row.is_private
         ? t(locale, "privateMark")
         : row.completion
@@ -49,7 +54,16 @@
 <li>
   {@render before?.()}
   <div>
-    <strong class:crossedOut>{row.title}</strong>
+    {#if onedit}
+      <button
+        aria-label={t(locale, "editTask").replace("{title}", () => row.title)}
+        onclick={onedit}
+      >
+        <strong>{row.title}</strong>
+      </button>
+    {:else}
+      <strong class:crossedOut>{row.title}</strong>
+    {/if}
     <span>{details}</span>
     {#if row.has_unreadable_due}
       <span>{t(locale, "unreadableDue")}</span>
@@ -73,6 +87,15 @@
     flex: 1 1 8rem;
     min-width: 0;
     overflow-wrap: anywhere;
+  }
+
+  button {
+    min-height: var(--touch-size);
+    margin: 0;
+    padding: 0;
+    color: inherit;
+    text-align: start;
+    background: transparent;
   }
 
   strong {

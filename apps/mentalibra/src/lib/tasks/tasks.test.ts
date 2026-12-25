@@ -20,6 +20,13 @@ const row = (title: string, group: TaskGroup, is_private = false): TaskRow => ({
   assignee: null,
   is_substituted: false,
   is_recurring: false,
+  draft: {
+    title,
+    visibility: is_private ? "Private" : "Shared",
+    assignee: null,
+    person_ids: [],
+    due: null,
+  },
   assignee_name: null,
   person_names: [],
   has_unreadable_due: false,

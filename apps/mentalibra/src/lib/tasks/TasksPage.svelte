@@ -14,6 +14,7 @@
     filterLabels,
     groupLabels,
     groupRows,
+    newDraft,
     reopenTask,
     restoreTask,
     rowKey,
@@ -38,6 +39,7 @@
   let shown = $state<TasksSummary | null>(null);
   let failed = $state(false);
   let creating = $state(false);
+  let editing = $state<TaskRow | null>(null);
 
   /** What was just deleted, as long as it can be undone here. */
   let deleted = $state<TaskRow | null>(null);
@@ -52,7 +54,13 @@
     visibleRows(withCompleted(shown?.rows ?? [], completed), privateArea.open),
   );
   const title = $derived<MessageKey>(
-    creating ? "newTask" : filter === "Trash" ? "trash" : "tasksTitle",
+    creating
+      ? "newTask"
+      : editing
+        ? "editTaskTitle"
+        : filter === "Trash"
+          ? "trash"
+          : "tasksTitle",
   );
   const needsPin = $derived(filter === "Private" && !privateArea.open);
 
@@ -118,6 +126,11 @@
     if (await change(assignTask(row, assignee, scope))) assigning = null;
   }
 
+  // What is private must not stay on the screen.
+  $effect(() => {
+    if (!privateArea.open && editing?.is_private) editing = null;
+  });
+
   // Undoing is offered for a while. After that the trash still has the task.
   $effect(() => {
     if (!deleted) return;
@@ -127,6 +140,7 @@
 
   function finish() {
     creating = false;
+    editing = null;
     void load(filter);
   }
 
@@ -159,9 +173,20 @@
   {#if creating && shown}
     <TaskForm
       persons={shown.persons}
-      startPrivate={filter === "Private"}
+      draft={newDraft(
+        shown.persons,
+        filter === "Private" ? "Private" : "Shared",
+      )}
       onsaved={finish}
-      onclose={() => (creating = false)}
+      onclose={finish}
+    />
+  {:else if editing && shown}
+    <TaskForm
+      persons={shown.persons}
+      row={editing}
+      draft={editing.draft}
+      onsaved={finish}
+      onclose={finish}
     />
   {:else if shown && filter === "Trash"}
     <p>{t(locale, "trashIntro")}</p>
@@ -227,7 +252,11 @@
         <ul>
           {#each rowsOfGroup as row (rowKey(row))}
             {@const isDone = crossedOut.has(rowKey(row))}
-            <TaskRowView {row} crossedOut={isDone}>
+            <TaskRowView
+              {row}
+              crossedOut={isDone}
+              onedit={isDone ? undefined : () => (editing = row)}
+            >
               {#snippet before()}
                 {#if !row.has_unreadable_due}
                   <button

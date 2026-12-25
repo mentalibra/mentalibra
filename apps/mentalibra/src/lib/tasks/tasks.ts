@@ -1,6 +1,7 @@
 /** Calls of the task interactions and what the page makes of them. */
 import { invoke } from "@tauri-apps/api/core";
 import type { Locale, MessageKey } from "../i18n.ts";
+import type { Rhythm } from "./rhythm.ts";
 
 export const taskFilters = ["Mine", "All", "Private", "Done"] as const;
 
@@ -41,6 +42,8 @@ export type TaskRow = {
   /** Somebody other than usual does, only this time. */
   is_substituted: boolean;
   is_recurring: boolean;
+  /** What the form begins with. */
+  draft: TaskInput;
   assignee_name: string | null;
   person_names: string[];
   has_unreadable_due: boolean;
@@ -65,17 +68,25 @@ export type TaskInput = {
   visibility: "Shared" | "Private";
   assignee: string | null;
   person_ids: string[];
-  due: { date: string; time: string | null } | null;
+  due: { date: string; time: string | null; rhythm: Rhythm | null } | null;
 };
 
 export type AssignmentScope = "OnlyThisTime" | "FromNowOn";
 
-export type TaskProblem = "TitleMissing" | "TitleTooLong";
+export type TaskProblem =
+  | "TitleMissing"
+  | "TitleTooLong"
+  | "AssignedToSomeoneElse"
+  | "NoWeekday"
+  | "EveryOutOfRange"
+  | "DateOutOfRange";
 
 export type CreateTaskOutcome =
   | { kind: "Saved" }
   | { kind: "Invalid"; value: TaskProblem }
   | { kind: "PrivateAreaLocked" };
+
+export type EditTaskOutcome = CreateTaskOutcome | { kind: "Missing" };
 
 /** Missing: gone, private and locked by now, or no longer as shown. */
 export type ChangeTaskOutcome = "Saved" | "Missing";
@@ -102,12 +113,30 @@ export const showTasks = (filter: TaskFilter) =>
 export const createTask = (input: TaskInput) =>
   invoke<CreateTaskOutcome>("create_task", { input });
 
+/** What the form of a new task begins with. */
+export const newDraft = (
+  persons: PersonName[],
+  visibility: TaskInput["visibility"],
+): TaskInput => ({
+  title: "",
+  visibility,
+  assignee: persons.find((person) => person.is_me)?.person_id ?? null,
+  person_ids: [],
+  due: null,
+});
+
 /** What the app needs to find exactly this row again. */
 const keyOf = ({ task_id, number, is_private }: TaskRow) => ({
   task_id,
   number,
   is_private,
 });
+
+/** Rejects if the change could not be saved. */
+export const editTask = (row: TaskRow, before: TaskInput, after: TaskInput) =>
+  invoke<EditTaskOutcome>("edit_task", {
+    input: { key: keyOf(row), before, after },
+  });
 
 /** Rejects if the change could not be saved. */
 export const deleteTask = (row: TaskRow) =>

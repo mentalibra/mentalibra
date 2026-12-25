@@ -5,67 +5,119 @@
   import PrivatePinForm from "#lib/household/PrivatePinForm.svelte";
   import { pickLocale, t, type MessageKey } from "#lib/i18n.ts";
   import AssigneeSelect from "./AssigneeSelect.svelte";
-  import { createTask, type PersonName, type TaskProblem } from "./tasks.ts";
+  import { firstDate, isPossibleEvery, rhythmText } from "./rhythm.ts";
+  import RhythmFields from "./RhythmFields.svelte";
+  import {
+    createTask,
+    editTask,
+    type PersonName,
+    type TaskInput,
+    type TaskProblem,
+    type TaskRow,
+  } from "./tasks.ts";
 
   type Props = {
     persons: PersonName[];
-    /** Begins as a private task. */
-    startPrivate: boolean;
+    /** What the form begins with. */
+    draft: TaskInput;
+    /** The task to change. Without it a new one is created. */
+    row?: TaskRow;
     onsaved: () => void;
     onclose: () => void;
   };
 
-  let { persons, startPrivate, onsaved, onclose }: Props = $props();
+  let { persons, draft, row, onsaved, onclose }: Props = $props();
 
   const locale = pickLocale(navigator.language);
   const problems: Record<TaskProblem, MessageKey> = {
     TitleMissing: "taskTitleMissing",
     TitleTooLong: "taskTitleTooLong",
+    AssignedToSomeoneElse: "taskAssignedToSomeoneElse",
+    NoWeekday: "taskNoWeekday",
+    EveryOutOfRange: "taskEveryOutOfRange",
+    DateOutOfRange: "taskDateOutOfRange",
   };
   // The form keeps what it began with, whatever a sync brings meanwhile.
   // svelte-ignore state_referenced_locally
-  const before = {
-    assignee: persons.find((person) => person.is_me)?.person_id ?? "",
-    isPrivate: startPrivate,
-  };
-  let title = $state("");
-  let date = $state("");
-  let time = $state("");
-  let assignee = $state(before.assignee);
-  let personIds = $state<string[]>([]);
-  let isPrivate = $state(before.isPrivate);
+  const before = $state.snapshot(draft);
+  // svelte-ignore state_referenced_locally
+  const edited = $state.snapshot(row);
+  let title = $state(before.title);
+  let date = $state(before.due?.date ?? "");
+  // Without the seconds, as the field has it.
+  let time = $state(before.due?.time?.slice(0, 5) ?? "");
+  let rhythm = $state(before.due?.rhythm ?? null);
+  let assignee = $state(before.assignee ?? "");
+  let personIds = $state(before.person_ids);
+  let isPrivate = $state(before.visibility === "Private");
   let problem = $state<TaskProblem | null>(null);
-  let notSaved = $state(false);
+  let failure = $state<"taskNotSaved" | "taskOutdated" | null>(null);
   let needsPin = $state(false);
   let busy = $state(false);
 
-  const hasChanges = () =>
-    title !== "" ||
-    date !== "" ||
-    personIds.length > 0 ||
-    assignee !== before.assignee ||
-    isPrivate !== before.isPrivate;
+  /** An empty or odd number becomes one that is refused. */
+  const typedRhythm = $derived(
+    rhythm && {
+      ...rhythm,
+      every: isPossibleEvery(rhythm.every) ? rhythm.every : 0,
+    },
+  );
+  const input = $derived<TaskInput>({
+    title,
+    visibility: isPrivate ? "Private" : "Shared",
+    assignee: assignee || null,
+    person_ids: personIds,
+    due: date ? { date, time: time || null, rhythm: typedRhythm } : null,
+  });
+  const isTitleProblem = $derived(problem?.startsWith("Title"));
+  const isSameRhythm = $derived(
+    JSON.stringify(before.due?.rhythm ?? null) === JSON.stringify(typedRhythm),
+  );
+  const rhythmHint = $derived.by(() => {
+    if (!date || !typedRhythm?.every) return null;
+    const { unit, weekdays } = typedRhythm;
+    if (unit === "Weeks" && weekdays.length === 0) return null;
+    const text = rhythmText(locale, typedRhythm);
+    if (edited && isSameRhythm) {
+      const isMoved = date !== before.due?.date;
+      return isMoved ? `${text}. ${t(locale, "onlyThisOneMoves")}` : text;
+    }
+    const first = new Date(`${firstDate(date, typedRhythm)}T00:00:00`);
+    const day = new Intl.DateTimeFormat(locale, { dateStyle: "medium" });
+    return t(locale, "rhythmFrom")
+      .replace("{rhythm}", () => text)
+      .replace("{day}", () => day.format(first));
+  });
+  const moveHint = $derived<MessageKey | null>(
+    !edited || edited.is_private === isPrivate
+      ? null
+      : isPrivate
+        ? "taskBecomesPrivate"
+        : "taskBecomesShared",
+  );
+
+  const written = () => JSON.stringify(input);
+  const atFirst = written();
+  const hasChanges = () => written() !== atFirst;
 
   async function save() {
     if (busy) return;
     busy = true;
     problem = null;
-    notSaved = false;
+    failure = null;
     needsPin = false;
     leaving.asked = false;
     try {
-      const outcome = await createTask({
-        title,
-        visibility: isPrivate ? "Private" : "Shared",
-        assignee: assignee || null,
-        person_ids: $state.snapshot(personIds),
-        due: date ? { date, time: time || null } : null,
-      });
+      const after = $state.snapshot(input);
+      const outcome = edited
+        ? await editTask(edited, before, after)
+        : await createTask(after);
       if (outcome.kind === "Invalid") problem = outcome.value;
       else if (outcome.kind === "PrivateAreaLocked") needsPin = true;
+      else if (outcome.kind === "Missing") failure = "taskOutdated";
       else onsaved();
     } catch {
-      notSaved = true;
+      failure = "taskNotSaved";
     } finally {
       busy = false;
     }
@@ -82,6 +134,7 @@
 </script>
 
 <form
+  novalidate
   onsubmit={submit}
   oninput={() => {
     leaving.asked = false;
@@ -91,16 +144,27 @@
 >
   <Field
     label={t(locale, "taskTitle")}
-    problem={problem ? t(locale, problems[problem]) : undefined}
+    problem={problem && isTitleProblem
+      ? t(locale, problems[problem])
+      : undefined}
     bind:value={title}
     autocomplete="off"
   />
+  {#if edited?.has_unreadable_due}
+    <p>{t(locale, "unreadableDue")}</p>
+  {/if}
   <div class="due">
     <Field label={t(locale, "taskDate")} bind:value={date} type="date" />
     {#if date}
       <Field label={t(locale, "taskTime")} bind:value={time} type="time" />
     {/if}
   </div>
+  {#if date}
+    <RhythmFields {date} bind:value={rhythm} />
+    {#if rhythmHint}
+      <p class="hint">{rhythmHint}</p>
+    {/if}
+  {/if}
   <label class="choice">
     <input type="checkbox" bind:checked={isPrivate} />
     <span>
@@ -108,6 +172,9 @@
       <small>{t(locale, "taskPrivateHint")}</small>
     </span>
   </label>
+  {#if moveHint}
+    <p class="hint">{t(locale, moveHint)}</p>
+  {/if}
   {#if !isPrivate}
     <AssigneeSelect {persons} bind:value={assignee} />
   {/if}
@@ -124,13 +191,16 @@
       </label>
     {/each}
   </fieldset>
-  {#if notSaved}
-    <p role="alert">{t(locale, "taskNotSaved")}</p>
+  {#if problem && !isTitleProblem}
+    <p role="alert">{t(locale, problems[problem])}</p>
+  {/if}
+  {#if failure}
+    <p role="alert">{t(locale, failure)}</p>
   {/if}
   <DiscardQuestion {hasChanges} {onclose} />
-  {#if !needsPin}
+  {#if !needsPin && failure !== "taskOutdated"}
     <button disabled={busy}>
-      {t(locale, notSaved ? "tryAgain" : "save")}
+      {t(locale, failure ? "tryAgain" : "save")}
     </button>
   {/if}
   <button type="button" class="quiet" disabled={busy} onclick={onclose}>
@@ -175,6 +245,11 @@
     width: 1.35rem;
     height: 1.35rem;
     accent-color: var(--accent);
+  }
+
+  .hint {
+    margin-top: 0.75rem;
+    font-size: 0.9em;
   }
 
   small {

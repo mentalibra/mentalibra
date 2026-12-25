@@ -73,8 +73,8 @@ mod tests {
 
     use super::*;
     use crate::{
-        household::Timestamp,
-        task::{DueTime, test_data::once},
+        household::{MemberId, Timestamp},
+        task::{DueTime, Substitute, test_data::once},
         task_draft::test_data::task_entry,
         visibility::Visibility,
     };
@@ -128,5 +128,26 @@ mod tests {
         };
         let entry = task_entry(1, Visibility::Shared);
         assert_eq!(TaskOccurrences::find(entry, &local_time).due, None);
+    }
+
+    #[test]
+    fn a_substitute_takes_care_of_one_occurrence_only() {
+        let [alex, robin] = [1, 2].map(|id| MemberId::from_bytes([id; 16]));
+        let local_time = LocalTime {
+            now: Timestamp { unix_millis: 0 },
+            today: date(2026, 12, 24),
+            time_zone: "UTC".into(),
+        };
+        for (number, assignee, is_substituted) in [(1, robin, true), (2, alex, false)] {
+            let mut entry = task_entry(1, Visibility::Shared);
+            entry.task.assignee = Some(alex);
+            entry.task.substitute = Some(Substitute {
+                number,
+                assignee: Some(robin),
+            });
+            let found = TaskOccurrences::find(entry, &local_time);
+            assert_eq!(found.assignee, Some(assignee));
+            assert_eq!(found.is_substituted, is_substituted);
+        }
     }
 }
