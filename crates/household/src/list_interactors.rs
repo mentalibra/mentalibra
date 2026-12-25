@@ -125,7 +125,8 @@ impl ListInteractors {
         }
         self.change_list(key, |lists, list_id, visibility| {
             lists.change(list_id, visibility, |list| {
-                ListUpdate::rename(list, name.to_owned())
+                let is_active = list.trashed_at.is_none();
+                is_active.then(|| ListUpdate::rename(list, name.to_owned()))
             })
         })
     }
@@ -135,7 +136,7 @@ impl ListInteractors {
         let local_time = ClockProvider::read_local_time();
         self.change_list(key, |lists, list_id, visibility| {
             lists.change(list_id, visibility, |list| {
-                ListUpdate::trash(list, &local_time)
+                Some(ListUpdate::trash(list, &local_time))
             })
         })
     }
@@ -143,7 +144,7 @@ impl ListInteractors {
     /// Brings a list back from the trash.
     pub fn restore_list(&self, key: &ListKey) -> Result<ChangeListOutcome, SaveError> {
         self.change_list(key, |lists, list_id, visibility| {
-            lists.change(list_id, visibility, ListUpdate::restore)
+            lists.change(list_id, visibility, |list| Some(ListUpdate::restore(list)))
         })
     }
 
@@ -479,8 +480,11 @@ mod tests {
         assert_eq!(lists.show_list(&key), None);
         assert_eq!(lists.add_list_item(&key, item("Ball")).unwrap(), MISSING);
         assert_eq!(lists.check_off_list_item(&soap).unwrap(), MISSING);
+        assert_eq!(lists.remove_list_item(&soap).unwrap(), MISSING);
+        assert_eq!(lists.rename_list(&key, "Drugstore").unwrap(), MISSING);
 
         assert_eq!(lists.restore_list(&key).unwrap(), SAVED);
+        assert_eq!(fixture.list(&key).name, "Chemist");
         assert_eq!(fixture.list(&key).open_items.len(), 1);
     }
 

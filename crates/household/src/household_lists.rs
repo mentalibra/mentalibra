@@ -104,16 +104,17 @@ impl HouseholdLists {
         })
     }
 
-    /// Saves what `change` makes of a list, also of one in the trash.
+    /// Saves what `change` makes of a list, also of one in the trash. With
+    /// `None` the list stays as it is.
     pub fn change(
         &self,
         list_id: ListId,
         visibility: Visibility,
-        change: impl FnOnce(HouseholdList) -> HouseholdList,
+        change: impl FnOnce(HouseholdList) -> Option<HouseholdList>,
     ) -> Result<ChangeListOutcome, SaveError> {
         self.change_area(visibility, |document, lists| {
             let list = ListEntries::find(lists, list_id)?.list;
-            Some(ListDocumentMapper::write(document, &change(list)))
+            Some(ListDocumentMapper::write(document, &change(list)?))
         })
     }
 
@@ -156,13 +157,15 @@ impl HouseholdLists {
         })
     }
 
-    /// Removes an entry for good.
+    /// Removes an entry for good, but none of a list in the trash: the list
+    /// comes back with all of them.
     pub fn remove_item(
         &self,
         item_id: ItemId,
         visibility: Visibility,
     ) -> Result<ChangeListOutcome, SaveError> {
-        self.change_area(visibility, |document, _| {
+        self.change_area(visibility, |document, lists| {
+            ListEntries::find_item(ListEntries::list_active(lists), item_id)?;
             ListDocumentMapper::remove_item(document, item_id)
         })
     }
