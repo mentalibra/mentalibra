@@ -149,8 +149,15 @@ removing punctuation. Time / audio excludes loading the model.
 | Parakeet TDT 0.6B v3, int8 | ONNX Runtime (onnx-asr) | 630 MB | 5.2 % | 0.04 | CC-BY-4.0 |
 | Parakeet TDT 0.6B v3, fp32 | ONNX Runtime | 2.5 GB | 5.1 % | 0.08 | CC-BY-4.0 |
 | Cohere Transcribe 2 Nano | PyTorch (Transformers), fp32 | 870 MB (bf16) | 3.5 % | 0.08 | Apache-2.0 |
+| Moonshine Streaming Small DE (~123M) | PyTorch (Transformers), fp32 | 431 MB (fp32; ~122 MB int8) | 5.8 % | 0.07 | MIT |
+| Moonshine Streaming Tiny DE (27M) | PyTorch (Transformers), fp32 | 104 MB (fp32; ~32 MB int8) | 9.7 % | 0.03 | MIT |
 
-- Both newer models make half or a third of Whisper small's errors and run
+- The small German-only Moonshine models are the surprise: Small DE nearly
+  matches Parakeet at a fifth of its size, and Tiny DE (27M parameters)
+  beats Whisper small at about 1/15 of its size. Moonshine publishes
+  quantized ONNX builds (int8 costs about 1 point of error rate according
+  to its model card) and is built for streaming on small devices.
+- Parakeet and Cohere Nano make half or a third of Whisper small's errors and run
   3–8× faster on the same CPU. Whisper small's 10.5 % matches what the
   Motorola showed (≈ 11 %).
 - **Caveats:** FLEURS is read news-style text, not short household
@@ -162,8 +169,9 @@ removing punctuation. Time / audio excludes loading the model.
   ONNX Runtime (MIT, C++) or getting it to load in tract, which already runs
   the scan model. Cohere Nano is published for Transformers only; it would
   need an ONNX or ggml conversion first.
-- Next step: run Parakeet int8 on the Motorola and the Mi 8 Lite with the
-  ten test sentences, through ONNX Runtime or tract.
+- Next step: run Moonshine Small DE and Parakeet int8 (ONNX) on the
+  Motorola and the Mi 8 Lite with the ten test sentences, through ONNX
+  Runtime or tract.
 
 ## Recommendation per device class
 
