@@ -468,7 +468,7 @@ mod tests {
         assert!(session.change_open_area(private, |area| area).is_none());
         let changed = with_member(copy.into_family_area(), 1);
         session.change_open_area(family, |area| {
-            AreaMerge::run(area, changed.document).unwrap()
+            AreaMerge::run(area, changed.document).unwrap().document
         });
         let copy = session.read_syncable_household().unwrap();
         assert_eq!(member_names(&copy.documents), ["Alex", "Member 1"]);
@@ -483,7 +483,7 @@ mod tests {
 
         let merge = |session: &Session, changed: KeyedArea| {
             session.change_open_area(changed.document.area_id, |open| {
-                AreaMerge::run(open, changed.document).unwrap()
+                AreaMerge::run(open, changed.document).unwrap().document
             })
         };
         merge(&session, with_member(one, 1));

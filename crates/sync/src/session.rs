@@ -67,7 +67,8 @@ impl SyncSession {
     }
 
     /// The peer contradicts the history of this document: both hold a
-    /// different change in the same place. They can never be merged again.
+    /// different change in the same place. Syncing alone cannot
+    /// merge them.
     pub fn is_split(&self) -> bool {
         self.is_split
     }

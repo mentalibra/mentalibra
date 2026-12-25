@@ -80,7 +80,7 @@ mod tests {
     ) -> Result<(), ReceivedAreaProblem> {
         let mut other = copy(&mut own);
         change(&mut other.document);
-        let merged = AreaMerge::run(own.clone(), other).unwrap();
+        let merged = AreaMerge::run(own.clone(), other).unwrap().document;
         ReceivedAreaRules::check_merged_area(&own, &merged)
     }
 
@@ -108,7 +108,7 @@ mod tests {
             crate::household::DeviceId::from_bytes([9; 16]),
             "Tablet",
         );
-        let merged = AreaMerge::run(own.clone(), other).unwrap();
+        let merged = AreaMerge::run(own.clone(), other).unwrap().document;
         assert_eq!(ReceivedAreaRules::check_merged_area(&own, &merged), Ok(()));
     }
 
@@ -195,7 +195,7 @@ mod tests {
         let mut other = copy(&mut own);
         own.document.put(ROOT, key, one).unwrap();
         other.document.put(ROOT, key, two).unwrap();
-        AreaMerge::run(own, other).unwrap()
+        AreaMerge::run(own, other).unwrap().document
     }
 
     #[test]
@@ -244,7 +244,7 @@ mod tests {
                 Some(name) => other.document.put(&household, NAME, name).unwrap(),
                 None => other.document.delete(&household, NAME).unwrap(),
             }
-            let mut merged = AreaMerge::run(own.clone(), other).unwrap();
+            let mut merged = AreaMerge::run(own.clone(), other).unwrap().document;
             assert_eq!(ReceivedAreaRules::check_merged_area(&own, &merged), Ok(()));
             let saved = AreaCodec::encode_area(&mut merged);
             let loaded = AreaCodec::decode_area(&saved).unwrap();
@@ -264,7 +264,7 @@ mod tests {
         one.document.delete(&household, NAME).unwrap();
         two.document.put(&household, NAME, 5).unwrap();
         for own in [&one, &two] {
-            let merged = AreaMerge::run(one.clone(), two.clone()).unwrap();
+            let merged = AreaMerge::run(one.clone(), two.clone()).unwrap().document;
             assert_eq!(ReceivedAreaRules::check_merged_area(own, &merged), Ok(()));
         }
     }

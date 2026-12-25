@@ -17,7 +17,6 @@ use crate::{
 impl From<(MergeProblem, DeviceId)> for SyncNotice {
     fn from((problem, sender): (MergeProblem, DeviceId)) -> Self {
         match problem {
-            MergeProblem::Split => Self::SplitHistory(sender),
             MergeProblem::DifferentAreas | MergeProblem::Rejected(_) => {
                 Self::InvalidChanges(sender)
             }
@@ -39,7 +38,7 @@ impl From<(SyncNotice, &HouseholdAccess, &Household)> for SyncNoticeSummary {
         let (kind, device_id) = match notice {
             SyncNotice::AppUpdateNeeded => (SyncNoticeKind::AppUpdateNeeded, None),
             SyncNotice::InvalidChanges(id) => (SyncNoticeKind::InvalidChanges, Some(id)),
-            SyncNotice::SplitHistory(id) => (SyncNoticeKind::SplitHistory, Some(id)),
+            SyncNotice::HistoryRepaired => (SyncNoticeKind::HistoryRepaired, None),
             SyncNotice::UnusableKey(id) => (SyncNoticeKind::UnusableKey, Some(id)),
             SyncNotice::NewerEntries(id) => (SyncNoticeKind::NewerEntries, Some(id)),
             SyncNotice::ManyEntries(id) => (SyncNoticeKind::ManyEntries, Some(id)),
@@ -68,7 +67,6 @@ mod tests {
     fn problems_become_notices_about_the_sender() {
         let sender = DeviceId::from_bytes([1; 16]);
         let merge = |problem: MergeProblem| SyncNotice::from((problem, sender));
-        assert_eq!(merge(MergeProblem::Split), SyncNotice::SplitHistory(sender));
         for problem in [
             MergeProblem::DifferentAreas,
             MergeProblem::Rejected("no".into()),
@@ -97,10 +95,6 @@ mod tests {
                 SyncNotice::InvalidChanges(phone),
                 SyncNoticeKind::InvalidChanges,
             ),
-            (
-                SyncNotice::SplitHistory(phone),
-                SyncNoticeKind::SplitHistory,
-            ),
             (SyncNotice::UnusableKey(phone), SyncNoticeKind::UnusableKey),
         ] {
             assert_eq!(
@@ -114,9 +108,10 @@ mod tests {
         for (notice, kind) in [
             (SyncNotice::AppUpdateNeeded, SyncNoticeKind::AppUpdateNeeded),
             (SyncNotice::UnusableSheet, SyncNoticeKind::UnusableSheet),
+            (SyncNotice::HistoryRepaired, SyncNoticeKind::HistoryRepaired),
             (
-                SyncNotice::SplitHistory(DeviceId::from_bytes([0; 16])),
-                SyncNoticeKind::SplitHistory,
+                SyncNotice::InvalidChanges(DeviceId::from_bytes([0; 16])),
+                SyncNoticeKind::InvalidChanges,
             ),
         ] {
             assert_eq!(

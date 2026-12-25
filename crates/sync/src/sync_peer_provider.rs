@@ -13,6 +13,7 @@ use std::{
     time::Duration,
 };
 
+use automerge::AutoCommit;
 use iroh::{
     Endpoint, EndpointAddr, EndpointId, Watcher,
     endpoint::{Connection, Incoming, RecvStream, SendStream, WeakConnectionHandle},
@@ -36,7 +37,7 @@ use crate::{
 pub use crate::entry_exchange::ReceivedEntries;
 
 /// Raise the number whenever the messages change.
-const ALPN: &[u8] = b"mentalibra/sync/2";
+const ALPN: &[u8] = b"mentalibra/sync/3";
 
 /// A device that is switched off must not hold up the others for long.
 const REACH_TIME: Duration = Duration::from_secs(15);
@@ -51,11 +52,9 @@ pub struct NotReachable;
 /// What an exchange with another device brought.
 #[derive(Debug, Default)]
 pub struct ExchangedAreas {
-    /// The areas the other device changed.
+    /// The areas the other device changed. If its history contradicts the own
+    /// one, this is its version alone.
     pub changed: Vec<KeyedArea>,
-    /// Areas whose history contradicts the one of the other device. Nothing
-    /// was taken over from there.
-    pub split: Vec<AreaId>,
 }
 
 /// A device that wants to sync. Nothing was exchanged yet; dropping it turns
@@ -382,18 +381,19 @@ async fn sync_each(
 ) -> Result<ExchangedAreas, SyncError> {
     let mut exchanged = ExchangedAreas::default();
     for KeyedArea { document, key } in areas {
-        if !may_go_on() {
-            return Err(SyncError::Connection("the device may not sync".into()));
-        }
+        check_access(may_go_on)?;
         let area_id = document.area_id;
-        let document = Mutex::new(document.document);
+        let own = document.document;
+        // What a failed sync leaves behind must not be passed on.
+        let document = Mutex::new(own.clone());
         let outcome = sync_over(&document, role, SyncSession::new(), receive, send).await?;
-        if outcome.is_split {
-            exchanged.split.push(area_id);
-        } else if outcome.changed {
-            let document = document
-                .into_inner()
-                .unwrap_or_else(PoisonError::into_inner);
+        let is_split = agree_on_split(outcome.is_split, receive, send).await?;
+        let received = if is_split {
+            Some(exchange_whole(role, own, may_go_on, receive, send).await?)
+        } else {
+            outcome.changed.then(|| into_document(document))
+        };
+        if let Some(document) = received {
             exchanged.changed.push(KeyedArea {
                 document: AreaDocument { area_id, document },
                 key,
@@ -401,6 +401,59 @@ async fn sync_each(
         }
     }
     Ok(exchanged)
+}
+
+/// Often only one side notices that the histories contradict each other.
+async fn agree_on_split(
+    is_split: bool,
+    receive: &mut RecvStream,
+    send: &mut SendStream,
+) -> Result<bool, SyncError> {
+    let answer = if is_split {
+        // An empty message would be read as a quiet frame.
+        Frame::Message(vec![1])
+    } else {
+        Frame::Quiet
+    };
+    write_frame(send, &answer).await?;
+    let other = read_frame(receive).await?;
+    Ok(is_split || !other.is_quiet())
+}
+
+/// Sends the own version of an area and gets the other one, each into an empty
+/// document. The caller sends first.
+async fn exchange_whole(
+    role: Role,
+    own: AutoCommit,
+    may_go_on: &AccessCheck,
+    receive: &mut RecvStream,
+    send: &mut SendStream,
+) -> Result<AutoCommit, SyncError> {
+    let own = Mutex::new(own);
+    let received = Mutex::new(AutoCommit::new());
+    let documents = match role {
+        Role::Initiator => [&own, &received],
+        Role::Responder => [&received, &own],
+    };
+    for document in documents {
+        check_access(may_go_on)?;
+        sync_over(document, role, SyncSession::new(), receive, send).await?;
+    }
+    Ok(into_document(received))
+}
+
+fn check_access(may_go_on: &AccessCheck) -> Result<(), SyncError> {
+    if may_go_on() {
+        Ok(())
+    } else {
+        Err(SyncError::Connection("the device may not sync".into()))
+    }
+}
+
+fn into_document(document: Mutex<AutoCommit>) -> AutoCommit {
+    document
+        .into_inner()
+        .unwrap_or_else(PoisonError::into_inner)
 }
 
 async fn write_area_ids(send: &mut SendStream, areas: &[KeyedArea]) -> Result<(), SyncError> {
@@ -458,7 +511,14 @@ pub mod test_data {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::mpsc::{self, Receiver};
+    use std::{
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering::SeqCst},
+            mpsc::{self, Receiver},
+        },
+        thread,
+    };
 
     use automerge::{AutoCommit, ROOT, ReadDoc, transaction::Transactable};
     use mentalibra_store::{keys::AreaKey, secret_provider::SecretProvider};
@@ -606,33 +666,62 @@ mod tests {
         assert!(pair.answered().1.changed.is_empty());
     }
 
-    #[test]
-    fn a_split_area_does_not_stop_the_others() {
+    /// Both sides of an area that somebody told two different things.
+    fn split_area() -> (KeyedArea, KeyedArea) {
         let key = SecretProvider::draw_personal_key();
         let mut common = AutoCommit::new();
         common.put(ROOT, "common", true).unwrap();
+        common.commit();
         // A plain clone goes on as the same writer.
         let (mut mine, mut theirs) = (common.clone(), common);
         mine.put(ROOT, "milk", true).unwrap();
         theirs.put(ROOT, "bread", true).unwrap();
-        let split = key.area_id;
-        let mut areas = vec![keyed(&key, mine)];
-        let mut their_areas = vec![keyed(&key, theirs)];
+        (keyed(&key, mine), keyed(&key, theirs))
+    }
+
+    #[test]
+    fn both_sides_of_a_split_area_get_the_other_version() {
+        let (mine, theirs) = split_area();
+        let split = mine.document.area_id;
+        let mut areas = vec![mine];
+        let mut their_areas = vec![theirs];
         // Some of them are most likely synced after the split area.
         while areas.len() < 5 {
             let (area, their_area) = area_on_both("diary", "letter");
             areas.push(area);
             their_areas.push(their_area);
         }
-        let others = &area_ids(&areas) - &HashSet::from([split]);
         let pair = pair(their_areas);
         let received = pair.exchange(&areas);
         let (_, sent) = pair.answered();
-        for side in [&received, &sent] {
-            assert_eq!(area_ids(&side.changed), others);
+        for (side, own, other) in [(&received, "milk", "bread"), (&sent, "bread", "milk")] {
+            assert_eq!(area_ids(&side.changed), area_ids(&areas));
+            for area in &side.changed {
+                if area.document.area_id == split {
+                    assert!(has_note(area, "common") && has_note(area, other));
+                    assert!(!has_note(area, own));
+                } else {
+                    assert!(has_note(area, "diary") && has_note(area, "letter"));
+                }
+            }
         }
-        assert!(received.split.contains(&split) || sent.split.contains(&split));
-        assert!(received.split.len() <= 1 && sent.split.len() <= 1);
+    }
+
+    #[test]
+    fn a_whole_version_goes_only_to_a_device_that_may_still_have_it() {
+        // Asked before the area, before the own version and before the other.
+        for allowed in [1, 2] {
+            let (mine, theirs) = split_area();
+            let [(caller, connection), (host, called)] = connected();
+            let asked = AtomicUsize::new(0);
+            let while_allowed: AccessCheck = Arc::new(move || asked.fetch_add(1, SeqCst) < allowed);
+            let hosting =
+                thread::spawn(move || host.exchange_areas(called, vec![theirs], always()).is_err());
+            let exchanged = caller.exchange_areas(connection, vec![mine], while_allowed);
+            assert!(exchanged.is_err());
+            drop(caller);
+            assert!(hosting.join().unwrap());
+        }
     }
 
     /// Two devices that are connected to each other: the calling one first.
@@ -664,7 +753,7 @@ mod tests {
             signature: [number; 64],
         };
         let (area, their_area) = area_on_both("milk", "bread");
-        let answering = std::thread::spawn(move || {
+        let answering = thread::spawn(move || {
             let received = host.exchange_entries(&called, vec![entry(1), entry(2)]);
             let areas = host.exchange_areas(called, vec![their_area], always());
             (received, areas.unwrap())
@@ -685,7 +774,7 @@ mod tests {
         let [(caller, connection), (host, called)] = connected();
         let (first, their_first) = area_on_both("milk", "bread");
         let (second, their_second) = area_on_both("diary", "letter");
-        let answering = std::thread::spawn(move || {
+        let answering = thread::spawn(move || {
             host.exchange_areas(called, vec![their_first, their_second], always())
         });
         let asked = Arc::new(Mutex::new(0));
@@ -715,7 +804,7 @@ mod tests {
         assert!(called.connection.close_reason().is_none());
 
         // The other side gets no answer while this one waits for it.
-        let waiting = std::thread::spawn(move || caller.exchange_entries(&connection, Vec::new()));
+        let waiting = thread::spawn(move || caller.exchange_entries(&connection, Vec::new()));
         host.disconnect(&caller_key);
         assert!(called.connection.close_reason().is_some());
         assert!(!waiting.join().unwrap().is_complete);
