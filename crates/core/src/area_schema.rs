@@ -39,13 +39,15 @@
 //! family area
 //!   busy:<id>:<field>
 //!              member_id, time (JSON), excluded:<day>
+//!   reminders:<member id>
+//!              how this member wants to be reminded (JSON)
 //!
 //! Events and blocks have no map of their own: each field is a value at the
 //! root. So several devices can create the same one at the same time, and
 //! what one deleted can come back.
 //! ```
 
-use crate::household::{BusyId, EventId, ItemId, ListId, TaskId};
+use crate::household::{BusyId, EventId, ItemId, ListId, MemberId, TaskId};
 
 /// Version of this layout. Raise it only for changes older apps cannot read.
 pub(crate) const SCHEMA_VERSION: i64 = 0;
@@ -124,6 +126,8 @@ pub(crate) const LIST_ITEM: &str = "list_item:";
 pub(crate) const TASK: &str = "task:";
 /// Starts the key of a cared-for person.
 pub(crate) const PERSON: &str = "person:";
+/// Starts the key of the reminder preferences of a member.
+pub(crate) const REMINDERS: &str = "reminders:";
 pub(crate) const FAMILY_KEY_UPDATE_OF: &str = "family_key_update:";
 
 /// Where the task is, at the root of its area.
@@ -150,4 +154,10 @@ pub(crate) fn event_prefix(event_id: EventId) -> String {
 /// area.
 pub(crate) fn busy_prefix(busy_id: BusyId) -> String {
     format!("{BUSY}{busy_id}:")
+}
+
+/// Where the reminder preferences of the member are, at the root of the family
+/// area.
+pub(crate) fn reminders_key(member_id: MemberId) -> String {
+    format!("{REMINDERS}{member_id}")
 }
