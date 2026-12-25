@@ -3386,6 +3386,7 @@ version = "0.1.0"
 dependencies = [
  "automerge",
  "ed25519-dalek",
+ "jiff 1.1.1",
  "mentalibra-core",
  "mentalibra-store",
  "mentalibra-sync",

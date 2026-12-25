@@ -1,5 +1,6 @@
 //! Data the pages show: plain data without behaviour.
 
+use jiff::civil::Date;
 use mentalibra_core::household::{CodeLine, Timestamp};
 use serde::{Deserialize, Serialize};
 
@@ -15,6 +16,7 @@ pub struct HouseholdSummary {
 pub struct HouseholdMembersSummary {
     pub household_name: String,
     pub members: Vec<MemberSummary>,
+    pub cared_for_persons: Vec<CaredForPersonSummary>,
 }
 
 /// A member of the household.
@@ -26,6 +28,27 @@ pub struct MemberSummary {
     /// Whoever uses this device.
     pub is_me: bool,
     pub device_count: usize,
+}
+
+/// A cared-for person of the household.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CaredForPersonSummary {
+    /// Hexadecimal, as the page hands it back to change the person.
+    pub person_id: String,
+    pub name: String,
+    pub birth_date: Option<Date>,
+}
+
+/// Somebody a task can be for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PersonName {
+    /// Hexadecimal.
+    pub person_id: String,
+    pub name: String,
+    /// Only members can be responsible for a task.
+    pub is_member: bool,
+    /// Whoever uses this device.
+    pub is_me: bool,
 }
 
 /// One device of the household as the device page shows it.

@@ -21,6 +21,11 @@ pub mod load;
 pub mod log_identifiers;
 #[cfg(test)]
 mod log_test_data;
+pub mod person;
+pub mod person_document_mapper;
+pub mod person_factory;
+pub mod person_rules;
+pub mod person_update;
 pub mod received_area_rules;
 pub mod recovery_request_codec;
 pub mod recurrence_schedule;

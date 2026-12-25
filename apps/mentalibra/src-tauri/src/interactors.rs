@@ -78,7 +78,12 @@ impl Interactors {
             private: PrivateInteractors::new(&folder, keystore.clone(), session.clone()),
             vault: VaultInteractors::new(&folder, keystore, session),
             pairing,
-            household: HouseholdInteractors::new(household.session.clone()),
+            household: HouseholdInteractors::new(
+                &folder,
+                household.session.clone(),
+                household.sync_queue.clone(),
+                household.notices.clone(),
+            ),
             synced: household,
         }
     }

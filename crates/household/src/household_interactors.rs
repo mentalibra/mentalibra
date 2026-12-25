@@ -1,53 +1,266 @@
 //! What the household page can do.
 
-use mentalibra_core::household_document_mapper::HouseholdDocumentMapper;
+use std::path::Path;
+
+use mentalibra_core::{
+    household::MemberId,
+    household_document_mapper::HouseholdDocumentMapper,
+    person::{CaredForPersonDraft, PersonProblem},
+    person_document_mapper::PersonDocumentMapper,
+    person_factory::PersonFactory,
+    person_rules::PersonRules,
+    person_update::PersonUpdate,
+};
+use mentalibra_store::{
+    area_store::AreaStore, household_file_provider::HouseholdFileProvider, save_error::SaveError,
+    secret_provider::SecretProvider,
+};
+use serde::Serialize;
 
 use crate::{
-    dialog::HouseholdMembersSummary, household_members::HouseholdMembers, session::Session,
+    area_changes::AreaChanges, clock_provider::ClockProvider, dialog::HouseholdMembersSummary,
+    household_members::HouseholdMembers, household_persons::HouseholdPersons, session::Session,
+    sync_notices::SyncNotices, sync_queue::SyncQueue,
 };
 
-/// Shows who belongs to the household.
+/// How adding a cared-for person ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", content = "value")]
+pub enum AddPersonOutcome {
+    Saved,
+    Invalid(PersonProblem),
+}
+
+/// How changing a cared-for person ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", content = "value")]
+pub enum EditPersonOutcome {
+    Saved,
+    Invalid(PersonProblem),
+    /// The page is out of date.
+    Missing,
+}
+
+/// Shows who belongs to the household and keeps the cared-for persons.
 #[derive(Debug)]
 pub struct HouseholdInteractors {
     session: Session,
+    persons: HouseholdPersons,
 }
 
 impl HouseholdInteractors {
-    pub const fn new(session: Session) -> Self {
-        Self { session }
+    /// Works on the household in `folder` that is open in `session`.
+    pub fn new(
+        folder: &Path,
+        session: Session,
+        sync_queue: SyncQueue,
+        notices: SyncNotices,
+    ) -> Self {
+        let areas = AreaStore::new(HouseholdFileProvider::new(folder));
+        let area_changes = AreaChanges::new(session.clone(), areas, sync_queue, notices);
+        Self {
+            persons: HouseholdPersons::new(session.clone(), area_changes),
+            session,
+        }
     }
 
     /// # Panics
     /// If the household is locked.
     pub fn show_household(&self) -> HouseholdMembersSummary {
-        let open = self.session.read_open_household();
+        let family = self.session.read_open_household().into_family_area();
         HouseholdMembers::summarize(
             &self.session.read_known_devices().access,
-            &HouseholdDocumentMapper::read_household(&open.documents),
-            open.keyring.device_id,
+            &HouseholdDocumentMapper::read_household(std::slice::from_ref(&family.document)),
+            &PersonDocumentMapper::list_cared_for_persons(&family.document),
+            self.session.read_locked_keyring().device_id,
         )
+    }
+
+    pub fn add_cared_for_person(
+        &self,
+        draft: &CaredForPersonDraft,
+    ) -> Result<AddPersonOutcome, SaveError> {
+        let draft = match PersonRules::check(draft, ClockProvider::read_clock()) {
+            Ok(draft) => draft,
+            Err(problem) => return Ok(AddPersonOutcome::Invalid(problem)),
+        };
+        let person = PersonFactory::create(draft, SecretProvider::draw_person_id());
+        self.persons.save(&person)?;
+        Ok(AddPersonOutcome::Saved)
+    }
+
+    /// # Panics
+    /// If the household is locked.
+    pub fn edit_cared_for_person(
+        &self,
+        person_id: &str,
+        draft: &CaredForPersonDraft,
+    ) -> Result<EditPersonOutcome, SaveError> {
+        let draft = match PersonRules::check(draft, ClockProvider::read_clock()) {
+            Ok(draft) => draft,
+            Err(problem) => return Ok(EditPersonOutcome::Invalid(problem)),
+        };
+        let person = MemberId::parse(person_id).and_then(|id| self.persons.find(id));
+        let Some(person) = person else {
+            return Ok(EditPersonOutcome::Missing);
+        };
+        self.persons.save(&PersonUpdate::apply(person, draft))?;
+        Ok(EditPersonOutcome::Saved)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::setup_interactors::test_data::*;
+    use std::fs;
 
-    #[test]
-    fn a_new_household_shows_its_founder() {
+    use automerge::{ROOT, ReadDoc};
+    use jiff::civil::{Date, date};
+
+    use super::*;
+    use crate::{dialog::CaredForPersonSummary, setup_interactors::test_data::*};
+
+    /// A founded household, open in the session.
+    fn founded() -> (TestDevice, Session, HouseholdInteractors) {
         let device = TestDevice::new();
         let session = Session::default();
         device
             .launch_app(&session)
             .create_household(&draft(), PIN)
             .unwrap();
-        let shown = HouseholdInteractors::new(session).show_household();
+        let interactors = HouseholdInteractors::new(
+            device.folder.path(),
+            session.clone(),
+            unheard_queue(),
+            SyncNotices::default(),
+        );
+        (device, session, interactors)
+    }
+
+    fn person_draft(name: &str, birth_date: Option<Date>) -> CaredForPersonDraft {
+        let name = name.into();
+        CaredForPersonDraft { name, birth_date }
+    }
+
+    fn cared_for(interactors: &HouseholdInteractors) -> Vec<CaredForPersonSummary> {
+        interactors.show_household().cared_for_persons
+    }
+
+    #[test]
+    fn a_new_household_shows_its_founder() {
+        let (_device, _, interactors) = founded();
+        let shown = interactors.show_household();
         assert_eq!(shown.household_name, "Sample household");
+        assert_eq!(shown.cared_for_persons, []);
         assert_eq!(shown.members.len(), 1);
         let founder = &shown.members[0];
         assert_eq!(founder.name, "Alex");
         assert!(founder.is_me);
         assert_eq!(founder.device_count, 1);
+    }
+
+    #[test]
+    fn a_child_is_added_changed_and_still_there_after_a_restart() {
+        let (device, _, interactors) = founded();
+        let birth_date = Some(date(2019, 5, 4));
+        let added = interactors.add_cared_for_person(&person_draft(" Mai ", birth_date));
+        assert_eq!(added.unwrap(), AddPersonOutcome::Saved);
+        let shown = cared_for(&interactors);
+        assert_eq!(shown.len(), 1);
+        assert_eq!(
+            (shown[0].name.as_str(), shown[0].birth_date),
+            ("Mai", birth_date)
+        );
+
+        let person_id = &shown[0].person_id;
+        let edited = interactors.edit_cared_for_person(person_id, &person_draft("Mia", None));
+        assert_eq!(edited.unwrap(), EditPersonOutcome::Saved);
+        let expected = CaredForPersonSummary {
+            person_id: person_id.clone(),
+            name: "Mia".into(),
+            birth_date: None,
+        };
+        let expected = [expected];
+        assert_eq!(cared_for(&interactors), expected);
+
+        let session = Session::default();
+        let mut setup = device.launch_app(&session);
+        setup.start();
+        setup.unlock_app(PIN).unwrap();
+        let restarted = HouseholdInteractors {
+            persons: interactors.persons.clone(),
+            session,
+        };
+        assert_eq!(cared_for(&restarted), expected);
+    }
+
+    #[test]
+    fn a_wrong_input_or_an_unknown_person_changes_nothing() {
+        let (_device, _, interactors) = founded();
+        let added = interactors.add_cared_for_person(&person_draft(" ", None));
+        let invalid = AddPersonOutcome::Invalid(PersonProblem::NameMissing);
+        assert_eq!(added.unwrap(), invalid);
+
+        let edit = |person_id: &str, name| {
+            let draft = person_draft(name, None);
+            interactors
+                .edit_cared_for_person(person_id, &draft)
+                .unwrap()
+        };
+        let unknown = MemberId::from_bytes([7; 16]).to_string();
+        let invalid = EditPersonOutcome::Invalid(PersonProblem::NameMissing);
+        assert_eq!(edit(&unknown, ""), invalid);
+        assert_eq!(edit(&unknown, "Mia"), EditPersonOutcome::Missing);
+        assert_eq!(edit("no id", "Mia"), EditPersonOutcome::Missing);
+        assert_eq!(cared_for(&interactors), []);
+    }
+
+    #[test]
+    fn nothing_about_a_child_is_in_the_private_area() {
+        let (_device, session, interactors) = founded();
+        let draft = person_draft("Mia", Some(date(2019, 5, 4)));
+        interactors.add_cared_for_person(&draft).unwrap();
+        let open = session.read_open_household();
+        assert_eq!(open.documents.len(), 2);
+        let family = open.keyring.family_key.area_id;
+        for area in open.documents {
+            let holds_person = area
+                .document
+                .keys(ROOT)
+                .any(|key| key.starts_with("person:"));
+            assert_eq!(holds_person, area.area_id == family);
+        }
+    }
+
+    #[test]
+    fn a_failed_save_can_be_tried_again_without_a_second_child() {
+        let (device, _, interactors) = founded();
+        let areas = device.folder.path().join("areas");
+        let aside = device.folder.path().join("aside");
+        fs::rename(&areas, &aside).unwrap();
+        // A file in place of the folder, so that nothing can be written.
+        fs::write(&areas, b"").unwrap();
+        let mia = person_draft("Mia", None);
+        assert!(interactors.add_cared_for_person(&mia).is_err());
+        assert_eq!(cared_for(&interactors), []);
+
+        fs::remove_file(&areas).unwrap();
+        fs::rename(&aside, &areas).unwrap();
+        interactors.add_cared_for_person(&mia).unwrap();
+        assert_eq!(cared_for(&interactors).len(), 1);
+    }
+
+    #[test]
+    fn members_and_children_are_named_for_the_tasks() {
+        let (_device, _, interactors) = founded();
+        interactors
+            .add_cared_for_person(&person_draft("Mia", None))
+            .unwrap();
+        let names = interactors.persons.list_names();
+        let shown: Vec<_> = names
+            .iter()
+            .map(|person| (person.name.as_str(), person.is_member, person.is_me))
+            .collect();
+        assert_eq!(shown, [("Alex", true, true), ("Mia", false, false)]);
+        assert_eq!(names[1].person_id, cared_for(&interactors)[0].person_id);
     }
 }

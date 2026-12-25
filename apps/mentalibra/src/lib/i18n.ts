@@ -165,6 +165,20 @@ export const messages = {
     listsTitle: "Lists",
     moreTitle: "More",
     householdTitle: "Household",
+    caredForPersons: "Cared-for persons",
+    caredForPersonsIntro:
+      "People you look after, for example children. They have no device of their own here. All members can see and change them.",
+    addCaredForPerson: "Add a person",
+    personName: "Name",
+    birthDate: "Date of birth (optional)",
+    birthDateInFuture:
+      "This date is in the future. Leave it empty if you do not know it yet.",
+    personNotSaved:
+      "The person could not be saved on this device. Check the free storage and try again.",
+    edit: "Edit",
+    cancel: "Cancel",
+    discard: "Discard",
+    discardInput: "Your input is not saved yet.",
     me: "you",
     oneDevice: "1 device",
     deviceCount: "{count} devices",
@@ -507,6 +521,20 @@ export const messages = {
     listsTitle: "Listen",
     moreTitle: "Mehr",
     householdTitle: "Haushalt",
+    caredForPersons: "Versorgte Personen",
+    caredForPersonsIntro:
+      "Menschen, um die ihr euch kümmert, zum Beispiel Kinder. Sie haben hier kein eigenes Gerät. Alle Mitglieder können sie sehen und ändern.",
+    addCaredForPerson: "Person hinzufügen",
+    personName: "Name",
+    birthDate: "Geburtsdatum (freiwillig)",
+    birthDateInFuture:
+      "Dieses Datum liegt in der Zukunft. Lass es leer, wenn du es noch nicht kennst.",
+    personNotSaved:
+      "Die Person konnte auf diesem Gerät nicht gespeichert werden. Prüfe den freien Speicherplatz und versuche es noch einmal.",
+    edit: "Bearbeiten",
+    cancel: "Abbrechen",
+    discard: "Verwerfen",
+    discardInput: "Deine Eingaben sind noch nicht gespeichert.",
     me: "du",
     oneDevice: "1 Gerät",
     deviceCount: "{count} Geräte",

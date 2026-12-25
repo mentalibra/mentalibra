@@ -5,11 +5,13 @@ use std::cmp::Reverse;
 use mentalibra_core::{
     device_log::{DeviceState, HouseholdAccess},
     household::{DeviceId, Household, MemberId},
+    person::CaredForPerson,
 };
 
-use crate::dialog::{HouseholdMembersSummary, MemberSummary};
+use crate::dialog::{CaredForPersonSummary, HouseholdMembersSummary, MemberSummary, PersonName};
 
-/// Lists the people of a household.
+/// Lists the people of a household: first whoever uses this device, then the
+/// other members and the cared-for persons, each by name.
 #[derive(Debug)]
 pub struct HouseholdMembers;
 
@@ -22,10 +24,35 @@ impl HouseholdMembers {
             .map(|device| device.member_id)
     }
 
-    /// First whoever uses this device, then the others by name.
+    /// Everybody by name. Whoever is both counts as a member.
+    pub fn list(
+        access: &HouseholdAccess,
+        household: &Household,
+        persons: &[CaredForPerson],
+        this_device: DeviceId,
+    ) -> Vec<PersonName> {
+        let summary = Self::summarize(access, household, persons, this_device);
+        let members = summary.members.into_iter().map(|member| PersonName {
+            person_id: member.member_id,
+            name: member.name,
+            is_member: true,
+            is_me: member.is_me,
+        });
+        let persons = summary.cared_for_persons.into_iter();
+        let persons = persons.map(|person| PersonName {
+            person_id: person.person_id,
+            name: person.name,
+            is_member: false,
+            is_me: false,
+        });
+        members.chain(persons).collect()
+    }
+
+    /// The same as the household page shows it.
     pub fn summarize(
         access: &HouseholdAccess,
         household: &Household,
+        persons: &[CaredForPerson],
         this_device: DeviceId,
     ) -> HouseholdMembersSummary {
         let own = Self::find_own(access, this_device);
@@ -40,9 +67,20 @@ impl HouseholdMembers {
             })
             .collect();
         members.sort_by_cached_key(|member| (Reverse(member.is_me), member.name.to_lowercase()));
+        let is_member = |person: &&CaredForPerson| {
+            let mut members = household.members.iter();
+            members.any(|member| member.member_id == person.person_id)
+        };
+        let mut cared_for_persons: Vec<_> = persons
+            .iter()
+            .filter(|person| !is_member(person))
+            .map(CaredForPersonSummary::from)
+            .collect();
+        cared_for_persons.sort_by_cached_key(|person| person.name.to_lowercase());
         HouseholdMembersSummary {
             household_name: household.name.clone(),
             members,
+            cared_for_persons,
         }
     }
 }
@@ -101,7 +139,7 @@ mod tests {
             device_count,
         };
         assert_eq!(
-            HouseholdMembers::summarize(&access, &household, device(12)),
+            HouseholdMembers::summarize(&access, &household, &[], device(12)),
             HouseholdMembersSummary {
                 household_name: "Sample household".into(),
                 members: vec![
@@ -109,6 +147,7 @@ mod tests {
                     member(ALEX, "Alex", false, 1),
                     member(KIM, "kim", false, 0),
                 ],
+                cared_for_persons: Vec::new(),
             }
         );
     }
@@ -119,7 +158,44 @@ mod tests {
         assert_eq!(HouseholdMembers::find_own(&access, device(11)), Some(ALEX));
         assert_eq!(HouseholdMembers::find_own(&access, device(12)), None);
         let summary =
-            HouseholdMembers::summarize(&access, &household(&[(ALEX, "Alex")]), device(12));
+            HouseholdMembers::summarize(&access, &household(&[(ALEX, "Alex")]), &[], device(12));
         assert!(!summary.members[0].is_me);
+    }
+
+    fn person(person_id: MemberId, name: &str) -> CaredForPerson {
+        CaredForPerson {
+            person_id,
+            name: name.into(),
+            birth_date: None,
+        }
+    }
+
+    #[test]
+    fn cared_for_persons_follow_the_members_by_name() {
+        let access = access_of(&[device_access(11, ALEX, "Phone")]);
+        let mia = person(MemberId::from_bytes([4; 16]), "mia");
+        let jonas = person(MemberId::from_bytes([5; 16]), "Jonas");
+        let household = household(&[(ROBIN, "Robin"), (ALEX, "Alex")]);
+        let listed = HouseholdMembers::list(&access, &household, &[mia, jonas], device(11));
+        let names: Vec<_> = listed.iter().map(|person| person.name.as_str()).collect();
+        assert_eq!(names, ["Alex", "Robin", "Jonas", "mia"]);
+    }
+
+    #[test]
+    fn a_child_that_became_a_member_is_listed_once_as_a_member() {
+        let access = access_of(&[device_access(11, ALEX, "Phone")]);
+        let household = household(&[(ALEX, "Alex"), (KIM, "Kim")]);
+        let persons = [person(KIM, "Kim as a child"), person(ROBIN, "Robin")];
+        let summary = HouseholdMembers::summarize(&access, &household, &persons, device(11));
+        assert_eq!(
+            summary.cared_for_persons,
+            [CaredForPersonSummary::from(&persons[1])]
+        );
+        let listed = HouseholdMembers::list(&access, &household, &persons, device(11));
+        let shown: Vec<_> = listed
+            .iter()
+            .map(|person| (person.name.as_str(), person.is_member))
+            .collect();
+        assert_eq!(shown, [("Alex", true), ("Kim", true), ("Robin", false)]);
     }
 }

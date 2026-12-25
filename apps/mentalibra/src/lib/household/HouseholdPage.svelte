@@ -6,6 +6,7 @@
     type HouseholdMembersSummary,
   } from "./members.ts";
   import PageFrame from "./PageFrame.svelte";
+  import PersonForm from "./PersonForm.svelte";
   import type { HouseholdSummary } from "./setup.ts";
 
   type Props = { household: HouseholdSummary; ondevices: () => void };
@@ -15,12 +16,21 @@
   const locale = pickLocale(navigator.language);
   let shown = $state<HouseholdMembersSummary | null>(null);
   let failed = $state(false);
+  /** The person whose form is open, or "new". */
+  let editing = $state<string | null>(null);
 
   function load() {
     failed = false;
     return showHousehold()
       .then((summary) => (shown = summary))
       .catch(() => (failed = true));
+  }
+
+  const close = () => (editing = null);
+
+  function finish() {
+    close();
+    void load();
   }
 
   $effect(() => {
@@ -47,6 +57,34 @@
         </li>
       {/each}
     </ul>
+
+    <h2>{t(locale, "caredForPersons")}</h2>
+    <p>{t(locale, "caredForPersonsIntro")}</p>
+    <ul>
+      {#each shown.cared_for_persons as person (person.person_id)}
+        <li class:editing={editing === person.person_id}>
+          {#if editing === person.person_id}
+            <PersonForm {person} onfinished={finish} onclose={close} />
+          {:else}
+            <button
+              class="row"
+              disabled={editing !== null}
+              onclick={() => (editing = person.person_id)}
+            >
+              <strong>{person.name}</strong>
+              <span>{t(locale, "edit")}</span>
+            </button>
+          {/if}
+        </li>
+      {/each}
+    </ul>
+    {#if editing === "new"}
+      <PersonForm onfinished={finish} onclose={close} />
+    {:else if editing === null}
+      <button class="quiet" onclick={() => (editing = "new")}>
+        {t(locale, "addCaredForPerson")}
+      </button>
+    {/if}
   {/if}
 </PageFrame>
 
@@ -55,6 +93,15 @@
     list-style: none;
     margin: 1rem 0 0;
     padding: 0;
+  }
+
+  li.editing {
+    padding-bottom: 1.25rem;
+  }
+
+  h2 {
+    font-size: 1.25rem;
+    margin: 2rem 0 0;
   }
 
   li {

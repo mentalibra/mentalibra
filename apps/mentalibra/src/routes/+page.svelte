@@ -2,8 +2,10 @@
   import { onBackButtonPress } from "@tauri-apps/api/app";
   import AppFrame from "#lib/frame/AppFrame.svelte";
   import EmptyPage from "#lib/frame/EmptyPage.svelte";
+  import { mayGoBack, mayLeave } from "#lib/frame/leaving.ts";
   import MorePage from "#lib/frame/MorePage.svelte";
   import { pageBefore, type FramedPageName } from "#lib/frame/navigation.ts";
+  import { leaving } from "#lib/frame/open-form.svelte.ts";
   import { current } from "#lib/household/current-page.svelte.ts";
   import { pageAfterStart, startApp } from "#lib/household/setup.ts";
   import HouseholdPage from "#lib/household/HouseholdPage.svelte";
@@ -33,6 +35,7 @@
 
   /** Leaves the household as it is. Does nothing without one. */
   function openFramed(name: FramedPageName) {
+    if (name === current.page.name || !mayLeave(leaving)) return;
     if ("household" in current.page) {
       current.page = { name, household: current.page.household };
     }
@@ -43,7 +46,7 @@
     if (!canGoBack) return;
     const listening = onBackButtonPress(() => {
       const before = pageBefore(current.page.name);
-      if (before) openFramed(before);
+      if (before && mayGoBack(leaving)) openFramed(before);
     }).catch(() => null); // Only Android has one.
     return () => void listening.then((listener) => listener?.unregister());
   });
