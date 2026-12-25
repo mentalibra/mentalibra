@@ -215,6 +215,8 @@ mod tests {
     use crate::{
         household_document_mapper::{HouseholdDocumentMapper, test_data::*},
         list_draft::test_data::{item, list},
+        task_document_mapper::TaskDocumentMapper,
+        task_draft::test_data::task_entry,
     };
 
     type Mapper = ListDocumentMapper;
@@ -353,6 +355,24 @@ mod tests {
         let items = items_after_merge(one, other);
         let done = [ALEX, ROBIN].map(|by| vec![done_by(by, item(1, 10))]);
         assert!(done.contains(&items));
+    }
+
+    #[test]
+    fn turned_into_a_task_twice_there_is_one_task() {
+        let mut one = family();
+        let mut other = fork(&mut one);
+        let moved = ListItem {
+            moved_at: Some(AT),
+            ..item(1, 10)
+        };
+        let task = task_entry(10, Visibility::Shared).task;
+        for area in [&mut one, &mut other] {
+            let written = Mapper::write_item(fork(area), &moved);
+            *area = TaskDocumentMapper::write(written, &task);
+        }
+        one.document.merge(&mut other.document).unwrap();
+        assert_eq!(lists(&one)[0].items, [moved]);
+        assert_eq!(TaskDocumentMapper::list(&one, Visibility::Shared).len(), 1);
     }
 
     #[test]

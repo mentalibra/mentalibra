@@ -67,13 +67,22 @@ impl HouseholdTasks {
 
     /// Saves a new task.
     pub fn save(&self, entry: &TaskEntry) -> Result<SaveTaskOutcome, SaveError> {
-        let mut key = None;
-        let saved = self.area_changes.save_and_commit(|open| {
-            let area = AreaSelection::choose(AreaSelection::list(open), entry.visibility)?;
-            key = Some(area.key.clone());
-            Some(write_task(area, &entry.task))
-        });
-        self.finish_saving(entry, key.as_ref(), saved)
+        let task_id = entry.task.task_id;
+        let is_saved = self.area_changes.save_new(
+            |open| {
+                let area = AreaSelection::choose(AreaSelection::list(open), entry.visibility)?;
+                Some(write_task(area, &entry.task))
+            },
+            |saved| {
+                let saved = TaskDocumentMapper::list(saved, entry.visibility);
+                TaskEntries::find(saved, task_id).is_some()
+            },
+        )?;
+        Ok(if is_saved {
+            SaveTaskOutcome::Saved
+        } else {
+            SaveTaskOutcome::PrivateAreaLocked
+        })
     }
 
     /// Finds a task and saves what `change` makes of it, in the area it is
@@ -164,31 +173,6 @@ impl HouseholdTasks {
     /// If the household is locked.
     pub fn list(&self) -> Vec<TaskEntry> {
         list_tasks(&AreaSelection::list(self.session.read_open_household()))
-    }
-
-    /// An error does not mean that the task was not saved. Trying again would
-    /// create a second one.
-    fn finish_saving(
-        &self,
-        entry: &TaskEntry,
-        key: Option<&AreaKey>,
-        saved: Result<bool, SaveError>,
-    ) -> Result<SaveTaskOutcome, SaveError> {
-        match (saved, key) {
-            (Ok(true), _) => Ok(SaveTaskOutcome::Saved),
-            (Ok(false), _) => Ok(SaveTaskOutcome::PrivateAreaLocked),
-            (Err(_), Some(key)) if self.is_on_disk(entry, key) => Ok(SaveTaskOutcome::Saved),
-            (Err(error), _) => Err(error),
-        }
-    }
-
-    /// A write can fail after the file was replaced.
-    fn is_on_disk(&self, entry: &TaskEntry, key: &AreaKey) -> bool {
-        let Ok(saved) = self.area_changes.load_saved(key) else {
-            return false;
-        };
-        let saved = TaskDocumentMapper::list(&saved, entry.visibility);
-        TaskEntries::find(saved, entry.task.task_id).is_some()
     }
 }
 
@@ -442,24 +426,6 @@ mod tests {
         assert_eq!(fixture.tasks.list(), []);
         assert_eq!(fixture.tasks.save(&entry).unwrap(), SAVED);
         assert_eq!(fixture.after_restart(), [entry]);
-    }
-
-    #[test]
-    fn a_task_that_reached_the_disk_despite_an_error_is_not_created_twice() {
-        let fixture = founded();
-        let entry = entry(Visibility::Private, "Buy a present");
-        let areas = AreaSelection::list(fixture.session.read_open_household());
-        let area = AreaSelection::choose(areas, Visibility::Private).unwrap();
-        let fail = || {
-            let error = std::io::Error::other("simulated failure after replacement");
-            let saved = Err(error.into());
-            fixture.tasks.finish_saving(&entry, Some(&area.key), saved)
-        };
-        assert!(fail().is_err());
-        fixture.tasks.save(&entry).unwrap();
-        // Also if somebody locks the area at the same moment.
-        fixture.session.forget_private_area();
-        assert_eq!(fail().unwrap(), SAVED);
     }
 
     #[test]
