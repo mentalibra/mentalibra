@@ -7,7 +7,7 @@ use jiff::civil::Weekday;
 
 use crate::{
     area_schema as schema,
-    document_fields::{child, map_in, new_map, number, put, text},
+    document_fields::{child, map_in, new_map, number, put, scalar, text},
     household::{AreaDocument, MemberId, TaskId, Timestamp},
     task::{DueTime, Recurrence, Rhythm, Task, TaskDue},
     task_draft::TaskEntry,
@@ -51,15 +51,6 @@ impl TaskDocumentMapper {
         write_persons(document, &entry, &task.person_ids);
         write_due(document, &entry, task.due.as_ref());
         area
-    }
-
-    /// The area without the task, or `None` if the task was not in it. The
-    /// entry is gone, not in the trash: it was moved to another area.
-    pub fn remove(mut area: AreaDocument, task_id: TaskId) -> Option<AreaDocument> {
-        let field = field_of(task_id);
-        area.document.get(ROOT, &field).ok()??;
-        delete(&mut area.document, &ROOT, &field);
-        Some(area)
     }
 
     /// Every task with a readable title, ordered by identifier.
@@ -185,10 +176,12 @@ fn assignee_in(document: &AutoCommit, entry: &ObjId) -> Option<MemberId> {
 }
 
 fn persons_in(document: &AutoCommit, entry: &ObjId) -> BTreeSet<MemberId> {
-    let persons = child(document, entry, schema::PERSONS);
-    persons
-        .iter()
-        .flat_map(|persons| document.keys(persons))
+    let Some(persons) = child(document, entry, schema::PERSONS) else {
+        return BTreeSet::new();
+    };
+    document
+        .keys(&persons)
+        .filter(|key| scalar(document, &persons, key) == Some(true.into()))
         .filter_map(|person_id| MemberId::parse(&person_id))
         .collect()
 }
@@ -440,28 +433,6 @@ mod tests {
     }
 
     #[test]
-    fn a_removed_task_leaves_no_key_and_only_where_it_was() {
-        let area = Mapper::write(Mapper::write(family(), &task(1)), &task(2));
-        let area = Mapper::remove(area, TaskId::from_bytes([1; 16])).unwrap();
-        assert_eq!(tasks(&area), [task(2)]);
-        let fields: Vec<_> = area.document.keys(ROOT).collect();
-        assert!(!fields.contains(&field_of(TaskId::from_bytes([1; 16]))));
-        assert!(Mapper::remove(area, TaskId::from_bytes([1; 16])).is_none());
-    }
-
-    #[test]
-    fn a_task_moved_away_stays_away_whatever_another_device_changes() {
-        let mut area = Mapper::write(family(), &task(1));
-        let changed = Task {
-            title: "Buy boots".into(),
-            ..task(1)
-        };
-        let other = Mapper::write(fork(&mut area), &changed);
-        let area = Mapper::remove(area, task(1).task_id).unwrap();
-        assert_eq!(tasks_after_merge(area, other), []);
-    }
-
-    #[test]
     fn broken_entries_of_another_device_do_not_hide_the_others() {
         let mut area = Mapper::write(family(), &task(1));
         let document = &mut area.document;
@@ -475,6 +446,8 @@ mod tests {
         put(document, &entry, schema::CREATED_AT, "early");
         let persons = child(document, &entry, schema::PERSONS).unwrap();
         put(document, &persons, "no id", true);
+        // Only `true` means that the task is for somebody.
+        put(document, &persons, &ALEX.to_string(), false);
         let expected = Task {
             created_at: Timestamp { unix_millis: 0 },
             ..task(1)

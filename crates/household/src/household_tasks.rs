@@ -1,14 +1,14 @@
 //! The tasks this device can see.
 
 use mentalibra_core::{
-    household::TaskId, task_document_mapper::TaskDocumentMapper, task_draft::TaskEntry,
+    household::TaskId, task::Task, task_document_mapper::TaskDocumentMapper, task_draft::TaskEntry,
     task_entries::TaskEntries,
 };
 use mentalibra_store::{keys::KeyedArea, save_error::SaveError};
 
 use crate::{
-    area_changes::{AreaChanges, CommitProblem},
-    area_selection::{AreaChoice, AreaSelection, PrivateAreaLocked},
+    area_changes::AreaChanges,
+    area_selection::{AreaSelection, VisibleArea},
     session::Session,
 };
 
@@ -18,6 +18,14 @@ pub enum SaveTaskOutcome {
     Saved,
     /// Nothing changed. The app PIN opens the private area.
     PrivateAreaLocked,
+}
+
+/// How changing an existing task ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChangeTaskOutcome {
+    Saved,
+    /// It is gone, or private and locked by now.
+    Missing,
 }
 
 /// Keeps every task in the area that belongs to its visibility.
@@ -35,39 +43,39 @@ impl HouseholdTasks {
         }
     }
 
-    /// Saves a new or changed task and takes it out of the area it was in
-    /// before, if that was another one.
-    ///
-    /// # Panics
-    /// If the household is locked.
+    /// Saves a new task.
     pub fn save(&self, entry: &TaskEntry) -> Result<SaveTaskOutcome, SaveError> {
-        let open = self.session.read_open_household();
-        let AreaChoice { target, others } = match AreaSelection::choose(open, entry.visibility) {
-            Ok(choice) => choice,
-            Err(PrivateAreaLocked) => return Ok(SaveTaskOutcome::PrivateAreaLocked),
-        };
-        let target = KeyedArea {
-            document: TaskDocumentMapper::write(target.document, &entry.task),
-            key: target.key,
-        };
-        let left = others
-            .into_iter()
-            .filter_map(|KeyedArea { document, key }| {
-                let document = TaskDocumentMapper::remove(document, entry.task.task_id)?;
-                Some(KeyedArea { document, key })
-            });
-        let changed = std::iter::once(target).chain(left).collect();
-        match self.area_changes.commit_all(changed) {
-            Ok(()) => Ok(SaveTaskOutcome::Saved),
-            Err(CommitProblem::AreaClosed) => Ok(SaveTaskOutcome::PrivateAreaLocked),
-            Err(CommitProblem::NotSaved(error)) => Err(error),
-        }
+        let is_saved = self.area_changes.save_and_commit(|open| {
+            let area = AreaSelection::choose(AreaSelection::list(open), entry.visibility)?;
+            Some(write_task(area, &entry.task))
+        })?;
+        Ok(if is_saved {
+            SaveTaskOutcome::Saved
+        } else {
+            SaveTaskOutcome::PrivateAreaLocked
+        })
     }
 
-    /// # Panics
-    /// If the household is locked.
-    pub fn find(&self, task_id: TaskId) -> Option<TaskEntry> {
-        TaskEntries::find(self.list(), task_id)
+    /// Finds a task and saves what `change` makes of it, in the area it is
+    /// in. Nothing can change the task in between, not even a sync.
+    pub fn change(
+        &self,
+        task_id: TaskId,
+        change: impl FnOnce(Task) -> Task,
+    ) -> Result<ChangeTaskOutcome, SaveError> {
+        let is_saved = self.area_changes.save_and_commit(|open| {
+            let areas = AreaSelection::list(open);
+            let TaskEntry {
+                task, visibility, ..
+            } = TaskEntries::find(list_tasks(&areas), task_id)?;
+            let area = AreaSelection::choose(areas, visibility)?;
+            Some(write_task(area, &change(task)))
+        })?;
+        Ok(if is_saved {
+            ChangeTaskOutcome::Saved
+        } else {
+            ChangeTaskOutcome::Missing
+        })
     }
 
     /// Every task of the family area and the open private one.
@@ -75,22 +83,31 @@ impl HouseholdTasks {
     /// # Panics
     /// If the household is locked.
     pub fn list(&self) -> Vec<TaskEntry> {
-        let areas = AreaSelection::list(self.session.read_open_household());
-        let entries = areas
-            .iter()
-            .flat_map(|area| TaskDocumentMapper::list(&area.document, area.visibility));
-        TaskEntries::remove_duplicates(entries.collect())
+        list_tasks(&AreaSelection::list(self.session.read_open_household()))
     }
+}
+
+fn write_task(area: KeyedArea, task: &Task) -> KeyedArea {
+    KeyedArea {
+        document: TaskDocumentMapper::write(area.document, task),
+        key: area.key,
+    }
+}
+
+/// Every task once.
+fn list_tasks(areas: &[VisibleArea]) -> Vec<TaskEntry> {
+    let entries = areas.iter().flat_map(|VisibleArea { area, visibility }| {
+        TaskDocumentMapper::list(&area.document, *visibility)
+    });
+    TaskEntries::remove_duplicates(entries.collect())
 }
 
 #[cfg(test)]
 mod tests {
     use std::{collections::BTreeSet, fs, path::PathBuf};
 
-    use automerge::{ROOT, ReadDoc};
     use mentalibra_core::{
         household::{AreaId, MemberId, Timestamp},
-        task::Task,
         visibility::Visibility,
     };
     use mentalibra_store::{area_store::AreaStore, household_file_provider::HouseholdFileProvider};
@@ -143,13 +160,12 @@ mod tests {
             areas.join(format!("{area_id}.area"))
         }
 
-        /// Whether the open document of the area has a key for the task.
-        fn holds(&self, area_id: AreaId, entry: &TaskEntry) -> bool {
-            let open = self.session.read_open_household();
-            let mut areas = open.documents.iter();
-            let area = areas.find(|area| area.area_id == area_id).unwrap();
-            let field = format!("task:{}", entry.task.task_id);
-            area.document.get(ROOT, field).unwrap().is_some()
+        fn rename(&self, entry: &TaskEntry, title: &str) -> ChangeTaskOutcome {
+            let change = |task| Task {
+                title: title.into(),
+                ..task
+            };
+            self.tasks.change(entry.task.task_id, change).unwrap()
         }
 
         /// What the app shows after it was closed and opened again.
@@ -200,7 +216,6 @@ mod tests {
         let entry = entry(Visibility::Private, "Buy a present");
         assert_eq!(fixture.tasks.save(&entry).unwrap(), SAVED);
         assert_eq!(fs::read(&family).unwrap(), before);
-        assert!(!fixture.holds(fixture.family(), &entry));
         assert_eq!(fixture.tasks.list(), std::slice::from_ref(&entry));
         assert_eq!(fixture.after_restart(), [entry]);
     }
@@ -211,8 +226,7 @@ mod tests {
         fixture.session.forget_private_area();
         let entry = entry(Visibility::Shared, "Buy shoes");
         assert_eq!(fixture.tasks.save(&entry).unwrap(), SAVED);
-        assert_eq!(fixture.tasks.find(entry.task.task_id), Some(entry.clone()));
-        assert_eq!(fixture.tasks.find(TaskId::from_bytes([8; 16])), None);
+        assert_eq!(fixture.tasks.list(), std::slice::from_ref(&entry));
         assert_eq!(fixture.after_restart(), [entry]);
     }
 
@@ -227,25 +241,6 @@ mod tests {
     }
 
     #[test]
-    fn a_task_moves_as_a_whole_in_both_directions() {
-        let fixture = founded();
-        let (family, private) = (fixture.family(), fixture.private());
-        let shared = entry(Visibility::Shared, "Buy shoes");
-        let hidden = entry(Visibility::Private, "Buy shoes");
-        for (entry, from, to) in [
-            (&shared, private, family),
-            (&hidden, family, private),
-            (&shared, private, family),
-        ] {
-            assert_eq!(fixture.tasks.save(entry).unwrap(), SAVED);
-            assert!(fixture.holds(to, entry));
-            assert!(!fixture.holds(from, entry));
-            assert_eq!(fixture.tasks.list(), std::slice::from_ref(entry));
-            assert_eq!(fixture.after_restart(), std::slice::from_ref(entry));
-        }
-    }
-
-    #[test]
     fn a_task_that_cannot_be_saved_can_be_tried_again() {
         let fixture = founded();
         let entry = entry(Visibility::Shared, "Buy shoes");
@@ -255,31 +250,6 @@ mod tests {
         assert_eq!(fixture.tasks.list(), []);
         assert_eq!(fixture.tasks.save(&entry).unwrap(), SAVED);
         assert_eq!(fixture.after_restart(), [entry]);
-    }
-
-    #[test]
-    fn a_move_that_stops_halfway_shows_one_task_and_the_next_save_cleans_up() {
-        let fixture = founded();
-        let (family, private) = (fixture.family(), fixture.private());
-        let shared = entry(Visibility::Shared, "Buy shoes");
-        fixture.tasks.save(&shared).unwrap();
-
-        // The target cannot be written: everything stays as it was.
-        let hidden = entry(Visibility::Private, "Buy shoes");
-        let failed = fixture.while_unwritable(private, || fixture.tasks.save(&hidden));
-        assert!(failed.is_err());
-        assert_eq!(fixture.after_restart(), [shared]);
-
-        // The source cannot be written: the task is there twice, shown once.
-        let failed = fixture.while_unwritable(family, || fixture.tasks.save(&hidden));
-        assert!(failed.is_err());
-        assert!(fixture.holds(family, &hidden) && fixture.holds(private, &hidden));
-        assert_eq!(fixture.tasks.list(), std::slice::from_ref(&hidden));
-        assert_eq!(fixture.after_restart(), std::slice::from_ref(&hidden));
-
-        assert_eq!(fixture.tasks.save(&hidden).unwrap(), SAVED);
-        assert!(!fixture.holds(family, &hidden));
-        assert_eq!(fixture.after_restart(), [hidden]);
     }
 
     #[test]
@@ -296,32 +266,43 @@ mod tests {
             .unwrap();
 
         assert_eq!(fixture.tasks.list(), std::slice::from_ref(&hidden));
+        let outcome = fixture.rename(&hidden, "Buy a big present");
+        assert_eq!(outcome, ChangeTaskOutcome::Saved);
         let changed = entry(Visibility::Private, "Buy a big present");
-        assert_eq!(fixture.tasks.save(&changed).unwrap(), SAVED);
-        assert_eq!(fixture.after_restart(), std::slice::from_ref(&changed));
-        assert!(!fixture.holds(fixture.family(), &changed));
+        assert_eq!(fixture.after_restart(), [changed]);
+
+        // Both are still there, each with its own content.
+        fixture.session.forget_private_area();
+        assert_eq!(fixture.tasks.list(), [foreign]);
     }
 
     #[test]
-    fn a_private_area_that_closes_while_saving_leaves_everything_as_it_was() {
+    fn a_change_reaches_the_task_in_its_area_and_nothing_else() {
+        for visibility in [Visibility::Shared, Visibility::Private] {
+            let fixture = founded();
+            let before = entry(visibility, "Buy shoes");
+            fixture.tasks.save(&before).unwrap();
+            let other = match visibility {
+                Visibility::Shared => fixture.file(fixture.private()),
+                Visibility::Private => fixture.file(fixture.family()),
+            };
+            let untouched = fs::read(&other).unwrap();
+            let outcome = fixture.rename(&before, "Buy boots");
+            assert_eq!(outcome, ChangeTaskOutcome::Saved);
+            assert_eq!(fixture.after_restart(), [entry(visibility, "Buy boots")]);
+            assert_eq!(fs::read(&other).unwrap(), untouched);
+        }
+    }
+
+    #[test]
+    fn a_task_that_is_not_there_is_not_changed() {
         let fixture = founded();
         let hidden = entry(Visibility::Private, "Buy a present");
+        let missing = ChangeTaskOutcome::Missing;
+        assert_eq!(fixture.rename(&hidden, "Something"), missing);
         fixture.tasks.save(&hidden).unwrap();
-        // The task becomes a shared one, and the app closes in between.
-        let shared = entry(Visibility::Shared, "Buy a present");
-        let open = fixture.session.read_open_household();
-        let choice = AreaSelection::choose(open, Visibility::Shared).unwrap();
-        let mut target = choice.target;
-        target.document = TaskDocumentMapper::write(target.document, &shared.task);
-        let changed = std::iter::once(target).chain(choice.others).collect();
         fixture.session.forget_private_area();
-
-        let family = fixture.file(fixture.family());
-        let before = fs::read(&family).unwrap();
-        let result = area_changes(&fixture.device, &fixture.session).commit_all(changed);
-        assert!(matches!(result, Err(CommitProblem::AreaClosed)));
-        assert_eq!(fs::read(&family).unwrap(), before);
-        assert_eq!(fixture.tasks.list(), []);
+        assert_eq!(fixture.rename(&hidden, "Something"), missing);
         assert_eq!(fixture.after_restart(), [hidden]);
     }
 }

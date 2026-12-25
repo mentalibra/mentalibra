@@ -17,16 +17,6 @@ use crate::{
     sync_queue::{SyncQueue, SyncTrigger},
 };
 
-/// Why changes to several areas did not all arrive.
-#[derive(Debug, thiserror::Error)]
-pub enum CommitProblem {
-    /// One of the areas is not open any more. Nothing changed.
-    #[error("the area was closed in the meantime")]
-    AreaClosed,
-    #[error(transparent)]
-    NotSaved(#[from] SaveError),
-}
-
 /// Brings a change into the open household and saves it.
 #[derive(Debug, Clone)]
 pub struct AreaChanges {
@@ -63,38 +53,6 @@ impl AreaChanges {
         let saved = self
             .merge_and_save(area)
             .expect("only areas of the open household are changed");
-        self.sync_queue.add(SyncTrigger::Changed);
-        saved
-    }
-
-    /// Saves the changed areas one after the other, in this order, and opens
-    /// each once it is saved. The first failure ends it: the areas after it
-    /// stay as they were.
-    ///
-    /// An area may be closed at any moment. If one is closed already, nothing
-    /// is written. If one is closed later, its change is still saved.
-    pub fn commit_all(&self, areas: Vec<KeyedArea>) -> Result<(), CommitProblem> {
-        let saving = self.session.wait_for_saving();
-        let own: Option<Vec<_>> = areas.iter().map(|area| self.read_open_area(area)).collect();
-        let own = own.ok_or(CommitProblem::AreaClosed)?;
-        let mut saved = Ok(());
-        for (own, KeyedArea { document, key }) in own.into_iter().zip(areas) {
-            let merged =
-                AreaMerge::run(own, document).expect("a copy of the same area always merges");
-            let key = self.choose_active_key(key);
-            match self.save(merged, key) {
-                Ok(document) => {
-                    self.session
-                        .change_open_area(document.area_id, |_| document);
-                }
-                Err(error) => {
-                    saved = Err(error.into());
-                    break;
-                }
-            }
-        }
-        drop(saving);
-        // Whatever was saved before the failure is worth a sync, too.
         self.sync_queue.add(SyncTrigger::Changed);
         saved
     }

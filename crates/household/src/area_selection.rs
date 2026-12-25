@@ -1,30 +1,16 @@
 //! Which area an entry belongs to.
 
-use mentalibra_core::{
-    household::{AreaDocument, AreaId},
-    visibility::Visibility,
-};
+use mentalibra_core::{household::AreaId, visibility::Visibility};
 use mentalibra_store::keys::{KeyedArea, Keyring};
 
 use crate::session::OpenHousehold;
 
-/// The area an entry is written to, and the others it might still be in.
-#[derive(Debug)]
-pub struct AreaChoice {
-    pub target: KeyedArea,
-    pub others: Vec<KeyedArea>,
-}
-
 /// An open area and who sees what is in it.
 #[derive(Debug)]
 pub struct VisibleArea {
-    pub document: AreaDocument,
+    pub area: KeyedArea,
     pub visibility: Visibility,
 }
-
-/// The private area is closed. The app PIN opens it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PrivateAreaLocked;
 
 /// Chooses among the open areas. Which private area is the own one says the
 /// keyring: any device of the household can change the family area. Everything
@@ -33,47 +19,33 @@ pub struct PrivateAreaLocked;
 pub struct AreaSelection;
 
 impl AreaSelection {
-    pub fn choose(
-        open: OpenHousehold,
-        visibility: Visibility,
-    ) -> Result<AreaChoice, PrivateAreaLocked> {
-        let mut target = None;
-        let mut others = Vec::new();
-        for (area, area_visibility) in own_areas(open) {
-            if area_visibility == visibility {
-                target = Some(area);
-            } else {
-                others.push(area);
-            }
-        }
-        // The family area is always open.
-        let target = target.ok_or(PrivateAreaLocked)?;
-        Ok(AreaChoice { target, others })
-    }
-
     /// The family area and, if it is open, the own private one.
     pub fn list(open: OpenHousehold) -> Vec<VisibleArea> {
-        own_areas(open)
-            .map(|(area, visibility)| VisibleArea {
-                document: area.document,
-                visibility,
+        let OpenHousehold {
+            keyring,
+            area_keys,
+            documents,
+        } = open;
+        documents
+            .into_iter()
+            .filter_map(|document| {
+                let visibility = find_visibility(&keyring, document.area_id)?;
+                let mut keys = area_keys.iter();
+                let key = keys.find(|key| key.area_id == document.area_id)?.clone();
+                let area = KeyedArea { document, key };
+                Some(VisibleArea { area, visibility })
             })
             .collect()
     }
-}
 
-fn own_areas(open: OpenHousehold) -> impl Iterator<Item = (KeyedArea, Visibility)> {
-    let OpenHousehold {
-        keyring,
-        area_keys,
-        documents,
-    } = open;
-    documents.into_iter().filter_map(move |document| {
-        let visibility = find_visibility(&keyring, document.area_id)?;
-        let mut keys = area_keys.iter();
-        let key = keys.find(|key| key.area_id == document.area_id)?.clone();
-        Some((KeyedArea { document, key }, visibility))
-    })
+    /// The area an entry belongs to. `None` if that is the private one and it
+    /// is closed: the app PIN opens it.
+    pub fn choose(areas: Vec<VisibleArea>, visibility: Visibility) -> Option<KeyedArea> {
+        let mut areas = areas.into_iter();
+        areas
+            .find(|visible| visible.visibility == visibility)
+            .map(|visible| visible.area)
+    }
 }
 
 fn find_visibility(keyring: &Keyring, area_id: AreaId) -> Option<Visibility> {
@@ -88,7 +60,9 @@ fn find_visibility(keyring: &Keyring, area_id: AreaId) -> Option<Visibility> {
 
 #[cfg(test)]
 mod tests {
-    use mentalibra_core::household_document_mapper::HouseholdDocumentMapper;
+    use mentalibra_core::{
+        household::AreaDocument, household_document_mapper::HouseholdDocumentMapper,
+    };
     use mentalibra_store::{keys::AreaKey, secret_provider::SecretProvider};
 
     use super::*;
@@ -109,46 +83,37 @@ mod tests {
         (keyring.family_key.area_id, private)
     }
 
-    fn chosen(choice: &AreaChoice) -> (AreaId, Vec<AreaId>) {
-        assert_eq!(choice.target.key.area_id, choice.target.document.area_id);
-        let others = choice.others.iter();
-        let others = others.map(|area| {
-            assert_eq!(area.key.area_id, area.document.area_id);
-            area.document.area_id
-        });
-        (choice.target.document.area_id, others.collect())
+    fn chosen(open: OpenHousehold, visibility: Visibility) -> Option<AreaId> {
+        let area = AreaSelection::choose(AreaSelection::list(open), visibility)?;
+        assert_eq!(area.key.area_id, area.document.area_id);
+        Some(area.document.area_id)
+    }
+
+    fn listed(open: OpenHousehold) -> Vec<(AreaId, Visibility)> {
+        let areas = AreaSelection::list(open).into_iter();
+        areas
+            .map(|visible| (visible.area.document.area_id, visible.visibility))
+            .collect()
     }
 
     #[test]
     fn a_shared_entry_goes_to_the_family_and_a_private_one_to_the_own_area() {
         let (_device, session) = founded();
         let (family, private) = ids(&session);
-        let choose =
-            |visibility| AreaSelection::choose(session.read_open_household(), visibility).unwrap();
-        assert_eq!(chosen(&choose(Visibility::Shared)), (family, vec![private]));
-        assert_eq!(
-            chosen(&choose(Visibility::Private)),
-            (private, vec![family])
-        );
+        let open = || session.read_open_household();
+        assert_eq!(chosen(open(), Visibility::Shared), Some(family));
+        assert_eq!(chosen(open(), Visibility::Private), Some(private));
     }
 
     #[test]
-    fn a_closed_private_area_is_neither_target_nor_source() {
+    fn a_closed_private_area_is_not_there() {
         let (_device, session) = founded();
         let (family, _) = ids(&session);
         session.forget_private_area();
-        let choose = |visibility| AreaSelection::choose(session.read_open_household(), visibility);
-        assert_eq!(
-            chosen(&choose(Visibility::Shared).unwrap()),
-            (family, vec![])
-        );
-        assert_eq!(choose(Visibility::Private).unwrap_err(), PrivateAreaLocked);
-        let listed = AreaSelection::list(session.read_open_household());
-        let listed: Vec<_> = listed
-            .iter()
-            .map(|area| (area.document.area_id, area.visibility))
-            .collect();
-        assert_eq!(listed, [(family, Visibility::Shared)]);
+        let open = || session.read_open_household();
+        assert_eq!(chosen(open(), Visibility::Shared), Some(family));
+        assert_eq!(chosen(open(), Visibility::Private), None);
+        assert_eq!(listed(open()), [(family, Visibility::Shared)]);
     }
 
     /// Opens the area in front of all others.
@@ -190,12 +155,9 @@ mod tests {
             open_first(&mut open, foreign, document);
             open
         };
-        let private_choice = AreaSelection::choose(open(), Visibility::Private).unwrap();
-        assert_eq!(chosen(&private_choice), (private, vec![family]));
-        let shared_choice = AreaSelection::choose(open(), Visibility::Shared).unwrap();
-        assert_eq!(chosen(&shared_choice), (family, vec![private]));
-        let listed = AreaSelection::list(open()).into_iter();
-        let listed: Vec<_> = listed.map(|area| area.document.area_id).collect();
-        assert_eq!(listed, [family, private]);
+        assert_eq!(chosen(open(), Visibility::Shared), Some(family));
+        assert_eq!(chosen(open(), Visibility::Private), Some(private));
+        let own = [(family, Visibility::Shared), (private, Visibility::Private)];
+        assert_eq!(listed(open()), own);
     }
 }
