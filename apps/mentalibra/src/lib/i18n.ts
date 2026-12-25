@@ -1,9 +1,13 @@
+// Notifications are written in Rust, so both read these.
+import reminderTexts from "../../../../crates/core/src/reminder_texts.json";
+
 /**
  * Minimal translations. English is the source language; German is the first
  * translation. A proper i18n library can replace this once the UI grows.
  */
 export const messages = {
   en: {
+    ...reminderTexts.en,
     night: "Good night",
     morning: "Good morning",
     day: "Good afternoon",
@@ -234,6 +238,40 @@ export const messages = {
     emptyWeek: "Nothing is planned this week.",
     listsTitle: "Lists",
     moreTitle: "More",
+    settingsTitle: "Settings",
+    settingsNotShown: "The settings could not be shown. Please try again.",
+    settingsNotSaved:
+      "The settings could not be saved on this device. Check the free storage and try again.",
+    settingsSaved: "Saved.",
+    timeMissing: "Please enter every time.",
+    remindersNotAllowed:
+      "Notifications are not allowed on this device, so no reminder arrives.",
+    remindersInexact:
+      "This device does not allow exact alarms. Reminders may come some minutes late.",
+    remindAtTime: "Remind me at the time",
+    remindAtTimeHint: "Of your tasks and events that have a time.",
+    eventLead: "Before an event",
+    leadNone: "when it begins",
+    leadOutOfRange: "At most 12 hours before are possible.",
+    morningSummaryHint: "What the day brings. Nothing comes on an empty day.",
+    summaryTime: "Time of the morning summary",
+    summaryInQuietHours: "At that time it is still quiet.",
+    useTime: "Take {time}",
+    quietHours: "Quiet hours",
+    quietHoursHint:
+      "Nothing comes in between. If both times are the same, there are none.",
+    quietFrom: "From",
+    quietUntil: "Until",
+    remindHere: "Remind on this device",
+    remindHereHint:
+      "Everything else applies to all your devices. On a computer, reminders come only while Mentalibra is running.",
+    testReminderHint:
+      "Shows whether reminders arrive here. You can turn the screen off.",
+    sendTestReminder: "Remind me in a minute",
+    testReminderScheduled: "The test reminder comes in a minute.",
+    testReminderFailed: "The test reminder could not be set. Please try again.",
+    remindersPrivacy:
+      "Private entries appear only with their time, never with their title.",
     householdTitle: "Household",
     caredForPersons: "Cared-for persons",
     caredForPersonsIntro:
@@ -569,6 +607,7 @@ export const messages = {
       "This device could not start waiting. Check the network, or whether another device is already waiting with this sheet.",
   },
   de: {
+    ...reminderTexts.de,
     night: "Gute Nacht",
     morning: "Guten Morgen",
     day: "Guten Tag",
@@ -809,6 +848,43 @@ export const messages = {
     emptyWeek: "In dieser Woche ist nichts geplant.",
     listsTitle: "Listen",
     moreTitle: "Mehr",
+    settingsTitle: "Einstellungen",
+    settingsNotShown:
+      "Die Einstellungen konnten nicht angezeigt werden. Bitte versuche es noch einmal.",
+    settingsNotSaved:
+      "Die Einstellungen konnten auf diesem Gerät nicht gespeichert werden. Prüfe den freien Speicher und versuche es noch einmal.",
+    settingsSaved: "Gespeichert.",
+    timeMissing: "Bitte gib alle Uhrzeiten an.",
+    remindersNotAllowed:
+      "Benachrichtigungen sind auf diesem Gerät nicht erlaubt, deshalb kommt keine Erinnerung an.",
+    remindersInexact:
+      "Dieses Gerät erlaubt keine genauen Wecker. Erinnerungen können einige Minuten später kommen.",
+    remindAtTime: "Zur Uhrzeit erinnern",
+    remindAtTimeHint: "An deine Aufgaben und Termine mit Uhrzeit.",
+    eventLead: "Vor einem Termin",
+    leadNone: "zum Beginn",
+    leadOutOfRange: "Höchstens 12 Stunden vorher sind möglich.",
+    morningSummaryHint:
+      "Was der Tag bringt. Steht nichts an, kommt auch nichts.",
+    summaryTime: "Uhrzeit der Morgenübersicht",
+    summaryInQuietHours: "Um diese Zeit ist noch Ruhezeit.",
+    useTime: "{time} nehmen",
+    quietHours: "Ruhezeit",
+    quietHoursHint:
+      "In dieser Zeit kommt nichts. Sind beide Uhrzeiten gleich, gibt es keine.",
+    quietFrom: "Von",
+    quietUntil: "Bis",
+    remindHere: "Auf diesem Gerät erinnern",
+    remindHereHint:
+      "Alles andere gilt für alle deine Geräte. Am Rechner kommen Erinnerungen nur, solange Mentalibra läuft.",
+    testReminderHint:
+      "Zeigt, ob Erinnerungen hier ankommen. Den Bildschirm kannst du ausschalten.",
+    sendTestReminder: "In einer Minute erinnern",
+    testReminderScheduled: "Die Testerinnerung kommt in einer Minute.",
+    testReminderFailed:
+      "Die Testerinnerung konnte nicht gestellt werden. Bitte versuche es noch einmal.",
+    remindersPrivacy:
+      "Private Einträge erscheinen nur mit ihrer Uhrzeit, nie mit ihrem Titel.",
     householdTitle: "Haushalt",
     caredForPersons: "Versorgte Personen",
     caredForPersonsIntro:

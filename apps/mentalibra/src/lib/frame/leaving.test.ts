@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { mayGoBack, mayLeave, type Leaving } from "./leaving";
+import { hasNothingToLose, mayGoBack, mayLeave, type Leaving } from "./leaving";
 
 const withForm = (changed: boolean) => {
   const form = { hasChanges: () => changed, close: vi.fn() };
@@ -21,6 +21,16 @@ describe("mayLeave", () => {
     expect(leaving.asked).toBe(true);
     expect(mayLeave(leaving)).toBe(true);
     expect(leaving).toEqual({ form: null, asked: false });
+  });
+});
+
+describe("hasNothingToLose", () => {
+  it("never counts as a question", () => {
+    const { leaving } = withForm(true);
+    leaving.asked = true;
+    expect(hasNothingToLose(leaving)).toBe(false);
+    expect(hasNothingToLose(withForm(false).leaving)).toBe(true);
+    expect(hasNothingToLose({ form: null, asked: false })).toBe(true);
   });
 });
 
