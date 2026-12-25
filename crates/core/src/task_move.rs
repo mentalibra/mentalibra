@@ -30,7 +30,7 @@ pub struct MovedAreas {
 
 impl MovedAreas {
     /// Puts a changed area in place of the old one.
-    fn replace(&mut self, area: AreaDocument) {
+    pub(crate) fn replace(&mut self, area: AreaDocument) {
         if area.area_id == self.family.area_id {
             self.family = area;
         } else {

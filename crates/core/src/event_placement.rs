@@ -1,0 +1,688 @@
+//! Keeping an event, and the block that stands for it, in the right areas.
+
+use std::collections::BTreeSet;
+
+use automerge::{ROOT, ReadDoc, transaction::Transactable};
+
+use crate::{
+    area_schema as schema,
+    busy_block_document_mapper::BusyBlockDocumentMapper,
+    document_fields::values,
+    entry_fields::EntryFields,
+    event::BusyBlock,
+    event_document_mapper::EventDocumentMapper,
+    event_draft::EventEntry,
+    household::{AreaDocument, BusyId, EventId},
+    task_move::MovedAreas,
+    visibility::Visibility,
+};
+
+/// Lists what is to be saved, in which order, so that an event is in one area
+/// and has a block only while others are to know that somebody is busy.
+///
+/// The two areas are two files, and saving can stop between them. So the
+/// event is saved first: a missing block comes back when the event is saved
+/// again, but a block without an event would stay forever. What is still to
+/// be removed is written into the private area, which no other member can
+/// change.
+#[derive(Debug)]
+pub struct EventPlacement;
+
+impl EventPlacement {
+    /// Saves an event that is or shall be only in the private area.
+    pub fn keep_private(
+        areas: &MovedAreas,
+        entry: &EventEntry,
+        block: Option<&BusyBlock>,
+    ) -> Vec<AreaDocument> {
+        let private = write_private(areas.private.clone(), entry);
+        finish_after(areas, private, write_block(areas.family.clone(), block))
+    }
+
+    /// Moves an event from the family area into the private one, with
+    /// everything that is stored about it, and brings it up to date there.
+    pub fn to_private(
+        areas: &MovedAreas,
+        entry: &EventEntry,
+        block: Option<&BusyBlock>,
+    ) -> Vec<AreaDocument> {
+        let MovedAreas {
+            mut family,
+            private,
+        } = areas.clone();
+        let event_id = entry.event.event_id;
+        let prefix = schema::event_prefix(event_id);
+        let mut private = forget(private, event_id);
+        let mut fields = EntryFields::read(&family.document, &prefix);
+        // In the family area these could come from anybody.
+        fields.retain(|field, _| !is_only_private(field));
+        fields.insert(
+            schema::MOVED_FROM.into(),
+            join(&find_origins(&family, event_id)).into(),
+        );
+        let fields = fields
+            .into_iter()
+            .map(|(field, value)| (field, Some(value)));
+        EntryFields::write(&mut private.document, &prefix, fields);
+        EntryFields::remove(&mut family.document, &prefix);
+        finish_after(
+            areas,
+            write_private(private, entry),
+            write_block(family, block),
+        )
+    }
+
+    /// The same the other way round. The family gets only what this app knows
+    /// and showed: its area keeps everything that ever was in it.
+    ///
+    /// The private area is saved first: it says where the event went.
+    pub fn to_family(areas: &MovedAreas, entry: &EventEntry) -> Vec<AreaDocument> {
+        let MovedAreas {
+            mut family,
+            mut private,
+        } = areas.clone();
+        let event_id = entry.event.event_id;
+        let prefix = schema::event_prefix(event_id);
+        EntryFields::remove(&mut family.document, &prefix);
+        let family = EventDocumentMapper::write(family, entry);
+        let mark = join(&find_origins(&family, event_id));
+        let mark = [(schema::MOVED_TO.into(), Some(mark.into()))];
+        EntryFields::write(&mut private.document, &prefix, mark);
+        finish_after(areas, private, family)
+    }
+
+    /// The areas without what earlier steps left behind: the old copy of an
+    /// event whose new one has arrived, and blocks that no event has any more.
+    /// Leaves out an area that stays as it is.
+    ///
+    /// Never adds a block that is missing: this device may not know yet what
+    /// another one of mine did.
+    pub fn finish(areas: &MovedAreas) -> Vec<AreaDocument> {
+        let mut finished = areas.clone();
+        for id in EntryFields::list_ids(&areas.private.document, schema::EVENT) {
+            if let Some(event_id) = EventId::parse(&id) {
+                finished = finish_event(finished, event_id);
+            }
+        }
+        let MovedAreas { family, private } = finished;
+        let mut changed = Vec::new();
+        if has_changed(&areas.private, &private) {
+            changed.push(private);
+        }
+        if has_changed(&areas.family, &family) {
+            changed.push(family);
+        }
+        changed
+    }
+}
+
+/// Lists the areas to save, after what is left behind was removed. The private
+/// area comes first, and once more if the event has left it.
+fn finish_after(
+    before: &MovedAreas,
+    private: AreaDocument,
+    family: AreaDocument,
+) -> Vec<AreaDocument> {
+    let mut areas = MovedAreas {
+        family,
+        private: private.clone(),
+    };
+    for area in EventPlacement::finish(&areas) {
+        areas.replace(area);
+    }
+    let has_left = has_changed(&private, &areas.private);
+    let mut steps = vec![private];
+    if has_changed(&before.family, &areas.family) {
+        steps.push(areas.family);
+    }
+    if has_left {
+        steps.push(areas.private);
+    }
+    steps
+}
+
+fn finish_event(areas: MovedAreas, event_id: EventId) -> MovedAreas {
+    let MovedAreas {
+        mut family,
+        mut private,
+    } = areas;
+    let prefix = schema::event_prefix(event_id);
+    let named_blocks = find_blocks(&private, event_id);
+    let moved_from = find_marks(&private, event_id, schema::MOVED_FROM);
+    let moved_to = find_marks(&private, event_id, schema::MOVED_TO);
+    // Another own device may have made it private again since.
+    let is_old = find_arrived(&family, event_id)
+        .is_some_and(|arrived| moved_to.contains(&arrived) && !moved_from.contains(&arrived));
+    if is_old {
+        private = forget(private, event_id);
+    }
+    let current = EventDocumentMapper::find(&private, event_id, Visibility::Private);
+    if current.is_some() {
+        let origins = find_origins(&family, event_id);
+        // Without any, it is what somebody changed while it was moved.
+        if origins.is_empty() || !origins.is_disjoint(&moved_from) {
+            EntryFields::remove(&mut family.document, &prefix);
+        }
+    }
+    let wanted = current
+        .filter(|entry| entry.event.trashed_at.is_none())
+        .and_then(|entry| entry.event.busy_id);
+    for busy_id in named_blocks {
+        if Some(busy_id) != wanted {
+            family = BusyBlockDocumentMapper::remove(family, busy_id);
+        }
+    }
+    MovedAreas { family, private }
+}
+
+fn write_block(family: AreaDocument, block: Option<&BusyBlock>) -> AreaDocument {
+    match block {
+        Some(block) => BusyBlockDocumentMapper::write(family, block),
+        None => family,
+    }
+}
+
+/// Also notes which blocks the event had. One of them can still arrive from
+/// another own device.
+fn write_private(private: AreaDocument, entry: &EventEntry) -> AreaDocument {
+    let event_id = entry.event.event_id;
+    let mut former = find_blocks(&private, event_id);
+    former.retain(|busy_id| Some(*busy_id) != entry.event.busy_id);
+    EventDocumentMapper::write(note_blocks(private, event_id, &former), entry)
+}
+
+/// The private area without the event. Only the blocks it had stay noted.
+fn forget(private: AreaDocument, event_id: EventId) -> AreaDocument {
+    let blocks = find_blocks(&private, event_id);
+    let mut private = note_blocks(private, event_id, &blocks);
+    let prefix = schema::event_prefix(event_id);
+    let fields = EntryFields::read(&private.document, &prefix).into_keys();
+    let gone = fields.filter(|field| !field.starts_with(schema::FORMER_BUSY));
+    EntryFields::write(
+        &mut private.document,
+        &prefix,
+        gone.map(|field| (field, None)),
+    );
+    private
+}
+
+fn note_blocks(
+    mut private: AreaDocument,
+    event_id: EventId,
+    blocks: &BTreeSet<BusyId>,
+) -> AreaDocument {
+    let prefix = schema::event_prefix(event_id);
+    let stored = EntryFields::read(&private.document, &prefix);
+    let marks = blocks
+        .iter()
+        .map(|busy_id| format!("{}{busy_id}", schema::FORMER_BUSY))
+        .filter(|field| !stored.contains_key(field))
+        .map(|field| (field, Some(true.into())));
+    EntryFields::write(&mut private.document, &prefix, marks);
+    private
+}
+
+/// Every block the event has or had, also those of another own device that
+/// lost against this one.
+fn find_blocks(private: &AreaDocument, event_id: EventId) -> BTreeSet<BusyId> {
+    let fields = EntryFields::read(&private.document, &schema::event_prefix(event_id));
+    let former = fields
+        .keys()
+        .filter_map(|field| BusyId::parse(field.strip_prefix(schema::FORMER_BUSY)?));
+    let key = format!("{}{}", schema::event_prefix(event_id), schema::BUSY_ID);
+    let current = values(&private.document, &ROOT, &key)
+        .filter_map(|(value, _)| BusyId::parse(&value.into_string().ok()?));
+    former.chain(current).collect()
+}
+
+/// Whether a member may not write the field into the family area.
+fn is_only_private(field: &str) -> bool {
+    [schema::MOVED_FROM, schema::MOVED_TO, schema::BUSY_ID].contains(&field)
+        || field.starts_with(schema::FORMER_BUSY)
+}
+
+/// Names the times the event was put into the family area. Such a name is
+/// never used again. Several only if own devices moved it at the same time.
+fn find_origins(family: &AreaDocument, event_id: EventId) -> BTreeSet<String> {
+    let key = created_at_key(event_id);
+    values(&family.document, &ROOT, &key)
+        .map(|(_, name)| name.to_string())
+        .collect()
+}
+
+/// The same, but only what the family really sees. Another member may have
+/// made it unreadable, or have put another one in front of it.
+fn find_arrived(family: &AreaDocument, event_id: EventId) -> Option<String> {
+    EventDocumentMapper::find(family, event_id, Visibility::Shared)?;
+    let shown = family.document.get(ROOT, created_at_key(event_id));
+    let (_, name) = shown.ok()??;
+    Some(name.to_string())
+}
+
+fn created_at_key(event_id: EventId) -> String {
+    format!("{}{}", schema::event_prefix(event_id), schema::CREATED_AT)
+}
+
+/// Those of all own devices.
+fn find_marks(private: &AreaDocument, event_id: EventId, mark: &str) -> BTreeSet<String> {
+    let key = format!("{}{mark}", schema::event_prefix(event_id));
+    values(&private.document, &ROOT, &key)
+        .filter_map(|(value, _)| value.into_string().ok())
+        .flat_map(|names| names.split(' ').map(str::to_owned).collect::<Vec<_>>())
+        .collect()
+}
+
+fn join(names: &BTreeSet<String>) -> String {
+    names
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn has_changed(before: &AreaDocument, after: &AreaDocument) -> bool {
+    before.document.pending_ops() != after.document.pending_ops()
+}
+
+#[cfg(test)]
+mod tests {
+    use automerge::{AutoCommit, ScalarValue};
+    use jiff::civil::date;
+
+    use super::*;
+    use crate::{
+        busy_block_factory::BusyBlockFactory,
+        event::{Event, test_data::*},
+        event_draft::EventVisibility,
+        household::{AreaId, MemberId, Timestamp},
+    };
+
+    use EventVisibility::{BusyOnly, Private, Shared};
+
+    const ME: MemberId = MemberId::from_bytes([2; 16]);
+
+    fn block_id(number: u8) -> BusyId {
+        BusyId::from_bytes([number; 16])
+    }
+
+    /// With a block of that number if it is to have one.
+    fn entry(visibility: EventVisibility, block: u8) -> EventEntry {
+        EventEntry {
+            event: Event {
+                busy_id: (visibility == BusyOnly).then_some(block_id(block)),
+                ..full_event()
+            },
+            visibility,
+        }
+    }
+
+    fn titled(title: &str, entry: EventEntry) -> EventEntry {
+        EventEntry {
+            event: Event {
+                title: title.into(),
+                ..entry.event
+            },
+            ..entry
+        }
+    }
+
+    fn trashed(entry: EventEntry) -> EventEntry {
+        EventEntry {
+            event: Event {
+                trashed_at: Some(Timestamp { unix_millis: 9 }),
+                ..entry.event
+            },
+            ..entry
+        }
+    }
+
+    fn list_steps(areas: &MovedAreas, entry: &EventEntry) -> Vec<AreaDocument> {
+        let id = entry.event.event_id;
+        let block = BusyBlockFactory::create(entry, ME);
+        let is_shared = EventDocumentMapper::find(&areas.family, id, Visibility::Shared).is_some();
+        match (is_shared, entry.visibility) {
+            (true, Shared) => vec![EventDocumentMapper::write(areas.family.clone(), entry)],
+            (false, Shared) => EventPlacement::to_family(areas, entry),
+            (true, _) => EventPlacement::to_private(areas, entry, block.as_ref()),
+            (false, _) => EventPlacement::keep_private(areas, entry, block.as_ref()),
+        }
+    }
+
+    /// The areas after the steps were saved.
+    fn after(areas: &MovedAreas, steps: Vec<AreaDocument>) -> MovedAreas {
+        let mut areas = areas.clone();
+        for area in steps {
+            areas.replace(area);
+        }
+        areas.family.document.commit();
+        areas.private.document.commit();
+        areas
+    }
+
+    fn place(areas: &MovedAreas, entry: &EventEntry) -> MovedAreas {
+        after(areas, list_steps(areas, entry))
+    }
+
+    fn finish(areas: &MovedAreas) -> MovedAreas {
+        let finished = after(areas, EventPlacement::finish(areas));
+        assert!(EventPlacement::finish(&finished).is_empty());
+        finished
+    }
+
+    /// Starts with the event there.
+    fn areas(entry: &EventEntry) -> MovedAreas {
+        let area = |number| AreaDocument {
+            area_id: AreaId::from_bytes([number; 16]),
+            document: AutoCommit::new(),
+        };
+        let areas = MovedAreas {
+            family: area(1),
+            private: area(2),
+        };
+        if entry.visibility == Shared {
+            let family = EventDocumentMapper::write(areas.family.clone(), entry);
+            return after(&areas, vec![family]);
+        }
+        place(&areas, entry)
+    }
+
+    /// The same areas on another own device.
+    fn fork(areas: &mut MovedAreas) -> MovedAreas {
+        let fork = |area: &mut AreaDocument| AreaDocument {
+            area_id: area.area_id,
+            document: area.document.fork(),
+        };
+        MovedAreas {
+            family: fork(&mut areas.family),
+            private: fork(&mut areas.private),
+        }
+    }
+
+    fn receive(to: &mut AreaDocument, from: &mut AreaDocument) {
+        to.document.merge(&mut from.document).unwrap();
+    }
+
+    /// Both devices know everything the other one did.
+    fn sync(one: &mut MovedAreas, other: &mut MovedAreas) {
+        receive(&mut one.family, &mut other.family);
+        receive(&mut other.family, &mut one.family);
+        receive(&mut one.private, &mut other.private);
+        receive(&mut other.private, &mut one.private);
+    }
+
+    fn shared(areas: &MovedAreas) -> Vec<EventEntry> {
+        EventDocumentMapper::list(&areas.family, Visibility::Shared)
+    }
+
+    fn hidden(areas: &MovedAreas) -> Vec<EventEntry> {
+        EventDocumentMapper::list(&areas.private, Visibility::Private)
+    }
+
+    /// The event is where it belongs and nowhere else, and so is its block.
+    fn assert_placed(areas: &MovedAreas, entry: &EventEntry) {
+        let (expected_shared, expected_hidden): (Vec<_>, Vec<_>) = [entry.clone()]
+            .into_iter()
+            .partition(|e| e.visibility == Shared);
+        assert_eq!(shared(areas), expected_shared);
+        assert_eq!(hidden(areas), expected_hidden);
+        let blocks: Vec<_> = BusyBlockFactory::create(entry, ME).into_iter().collect();
+        assert_eq!(BusyBlockDocumentMapper::list(&areas.family), blocks);
+        // Not even parts of anything else.
+        let ids = EntryFields::list_ids(&areas.family.document, schema::BUSY);
+        assert_eq!(ids.len(), blocks.len());
+        let ids = EntryFields::list_ids(&areas.family.document, schema::EVENT);
+        assert_eq!(ids.len(), expected_shared.len());
+    }
+
+    #[test]
+    fn every_change_of_who_sees_it_leaves_one_event_and_at_most_one_block() {
+        for from in [Shared, BusyOnly, Private] {
+            for to in [Shared, BusyOnly, Private] {
+                let old = entry(from, 5);
+                let start = areas(&old);
+                assert_placed(&start, &old);
+                // Whoever was busy before keeps the block.
+                let number = if from == BusyOnly { 5 } else { 6 };
+                let new = titled("Judo", entry(to, number));
+                let moved = place(&start, &new);
+                assert_placed(&moved, &new);
+                assert!(EventPlacement::finish(&moved).is_empty());
+                let back = place(&moved, &entry(from, 7));
+                assert_placed(&back, &entry(from, 7));
+            }
+        }
+    }
+
+    #[test]
+    fn nothing_is_left_behind_wherever_saving_stops() {
+        for from in [Shared, BusyOnly, Private] {
+            for to in [Shared, BusyOnly, Private] {
+                for new in [entry(to, 6), trashed(entry(to, 6))] {
+                    let start = areas(&entry(from, 5));
+                    let steps = list_steps(&start, &new);
+                    for count in 0..=steps.len() {
+                        let stopped = after(&start, steps[..count].to_vec());
+                        // It is never gone.
+                        assert!(shared(&stopped).len() + hidden(&stopped).len() > 0);
+                        let mut finished = finish(&stopped);
+                        let ids = EntryFields::list_ids(&finished.family.document, schema::BUSY);
+                        // Only its own block may be there, or be missing.
+                        let known: BTreeSet<_> = hidden(&finished)
+                            .iter()
+                            .filter(|entry| entry.event.trashed_at.is_none())
+                            .filter_map(|entry| Some(entry.event.busy_id?.to_string()))
+                            .collect();
+                        assert!(ids.is_subset(&known), "{from:?} {to:?} {count}");
+                        assert_eq!(shared(&finished).len() + hidden(&finished).len(), 1);
+                        finished = place(&finished, &new);
+                        assert_placed(&finished, &new);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_private_event_is_saved_before_its_block() {
+        let start = areas(&entry(Private, 0));
+        let ids = |steps: Vec<AreaDocument>| -> Vec<_> {
+            steps
+                .iter()
+                .map(|area| {
+                    if area.area_id == start.private.area_id {
+                        2
+                    } else {
+                        1
+                    }
+                })
+                .collect()
+        };
+        assert_eq!(ids(list_steps(&start, &entry(BusyOnly, 5))), [2, 1]);
+        assert_eq!(ids(list_steps(&start, &entry(Shared, 0))), [2, 1, 2]);
+        // The family notices nothing of what does not concern it.
+        assert_eq!(
+            ids(list_steps(&start, &titled("Judo", entry(Private, 0)))),
+            [2]
+        );
+        let start = areas(&entry(BusyOnly, 5));
+        assert_eq!(
+            ids(list_steps(&start, &titled("Judo", entry(BusyOnly, 5)))),
+            [2]
+        );
+    }
+
+    #[test]
+    fn the_history_of_the_family_area_never_mentions_a_private_event() {
+        let secret = |visibility, block| {
+            let entry = titled("Surprise", entry(visibility, block));
+            EventEntry {
+                event: Event {
+                    place: Some("Hideout".into()),
+                    recurrence: None,
+                    ..entry.event
+                },
+                ..entry
+            }
+        };
+        let mut areas = areas(&secret(BusyOnly, 5));
+        for entry in [
+            secret(Private, 0),
+            secret(BusyOnly, 6),
+            trashed(secret(BusyOnly, 6)),
+            secret(BusyOnly, 7),
+        ] {
+            areas = finish(&place(&areas, &entry));
+        }
+        let changes = areas.family.document.get_changes(&[]);
+        let history = format!(
+            "{:?}",
+            changes.iter().map(|c| c.decode()).collect::<Vec<_>>()
+        );
+        assert!(history.contains("busy:"));
+        let event_id = full_event().event_id.to_string();
+        let person = full_event().person_ids.first().unwrap().to_string();
+        for text in [
+            "Surprise", "Hideout", "Europe", "event:", &event_id, &person,
+        ] {
+            assert!(!history.contains(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn what_a_newer_app_wrote_moves_only_into_the_private_area() {
+        let field = |area: &AreaDocument, name: &str| {
+            let prefix = schema::event_prefix(full_event().event_id);
+            EntryFields::read(&area.document, &prefix).remove(name)
+        };
+        let mut start = areas(&entry(Shared, 0));
+        put(&mut start.family, "color", "green");
+        // Another member wants my blocks to be removed or my event to vanish.
+        put(&mut start.family, schema::MOVED_TO, "1@00");
+        put(&mut start.family, schema::BUSY_ID, block_id(9).to_string());
+        let former = format!("{}{}", schema::FORMER_BUSY, block_id(9));
+        put(&mut start.family, &former, true);
+        let moved = place(&start, &entry(Private, 0));
+        assert_eq!(field(&moved.private, "color"), Some("green".into()));
+        for name in [schema::MOVED_TO, schema::BUSY_ID, &former] {
+            assert_eq!(field(&moved.private, name), None);
+        }
+        let back = place(&moved, &entry(Shared, 0));
+        assert_eq!(field(&back.family, "color"), None);
+        assert_placed(&back, &entry(Shared, 0));
+    }
+
+    fn put(area: &mut AreaDocument, field: &str, value: impl Into<ScalarValue>) {
+        let prefix = schema::event_prefix(full_event().event_id);
+        let change = [(field.to_owned(), Some(value.into()))];
+        EntryFields::write(&mut area.document, &prefix, change);
+    }
+
+    #[test]
+    fn two_own_devices_that_both_add_a_block_leave_one() {
+        for from in [Private, Shared] {
+            let mut one = areas(&entry(from, 0));
+            let mut other = fork(&mut one);
+            one = place(&one, &entry(BusyOnly, 5));
+            other = place(&other, &entry(BusyOnly, 6));
+            sync(&mut one, &mut other);
+            let one = finish(&one);
+            let left = hidden(&one).remove(0);
+            assert_placed(&one, &left);
+            assert_eq!(hidden(&finish(&other)), [left]);
+        }
+    }
+
+    #[test]
+    fn a_block_that_arrives_late_is_removed() {
+        // One device shares the event, the other one makes it busy meanwhile.
+        let mut one = areas(&entry(Private, 0));
+        let mut other = fork(&mut one);
+        one = place(&one, &entry(Shared, 0));
+        other = place(&other, &entry(BusyOnly, 6));
+        // The name of the block is here before the block.
+        receive(&mut one.private, &mut other.private);
+        one = finish(&one);
+        receive(&mut one.family, &mut other.family);
+        assert_placed(&finish(&one), &entry(Shared, 0));
+    }
+
+    #[test]
+    fn a_time_changed_elsewhere_does_not_bring_a_block_back() {
+        let later = |entry: EventEntry| EventEntry {
+            event: Event {
+                time: afternoon(date(2027, 2, 2)),
+                recurrence: None,
+                ..entry.event
+            },
+            ..entry
+        };
+        for gone in [
+            entry(Shared, 0),
+            entry(Private, 0),
+            trashed(entry(BusyOnly, 5)),
+        ] {
+            let mut one = areas(&entry(BusyOnly, 5));
+            let mut other = fork(&mut one);
+            one = place(&one, &gone);
+            other = place(&other, &later(entry(BusyOnly, 5)));
+            sync(&mut one, &mut other);
+            let one = finish(&one);
+            assert_eq!(
+                EntryFields::list_ids(&one.family.document, schema::BUSY).len(),
+                0
+            );
+            assert_eq!(shared(&one).len() + hidden(&one).len(), 1);
+        }
+    }
+
+    #[test]
+    fn what_somebody_changes_while_it_is_made_private_goes_too() {
+        let mut one = areas(&entry(Shared, 0));
+        let mut other = fork(&mut one);
+        one = place(&one, &entry(Private, 0));
+        other = place(&other, &titled("Judo", entry(Shared, 0)));
+        receive(&mut one.family, &mut other.family);
+        assert_placed(&finish(&one), &entry(Private, 0));
+    }
+
+    #[test]
+    fn an_event_that_was_shared_and_made_private_elsewhere_stays_private() {
+        let mut one = areas(&entry(Private, 0));
+        let mut other = fork(&mut one);
+        // Saving stops before the private copy is removed.
+        let steps = list_steps(&one, &entry(Shared, 0));
+        one = after(&one, steps[..2].to_vec());
+        receive(&mut other.family, &mut one.family);
+        other = place(&other, &titled("Judo", entry(Private, 0)));
+        receive(&mut one.private, &mut other.private);
+        assert_eq!(hidden(&finish(&one)).len(), 1);
+        assert_eq!(shared(&finish(&one)), []);
+    }
+
+    #[test]
+    fn another_member_cannot_make_my_private_event_vanish() {
+        let start = areas(&entry(BusyOnly, 5));
+        let steps = list_steps(&start, &entry(Shared, 0));
+        let mut stopped = after(&start, steps[..2].to_vec());
+        // What was shared is unreadable, or another one is in front of it.
+        let mut unreadable = stopped.clone();
+        put(&mut unreadable.family, schema::TITLE, 1);
+        assert_eq!(hidden(&finish(&unreadable)).len(), 1);
+        put(&mut stopped.family, schema::CREATED_AT, 1);
+        assert_eq!(hidden(&finish(&stopped)).len(), 1);
+        // An event that says it is mine, in the family area.
+        let mut copied = start.clone();
+        copied.family =
+            EventDocumentMapper::write(copied.family, &titled("Fake", entry(Shared, 0)));
+        assert_eq!(hidden(&finish(&copied)), hidden(&start));
+        assert_eq!(shared(&finish(&copied)).len(), 1);
+    }
+
+    #[test]
+    fn events_nobody_moved_and_blocks_of_others_stay() {
+        let mut areas = areas(&entry(Shared, 0));
+        let other = BusyBlockFactory::create(&entry(BusyOnly, 9), MemberId::from_bytes([4; 16]));
+        areas.family = write_block(areas.family, other.as_ref());
+        assert!(EventPlacement::finish(&areas).is_empty());
+    }
+}

@@ -30,9 +30,22 @@
 //!                created_at }
 //!                In the same area as its list. The task it was turned into
 //!                has the same identifier
+//!   event:<id>:<field>
+//!              title, place, time, trashed_at, excluded:<day> (each as
+//!              { "value": ... } in JSON), created_at, person:<id>
+//!              In the private area also busy_id, former_busy:<id>,
+//!              moved_from, moved_to: the created_at in the family area
+//!
+//! family area
+//!   busy:<id>:<field>
+//!              member_id, time (JSON), excluded:<day>
+//!
+//! Events and blocks have no map of their own: each field is a value at the
+//! root. So several devices can create the same one at the same time, and
+//! what one deleted can come back.
 //! ```
 
-use crate::household::{ItemId, ListId, TaskId};
+use crate::household::{BusyId, EventId, ItemId, ListId, TaskId};
 
 /// Version of this layout. Raise it only for changes older apps cannot read.
 pub(crate) const SCHEMA_VERSION: i64 = 0;
@@ -90,6 +103,17 @@ pub(crate) const URGENCY: &str = "urgency";
 pub(crate) const DONE: &str = "done";
 pub(crate) const MOVED_AT: &str = "moved_at";
 
+pub(crate) const PLACE: &str = "place";
+pub(crate) const BUSY_ID: &str = "busy_id";
+/// Starts the field of a day on which an event does not take place.
+pub(crate) const EXCLUDED: &str = "excluded:";
+/// Starts the field of a block that an event does not have any more.
+pub(crate) const FORMER_BUSY: &str = "former_busy:";
+
+/// Starts the keys of all events.
+pub(crate) const EVENT: &str = "event:";
+/// Starts the keys of all busy blocks.
+pub(crate) const BUSY: &str = "busy:";
 /// Starts the key of a list.
 pub(crate) const LIST: &str = "list:";
 /// Starts the key of an entry of a list.
@@ -113,4 +137,15 @@ pub(crate) fn list_key(list_id: ListId) -> String {
 /// Where the entry of a list is, at the root of its area.
 pub(crate) fn list_item_key(item_id: ItemId) -> String {
     format!("{LIST_ITEM}{item_id}")
+}
+
+/// Starts the keys of everything about the event, at the root of its area.
+pub(crate) fn event_prefix(event_id: EventId) -> String {
+    format!("{EVENT}{event_id}:")
+}
+
+/// Starts the keys of everything about the block, at the root of the family
+/// area.
+pub(crate) fn busy_prefix(busy_id: BusyId) -> String {
+    format!("{BUSY}{busy_id}:")
 }

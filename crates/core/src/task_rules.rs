@@ -14,7 +14,7 @@ use crate::{
 const MAX_TITLE_CHARS: usize = 200;
 
 /// Whoever types more has slipped.
-const MAX_EVERY: u16 = 999;
+pub(crate) const MAX_EVERY: u16 = 999;
 
 /// Decides what may be saved as a task.
 #[derive(Debug)]
