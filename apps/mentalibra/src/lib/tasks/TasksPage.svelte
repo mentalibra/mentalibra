@@ -6,6 +6,7 @@
   import { pickLocale, t, type MessageKey } from "#lib/i18n.ts";
   import type { ListKey } from "#lib/lists/lists.ts";
   import AssignForm from "./AssignForm.svelte";
+  import DoneButton from "./DoneButton.svelte";
   import TaskForm from "./TaskForm.svelte";
   import TaskRowView from "./TaskRowView.svelte";
   import {
@@ -272,18 +273,11 @@
             >
               {#snippet before()}
                 {#if !row.has_unreadable_due}
-                  <button
-                    class="icon check"
-                    role="checkbox"
-                    aria-checked={isDone}
-                    aria-label={withTitle("completeTask", row)}
+                  <DoneButton
+                    title={row.title}
+                    {isDone}
                     onclick={() => (isDone ? reopen(row) : complete(row))}
-                  >
-                    <svg viewBox="0 0 24 24" aria-hidden="true">
-                      <circle cx="12" cy="12" r="9" />
-                      {#if isDone}<path d="M8 12.5l3 3l5-6" />{/if}
-                    </svg>
-                  </button>
+                  />
                 {/if}
               {/snippet}
               {#if isDone}
@@ -394,10 +388,6 @@
     padding: 0;
     color: inherit;
     background: transparent;
-  }
-
-  .check {
-    margin-left: -0.8rem;
   }
 
   svg {
