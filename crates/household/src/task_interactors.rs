@@ -3,10 +3,10 @@
 use std::path::Path;
 
 use mentalibra_core::{
-    household::TaskId,
+    household::{MemberId, TaskId},
     task::Task,
     task_completions::TaskCompletions,
-    task_draft::{TaskDraft, TaskEntry, TaskProblem},
+    task_draft::{TaskAssignment, TaskDraft, TaskEntry, TaskProblem},
     task_factory::TaskFactory,
     task_occurrences::TaskOccurrences,
     task_rules::TaskRules,
@@ -22,7 +22,7 @@ use serde::Serialize;
 use crate::{
     area_changes::AreaChanges,
     clock_provider::ClockProvider,
-    dialog::{OccurrenceKey, TaskFilter, TaskInput, TasksSummary},
+    dialog::{AssignmentInput, OccurrenceKey, TaskFilter, TaskInput, TasksSummary},
     household_persons::HouseholdPersons,
     household_tasks::{ChangeTaskOutcome, HouseholdTasks, SaveTaskOutcome},
     session::Session,
@@ -135,6 +135,27 @@ impl TaskInteractors {
             TaskCompletions::reopen(entry, key.number, &local_time)
         })
     }
+
+    /// Hands a shared task to somebody else, or to nobody yet, for this
+    /// occurrence or for good.
+    pub fn assign_task(&self, input: &AssignmentInput) -> Result<ChangeTaskOutcome, SaveError> {
+        let AssignmentInput { key, scope, .. } = input;
+        let assignee = input.assignee.as_deref().map(MemberId::parse);
+        if assignee == Some(None) {
+            return Ok(ChangeTaskOutcome::Missing);
+        }
+        let assignment = TaskAssignment {
+            number: key.number,
+            assignee: assignee.flatten(),
+            scope: *scope,
+        };
+        let local_time = ClockProvider::read_local_time();
+        change_task(&self.tasks, key, |entry| {
+            let occurrence = TaskOccurrences::find(entry, &local_time);
+            TaskRules::can_assign(&occurrence, key.number)
+                .then(|| TaskUpdate::assign(occurrence.entry.task, assignment))
+        })
+    }
 }
 
 /// The page hands back what it was given. Anything else is no task.
@@ -162,7 +183,7 @@ mod tests {
     use mentalibra_core::{
         household::Timestamp,
         task::{Recurrence, Rhythm, TaskDue},
-        task_draft::TaskDueDraft,
+        task_draft::{AssignmentScope, TaskDueDraft},
     };
 
     use super::*;
@@ -327,11 +348,10 @@ mod tests {
         );
     }
 
-    #[test]
-    fn after_a_recurring_task_the_next_one_appears() {
-        let (_device, _session, interactors) = founded();
+    /// Every three days, beginning on 9990-01-01.
+    fn recurring(visibility: Visibility) -> TaskEntry {
         let day = date(9990, 1, 1);
-        let entry = TaskEntry {
+        TaskEntry {
             task: Task {
                 task_id: TaskId::from_bytes([7; 16]),
                 title: "Water the plants".into(),
@@ -351,10 +371,56 @@ mod tests {
                 completions: Vec::new(),
                 created_at: Timestamp { unix_millis: 1 },
                 trashed_at: None,
+                substitute: None,
             },
-            visibility: Visibility::Private,
+            visibility,
             has_unreadable_due: false,
+        }
+    }
+
+    #[test]
+    fn somebody_steps_in_once_or_for_good() {
+        let (_device, _session, interactors) = founded();
+        let me = interactors.show_tasks(TaskFilter::All).persons.remove(0);
+        let entry = recurring(Visibility::Shared);
+        interactors.tasks.save(&entry).unwrap();
+        let task_id = entry.task.task_id.to_string();
+        let assign = |number, assignee: Option<&str>, scope| {
+            let input = AssignmentInput {
+                key: key(&task_id, number),
+                assignee: assignee.map(Into::into),
+                scope,
+            };
+            interactors.assign_task(&input).unwrap()
         };
+        let mine = || interactors.show_tasks(TaskFilter::Mine).rows;
+        let my_id = Some(me.person_id.as_str());
+        let (saved, missing) = (ChangeTaskOutcome::Saved, ChangeTaskOutcome::Missing);
+
+        assert_eq!(assign(2, my_id, AssignmentScope::OnlyThisTime), missing);
+        assert_eq!(
+            assign(1, Some("no id"), AssignmentScope::FromNowOn),
+            missing
+        );
+        assert_eq!(assign(1, my_id, AssignmentScope::OnlyThisTime), saved);
+        let row = mine().remove(0);
+        assert_eq!(row.assignee.as_deref(), my_id);
+        assert!(row.is_substituted && row.is_recurring);
+        // The next one is nobody's again.
+        interactors.complete_task(&key(&task_id, 1)).unwrap();
+        assert_eq!(mine(), []);
+        assert_eq!(assign(2, my_id, AssignmentScope::FromNowOn), saved);
+        interactors.complete_task(&key(&task_id, 2)).unwrap();
+        let row = mine().remove(0);
+        assert!(row.number == 3 && !row.is_substituted);
+        assert_eq!(assign(3, None, AssignmentScope::FromNowOn), saved);
+        assert_eq!(mine(), []);
+    }
+
+    #[test]
+    fn after_a_recurring_task_the_next_one_appears() {
+        let (_device, _session, interactors) = founded();
+        let entry = recurring(Visibility::Private);
         interactors.tasks.save(&entry).unwrap();
         let task_id = entry.task.task_id.to_string();
         let private = OccurrenceKey {

@@ -2,7 +2,8 @@
 
 use crate::{
     local_time::LocalTime,
-    task::{Completion, Task},
+    task::{Completion, Substitute, Task},
+    task_draft::{AssignmentScope, TaskAssignment},
 };
 
 /// Brings a decision into an existing task.
@@ -15,6 +16,26 @@ impl TaskUpdate {
         Task {
             trashed_at: Some(local_time.now),
             ..task
+        }
+    }
+
+    /// For good this also ends what was agreed on for one time only.
+    pub fn assign(task: Task, assignment: TaskAssignment) -> Task {
+        let TaskAssignment {
+            number,
+            assignee,
+            scope,
+        } = assignment;
+        match scope {
+            AssignmentScope::OnlyThisTime => Task {
+                substitute: (assignee != task.assignee).then_some(Substitute { number, assignee }),
+                ..task
+            },
+            AssignmentScope::FromNowOn => Task {
+                assignee,
+                substitute: None,
+                ..task
+            },
         }
     }
 
@@ -46,7 +67,9 @@ mod tests {
 
     use super::*;
     use crate::{
-        household::Timestamp, task::test_data::completion, task_draft::test_data::task_entry,
+        household::{MemberId, Timestamp},
+        task::test_data::completion,
+        task_draft::test_data::task_entry,
         visibility::Visibility,
     };
 
@@ -60,6 +83,42 @@ mod tests {
         assert_eq!(task.completions, done);
         let task = TaskUpdate::reopen(task, 2);
         assert_eq!(task.completions, [done[0], done[2]]);
+    }
+
+    #[test]
+    fn a_task_is_assigned_once_or_for_good() {
+        const ALEX: Option<MemberId> = Some(MemberId::from_bytes([1; 16]));
+        const ROBIN: Option<MemberId> = Some(MemberId::from_bytes([2; 16]));
+        let assign = |task, assignee, scope| {
+            let assignment = TaskAssignment {
+                number: 3,
+                assignee,
+                scope,
+            };
+            let task = TaskUpdate::assign(task, assignment);
+            (
+                task.assignee,
+                task.substitute.map(|once| (once.number, once.assignee)),
+            )
+        };
+        let mut task = task_entry(1, Visibility::Shared).task;
+        task.assignee = ALEX;
+        for (assignee, substitute) in [
+            (ROBIN, Some((3, ROBIN))),
+            (None, Some((3, None))),
+            (ALEX, None),
+        ] {
+            let assigned = assign(task.clone(), assignee, AssignmentScope::OnlyThisTime);
+            assert_eq!(assigned, (ALEX, substitute));
+        }
+        task.substitute = Some(Substitute {
+            number: 3,
+            assignee: None,
+        });
+        let assigned = assign(task.clone(), ALEX, AssignmentScope::OnlyThisTime);
+        assert_eq!(assigned, (ALEX, None));
+        let assigned = assign(task, ROBIN, AssignmentScope::FromNowOn);
+        assert_eq!(assigned, (ROBIN, None));
     }
 
     #[test]

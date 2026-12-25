@@ -4,6 +4,7 @@
   import Field from "#lib/household/Field.svelte";
   import PrivatePinForm from "#lib/household/PrivatePinForm.svelte";
   import { pickLocale, t, type MessageKey } from "#lib/i18n.ts";
+  import AssigneeSelect from "./AssigneeSelect.svelte";
   import { createTask, type PersonName, type TaskProblem } from "./tasks.ts";
 
   type Props = {
@@ -17,7 +18,6 @@
   let { persons, startPrivate, onsaved, onclose }: Props = $props();
 
   const locale = pickLocale(navigator.language);
-  const id = $props.id();
   const problems: Record<TaskProblem, MessageKey> = {
     TitleMissing: "taskTitleMissing",
     TitleTooLong: "taskTitleTooLong",
@@ -109,17 +109,7 @@
     </span>
   </label>
   {#if !isPrivate}
-    <div class="assignee">
-      <label for={`${id}-assignee`}>{t(locale, "taskAssignee")}</label>
-      <select id={`${id}-assignee`} bind:value={assignee}>
-        {#each persons.filter((person) => person.is_member) as member (member.person_id)}
-          <option value={member.person_id}>
-            {member.name}{member.is_me ? ` (${t(locale, "me")})` : ""}
-          </option>
-        {/each}
-        <option value="">{t(locale, "nobodyYet")}</option>
-      </select>
-    </div>
+    <AssigneeSelect {persons} bind:value={assignee} />
   {/if}
   <fieldset>
     <legend>{t(locale, "taskPersons")}</legend>
@@ -193,27 +183,10 @@
     opacity: 0.8;
   }
 
-  .assignee {
-    margin-top: 1rem;
-  }
-
-  .assignee label,
   legend {
-    display: block;
     font-weight: 600;
     margin-bottom: 0.4rem;
     padding: 0;
-  }
-
-  select {
-    width: 100%;
-    min-height: var(--touch-size);
-    font: inherit;
-    padding: 0.5rem 0.7rem;
-    border: 1px solid #7c878b;
-    border-radius: var(--radius);
-    color: inherit;
-    background: var(--ground);
   }
 
   fieldset {

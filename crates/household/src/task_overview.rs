@@ -112,7 +112,7 @@ fn matches(filter: TaskFilter, occurrence: &TaskOccurrence, own: Option<&str>) -
     match filter {
         TaskFilter::Mine | TaskFilter::All | TaskFilter::Private if occurrence.is_done => false,
         TaskFilter::Mine => {
-            let assignee = entry.task.assignee.map(|assignee| assignee.to_string());
+            let assignee = occurrence.assignee.map(|assignee| assignee.to_string());
             assignee.is_some() && assignee.as_deref() == own
         }
         TaskFilter::All | TaskFilter::Done | TaskFilter::Trash => true,
@@ -124,7 +124,7 @@ fn matches(filter: TaskFilter, occurrence: &TaskOccurrence, own: Option<&str>) -
 fn create_row(occurrence: &TaskOccurrence, names: &Names<'_>, today: Date) -> TaskRow {
     let TaskOccurrence { entry, due, .. } = occurrence;
     let task = &entry.task;
-    let assignee = task.assignee.and_then(|id| find_person(names, id));
+    let assignee = occurrence.assignee.and_then(|id| find_person(names, id));
     let persons = task.person_ids.iter();
     TaskRow {
         task_id: task.task_id.to_string(),
@@ -134,6 +134,9 @@ fn create_row(occurrence: &TaskOccurrence, names: &Names<'_>, today: Date) -> Ta
         group: choose_group(due.map(|due| due.date), today),
         date: due.map(|due| due.date),
         time: due.and_then(|due| due.time),
+        assignee: occurrence.assignee.map(|assignee| assignee.to_string()),
+        is_substituted: occurrence.is_substituted,
+        is_recurring: is_recurring(occurrence),
         assignee_name: assignee
             .filter(|person| person.is_member)
             .map(|person| person.name.clone()),
@@ -203,12 +206,15 @@ mod tests {
                     completions: Vec::new(),
                     created_at: Timestamp { unix_millis: 1 },
                     trashed_at: None,
+                    substitute: None,
                 },
                 visibility,
                 has_unreadable_due: false,
             },
             number: 1,
             due: None,
+            assignee,
+            is_substituted: false,
             is_done: false,
             date: None,
             completions: Vec::new(),

@@ -24,6 +24,23 @@ pub struct TaskDueDraft {
     pub time: Option<Time>,
 }
 
+/// Who is to take care of a task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TaskAssignment {
+    /// The occurrence the page showed.
+    pub number: u32,
+    /// Missing if nobody has taken it on.
+    pub assignee: Option<MemberId>,
+    pub scope: AssignmentScope,
+}
+
+/// How long somebody takes care of a recurring task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub enum AssignmentScope {
+    OnlyThisTime,
+    FromNowOn,
+}
+
 /// Why a task cannot be saved with this input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum TaskProblem {
@@ -59,6 +76,7 @@ pub(crate) mod test_data {
                 completions: Vec::new(),
                 created_at: Timestamp { unix_millis: 7 },
                 trashed_at: None,
+                substitute: None,
             },
             visibility,
             has_unreadable_due: false,

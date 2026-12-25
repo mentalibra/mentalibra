@@ -4,9 +4,11 @@
   import PrivatePinForm from "#lib/household/PrivatePinForm.svelte";
   import type { HouseholdSummary } from "#lib/household/setup.ts";
   import { pickLocale, t, type MessageKey } from "#lib/i18n.ts";
+  import AssignForm from "./AssignForm.svelte";
   import TaskForm from "./TaskForm.svelte";
   import TaskRowView from "./TaskRowView.svelte";
   import {
+    assignTask,
     completeTask,
     deleteTask,
     filterLabels,
@@ -19,6 +21,7 @@
     taskFilters,
     visibleRows,
     withCompleted,
+    type AssignmentScope,
     type CompletedRow,
     type ChangeTaskOutcome,
     type TaskFilter,
@@ -38,6 +41,8 @@
 
   /** What was just deleted, as long as it can be undone here. */
   let deleted = $state<TaskRow | null>(null);
+  /** Key of the row that is being handed over. */
+  let assigning = $state<string | null>(null);
   /** What was completed here since the page or the filter changed. */
   let completed = $state<CompletedRow[]>([]);
   let problem = $state<MessageKey | null>(null);
@@ -69,6 +74,7 @@
     filter = name;
     deleted = null;
     completed = [];
+    assigning = null;
     problem = null;
   }
 
@@ -102,6 +108,14 @@
     if (await change(reopenTask(row))) {
       completed = completed.filter((done) => rowKey(done.row) !== rowKey(row));
     }
+  }
+
+  async function assign(
+    row: TaskRow,
+    assignee: string | null,
+    scope: AssignmentScope,
+  ) {
+    if (await change(assignTask(row, assignee, scope))) assigning = null;
   }
 
   // Undoing is offered for a while. After that the trash still has the task.
@@ -235,6 +249,21 @@
                   {t(locale, "undo")}
                 </button>
               {:else}
+                {#if !row.is_private}
+                  <button
+                    class="icon"
+                    aria-label={withTitle("assignTask", row)}
+                    aria-expanded={assigning === rowKey(row)}
+                    onclick={() =>
+                      (assigning =
+                        assigning === rowKey(row) ? null : rowKey(row))}
+                  >
+                    <svg viewBox="0 0 24 24" aria-hidden="true">
+                      <circle cx="12" cy="8" r="3.5" />
+                      <path d="M5 20c0-4 3-6.5 7-6.5s7 2.5 7 6.5" />
+                    </svg>
+                  </button>
+                {/if}
                 <button
                   class="icon"
                   aria-label={withTitle("deleteTask", row)}
@@ -248,6 +277,16 @@
                 </button>
               {/if}
             </TaskRowView>
+            {#if assigning === rowKey(row) && !isDone}
+              <li>
+                <AssignForm
+                  {row}
+                  persons={shown.persons}
+                  onassign={(assignee, scope) => assign(row, assignee, scope)}
+                  onclose={() => (assigning = null)}
+                />
+              </li>
+            {/if}
           {/each}
         </ul>
       {/each}

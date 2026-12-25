@@ -35,8 +35,13 @@ impl TaskOccurrences {
         let local_due = due
             .zip(current)
             .map(|(due, current)| find_local_due(due, current.date, local_time));
+        let number = current.map_or(last.map_or(1, |last| last.number), |current| current.number);
+        let substitute = entry.task.substitute;
+        let substitute = substitute.filter(|substitute| substitute.number == number);
         TaskOccurrence {
-            number: current.map_or(last.map_or(1, |last| last.number), |current| current.number),
+            number,
+            assignee: substitute.map_or(entry.task.assignee, |substitute| substitute.assignee),
+            is_substituted: substitute.is_some(),
             date: current.map(|current| current.date),
             due: local_due,
             is_done: current.map_or(last.is_some(), |current| current.is_done),

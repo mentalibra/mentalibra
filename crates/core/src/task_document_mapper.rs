@@ -12,7 +12,7 @@ use crate::{
     area_schema as schema,
     document_fields::{child, map_in, new_map, number, put, scalar, text},
     household::{AreaDocument, DeviceId, MemberId, TaskId, Timestamp},
-    task::{Completion, DueTime, Recurrence, Rhythm, Task, TaskDue},
+    task::{Completion, DueTime, Recurrence, Rhythm, Substitute, Task, TaskDue},
     task_draft::TaskEntry,
     visibility::Visibility,
 };
@@ -51,6 +51,7 @@ impl TaskDocumentMapper {
                 None => delete(document, &entry, schema::ASSIGNEE),
             }
         }
+        write_substitute(document, &entry, task.substitute);
         write_persons(document, &entry, &task.person_ids);
         write_due(document, &entry, task.due.as_ref());
         write_completions(document, &entry, &task.completions);
@@ -89,6 +90,23 @@ fn create_entry(document: &mut AutoCommit, field: &str, created_at: Timestamp) -
     new_map(document, &entry, schema::PERSONS);
     new_map(document, &entry, schema::COMPLETIONS);
     entry
+}
+
+/// Replaces it as a whole, like the due date.
+fn write_substitute(document: &mut AutoCommit, entry: &ObjId, substitute: Option<Substitute>) {
+    if substitute_in(document, entry) == substitute {
+        return;
+    }
+    match substitute {
+        Some(Substitute { number, assignee }) => {
+            let map = new_map(document, entry, schema::SUBSTITUTE);
+            put(document, &map, schema::NUMBER, number.to_string());
+            if let Some(assignee) = assignee {
+                put(document, &map, schema::ASSIGNEE, assignee.to_string());
+            }
+        }
+        None => delete(document, entry, schema::SUBSTITUTE),
+    }
 }
 
 fn write_persons(document: &mut AutoCommit, entry: &ObjId, person_ids: &BTreeSet<MemberId>) {
@@ -212,6 +230,7 @@ fn task_in(
             task_id,
             title: text(document, entry, schema::TITLE)?,
             assignee: assignee_in(document, entry),
+            substitute: substitute_in(document, entry),
             person_ids: persons_in(document, entry),
             due: match due {
                 StoredDue::Readable(due) => Some(due),
@@ -229,6 +248,17 @@ fn task_in(
 
 fn assignee_in(document: &AutoCommit, entry: &ObjId) -> Option<MemberId> {
     MemberId::parse(&text(document, entry, schema::ASSIGNEE)?)
+}
+
+/// `None` if it is broken: then the assignee of the task counts.
+fn substitute_in(document: &AutoCommit, entry: &ObjId) -> Option<Substitute> {
+    let map = child(document, entry, schema::SUBSTITUTE)?;
+    let has_assignee = document.keys(&map).any(|key| key == schema::ASSIGNEE);
+    let assignee = assignee_in(document, &map);
+    (assignee.is_some() == has_assignee).then_some(Substitute {
+        number: decode_number(&text(document, &map, schema::NUMBER)?)?,
+        assignee,
+    })
 }
 
 fn trashed_at_in(document: &AutoCommit, entry: &ObjId) -> Option<Timestamp> {
@@ -446,6 +476,10 @@ mod tests {
                 due,
                 completions: (1..u32::from(number)).map(done).collect(),
                 assignee: (number % 2 == 0).then_some(ALEX),
+                substitute: (number > 1).then(|| Substitute {
+                    number: number.into(),
+                    assignee: (number % 3 == 0).then_some(ALEX),
+                }),
                 person_ids: (1..number)
                     .map(|id| MemberId::from_bytes([id; 16]))
                     .collect(),
@@ -464,6 +498,32 @@ mod tests {
         // The rest of the household is untouched.
         let before = HouseholdDocumentMapper::read_household(&[family()]);
         assert_eq!(HouseholdDocumentMapper::read_household(&[area]), before);
+    }
+
+    #[test]
+    fn a_substitute_is_replaced_as_a_whole_and_ignored_if_broken() {
+        let with = |number, assignee| Task {
+            substitute: Some(Substitute { number, assignee }),
+            ..task(1)
+        };
+        let robin = MemberId::from_bytes([9; 16]);
+        let mut area = Mapper::write(family(), &with(1, Some(ALEX)));
+        let mut other = fork(&mut area);
+        area = Mapper::write(area, &with(2, None));
+        other = Mapper::write(other, &with(3, Some(robin)));
+        let merged = tasks_after_merge(area, other).remove(0);
+        assert!([with(2, None), with(3, Some(robin))].contains(&merged));
+
+        for (key, value) in [(schema::NUMBER, "0"), (schema::ASSIGNEE, "somebody")] {
+            let mut area = Mapper::write(family(), &with(1, Some(ALEX)));
+            let entry = entry_of(&area, 1);
+            let map = child(&area.document, &entry, schema::SUBSTITUTE).unwrap();
+            put(&mut area.document, &map, key, value);
+            assert_eq!(tasks(&area), [task(1)]);
+            let area = Mapper::write(area, &with(2, None));
+            assert_eq!(tasks(&area), [with(2, None)]);
+            assert_eq!(tasks(&Mapper::write(area, &task(1))), [task(1)]);
+        }
     }
 
     #[test]

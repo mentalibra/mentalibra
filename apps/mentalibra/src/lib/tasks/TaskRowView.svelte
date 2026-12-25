@@ -22,6 +22,12 @@
       .replace("{day}", () => day)
       .replace("{name}", () => name ?? "");
   });
+  const assigneeText = $derived.by(() => {
+    const name = row.assignee_name ?? t(locale, "nobodyYet");
+    return row.is_substituted
+      ? t(locale, "onlyThisTimeBy").replace("{name}", () => name)
+      : name;
+  });
   const details = $derived(
     [
       doneText ?? dueText(locale, row, new Date()),
@@ -29,7 +35,7 @@
         ? t(locale, "privateMark")
         : row.completion
           ? null
-          : (row.assignee_name ?? t(locale, "nobodyYet")),
+          : assigneeText,
       row.person_names.length > 0 &&
         t(locale, "taskFor").replace("{names}", () =>
           row.person_names.join(", "),
@@ -55,14 +61,16 @@
 <style>
   li {
     display: flex;
+    /* Large text needs the width for itself. */
+    flex-wrap: wrap;
     align-items: center;
-    gap: 0.75rem;
+    gap: 0.25rem 0.75rem;
     padding: 0.75rem 0;
     border-bottom: 1px solid var(--line);
   }
 
   div {
-    flex: 1;
+    flex: 1 1 8rem;
     min-width: 0;
     overflow-wrap: anywhere;
   }

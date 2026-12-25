@@ -3,7 +3,7 @@
 use jiff::civil::{Date, Time};
 use mentalibra_core::{
     household::{CodeLine, Timestamp},
-    task_draft::TaskDueDraft,
+    task_draft::{AssignmentScope, TaskDueDraft},
     visibility::Visibility,
 };
 use serde::{Deserialize, Serialize};
@@ -75,6 +75,15 @@ pub struct OccurrenceKey {
     pub is_private: bool,
 }
 
+/// Who is to take care of a task.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct AssignmentInput {
+    pub key: OccurrenceKey,
+    /// Missing if nobody has taken it on.
+    pub assignee: Option<String>,
+    pub scope: AssignmentScope,
+}
+
 /// Which tasks the page shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TaskFilter {
@@ -112,6 +121,11 @@ pub struct TaskRow {
     /// On the clock of this device.
     pub date: Option<Date>,
     pub time: Option<Time>,
+    /// Hexadecimal. Whoever takes care of this occurrence.
+    pub assignee: Option<String>,
+    /// Somebody other than usual takes care of it, only this time.
+    pub is_substituted: bool,
+    pub is_recurring: bool,
     /// Missing while nobody of the household takes care of it.
     pub assignee_name: Option<String>,
     /// Whom it is for.

@@ -36,6 +36,11 @@ export type TaskRow = {
   date: string | null;
   /** Like 17:30:00. */
   time: string | null;
+  /** Who takes care of this occurrence. */
+  assignee: string | null;
+  /** Somebody other than usual does, only this time. */
+  is_substituted: boolean;
+  is_recurring: boolean;
   assignee_name: string | null;
   person_names: string[];
   has_unreadable_due: boolean;
@@ -62,6 +67,8 @@ export type TaskInput = {
   person_ids: string[];
   due: { date: string; time: string | null } | null;
 };
+
+export type AssignmentScope = "OnlyThisTime" | "FromNowOn";
 
 export type TaskProblem = "TitleMissing" | "TitleTooLong";
 
@@ -117,6 +124,32 @@ export const completeTask = (row: TaskRow) =>
 /** Rejects if the change could not be saved. */
 export const reopenTask = (row: TaskRow) =>
   invoke<ChangeTaskOutcome>("reopen_task", { key: keyOf(row) });
+
+/** Rejects if the change could not be saved. */
+export const assignTask = (
+  row: TaskRow,
+  assignee: string | null,
+  scope: AssignmentScope,
+) =>
+  invoke<ChangeTaskOutcome>("assign_task", {
+    input: { key: keyOf(row), assignee, scope },
+  });
+
+/**
+ * Whoever opens the form for a task of somebody else mostly wants to take it
+ * on. With an own one, the other member is the likely choice if there is
+ * exactly one.
+ */
+export function suggestAssignee(
+  row: Pick<TaskRow, "assignee">,
+  persons: PersonName[],
+): string {
+  const members = persons.filter((person) => person.is_member);
+  const me = members.find((person) => person.is_me)?.person_id ?? "";
+  if (row.assignee !== me) return me;
+  const others = members.filter((person) => !person.is_me);
+  return others.length === 1 ? others[0].person_id : me;
+}
 
 /** Tells occurrences of the same task apart. */
 export const rowKey = (row: TaskRow) => `${row.task_id}:${row.number}`;

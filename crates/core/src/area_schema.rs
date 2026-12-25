@@ -18,9 +18,10 @@
 //! family area and private area
 //!   task:<id>  { title, created_at, assignee, persons { <id>: true },
 //!                completions { <number>:<device>: { at, on, by, due } }, due,
-//!                trashed_at }
+//!                trashed_at, substitute { number, assignee } }
 //!   due        { number, date, rhythm_date, time, time_zone, start, every,
-//!                rhythm, weekdays }, always replaced as a whole
+//!                rhythm, weekdays }
+//!   due and substitute are always replaced as a whole
 //! ```
 
 /// Version of this layout. Raise it only for changes older apps cannot read.
@@ -50,6 +51,7 @@ pub(crate) const BIRTH_DATE: &str = "birth_date";
 
 pub(crate) const TITLE: &str = "title";
 pub(crate) const ASSIGNEE: &str = "assignee";
+pub(crate) const SUBSTITUTE: &str = "substitute";
 pub(crate) const PERSONS: &str = "persons";
 pub(crate) const COMPLETIONS: &str = "completions";
 pub(crate) const AT: &str = "at";

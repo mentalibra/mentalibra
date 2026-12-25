@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   dueText,
   groupRows,
+  suggestAssignee,
   visibleRows,
   withCompleted,
   type TaskGroup,
@@ -16,10 +17,34 @@ const row = (title: string, group: TaskGroup, is_private = false): TaskRow => ({
   group,
   date: null,
   time: null,
+  assignee: null,
+  is_substituted: false,
+  is_recurring: false,
   assignee_name: null,
   person_names: [],
   has_unreadable_due: false,
   completion: null,
+});
+
+describe("suggestAssignee", () => {
+  const person = (person_id: string, is_member = true) => ({
+    person_id,
+    name: person_id,
+    is_member,
+    is_me: person_id === "me",
+  });
+  const two = [person("me"), person("robin"), person("child", false)];
+
+  it("takes on what somebody else or nobody does", () => {
+    expect(suggestAssignee({ assignee: "robin" }, two)).toBe("me");
+    expect(suggestAssignee({ assignee: null }, two)).toBe("me");
+  });
+
+  it("hands an own task to the only other member", () => {
+    expect(suggestAssignee({ assignee: "me" }, two)).toBe("robin");
+    const three = [...two, person("kim")];
+    expect(suggestAssignee({ assignee: "me" }, three)).toBe("me");
+  });
 });
 
 describe("groupRows", () => {

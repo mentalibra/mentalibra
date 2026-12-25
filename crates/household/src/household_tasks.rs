@@ -239,6 +239,7 @@ mod tests {
                 completions: Vec::new(),
                 created_at: Timestamp { unix_millis: 7 },
                 trashed_at: None,
+                substitute: None,
             },
             visibility,
             has_unreadable_due: false,
