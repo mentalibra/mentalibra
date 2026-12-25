@@ -4,7 +4,8 @@ import type { Locale, MessageKey } from "../i18n.ts";
 
 export const taskFilters = ["Mine", "All", "Private"] as const;
 
-export type TaskFilter = (typeof taskFilters)[number];
+/** The trash has a link of its own under the list. */
+export type TaskFilter = (typeof taskFilters)[number] | "Trash";
 
 /** In the order the page shows them. */
 export const taskGroups = [
@@ -60,7 +61,10 @@ export type CreateTaskOutcome =
   | { kind: "Invalid"; value: TaskProblem }
   | { kind: "PrivateAreaLocked" };
 
-export const filterLabels: Record<TaskFilter, MessageKey> = {
+/** Missing: gone, or private and locked by now. */
+export type ChangeTaskOutcome = "Saved" | "Missing";
+
+export const filterLabels: Record<(typeof taskFilters)[number], MessageKey> = {
   Mine: "filterMine",
   All: "filterAll",
   Private: "filterPrivate",
@@ -81,12 +85,23 @@ export const showTasks = (filter: TaskFilter) =>
 export const createTask = (input: TaskInput) =>
   invoke<CreateTaskOutcome>("create_task", { input });
 
+/** Rejects if the change could not be saved. */
+export const deleteTask = (taskId: string) =>
+  invoke<ChangeTaskOutcome>("delete_task", { taskId });
+
+/** Rejects if the change could not be saved. */
+export const restoreTask = (taskId: string) =>
+  invoke<ChangeTaskOutcome>("restore_task", { taskId });
+
 /**
- * The groups that have rows. Private rows disappear the moment the private
- * area is locked, before anything is read again.
+ * Private rows disappear the moment the private area is locked, before
+ * anything is read again.
  */
-export function groupRows(rows: TaskRow[], privateOpen: boolean) {
-  const visible = rows.filter((row) => privateOpen || !row.is_private);
+export const visibleRows = (rows: TaskRow[], privateOpen: boolean) =>
+  rows.filter((row) => privateOpen || !row.is_private);
+
+/** The groups that have rows. */
+export function groupRows(visible: TaskRow[]) {
   return taskGroups
     .map((group) => ({
       group,

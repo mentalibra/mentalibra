@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { dueText, groupRows, type TaskGroup, type TaskRow } from "./tasks";
+import {
+  dueText,
+  groupRows,
+  visibleRows,
+  type TaskGroup,
+  type TaskRow,
+} from "./tasks";
 
 const row = (title: string, group: TaskGroup, is_private = false): TaskRow => ({
   task_id: title,
@@ -21,7 +27,7 @@ describe("groupRows", () => {
     row("letter", "StillOpen", true),
   ];
   const titles = (privateOpen: boolean) =>
-    groupRows(rows, privateOpen).map(({ group, rows }) => [
+    groupRows(visibleRows(rows, privateOpen)).map(({ group, rows }) => [
       group,
       rows.map((row) => row.title),
     ]);

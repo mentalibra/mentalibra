@@ -5,6 +5,7 @@ use mentalibra_core::{
     task_entries::TaskEntries,
 };
 use mentalibra_store::{keys::KeyedArea, save_error::SaveError};
+use serde::Serialize;
 
 use crate::{
     area_changes::AreaChanges,
@@ -21,7 +22,7 @@ pub enum SaveTaskOutcome {
 }
 
 /// How changing an existing task ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum ChangeTaskOutcome {
     Saved,
     /// It is gone, or private and locked by now.
@@ -199,6 +200,7 @@ mod tests {
                 person_ids: BTreeSet::from([MemberId::from_bytes([3; 16])]),
                 due: None,
                 created_at: Timestamp { unix_millis: 7 },
+                trashed_at: None,
             },
             visibility,
             has_unreadable_due: false,

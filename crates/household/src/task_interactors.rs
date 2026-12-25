@@ -3,10 +3,13 @@
 use std::path::Path;
 
 use mentalibra_core::{
+    household::TaskId,
+    task::Task,
     task_draft::{TaskDraft, TaskProblem},
     task_factory::TaskFactory,
     task_occurrences::TaskOccurrences,
     task_rules::TaskRules,
+    task_update::TaskUpdate,
 };
 use mentalibra_store::{
     area_store::AreaStore, household_file_provider::HouseholdFileProvider, save_error::SaveError,
@@ -19,7 +22,7 @@ use crate::{
     clock_provider::ClockProvider,
     dialog::{TaskFilter, TaskInput, TasksSummary},
     household_persons::HouseholdPersons,
-    household_tasks::{HouseholdTasks, SaveTaskOutcome},
+    household_tasks::{ChangeTaskOutcome, HouseholdTasks, SaveTaskOutcome},
     session::Session,
     sync_notices::SyncNotices,
     sync_queue::SyncQueue,
@@ -36,7 +39,7 @@ pub enum CreateTaskOutcome {
     PrivateAreaLocked,
 }
 
-/// Shows and creates tasks.
+/// Shows, creates and deletes tasks.
 #[derive(Debug)]
 pub struct TaskInteractors {
     session: Session,
@@ -92,6 +95,31 @@ impl TaskInteractors {
             SaveTaskOutcome::Saved => CreateTaskOutcome::Saved,
             SaveTaskOutcome::PrivateAreaLocked => CreateTaskOutcome::PrivateAreaLocked,
         })
+    }
+
+    /// Moves a task to the trash.
+    pub fn delete_task(&self, task_id: &str) -> Result<ChangeTaskOutcome, SaveError> {
+        let local_time = ClockProvider::read_local_time();
+        change_task(&self.tasks, task_id, |task| {
+            TaskUpdate::trash(task, &local_time)
+        })
+    }
+
+    /// Brings a task back from the trash.
+    pub fn restore_task(&self, task_id: &str) -> Result<ChangeTaskOutcome, SaveError> {
+        change_task(&self.tasks, task_id, TaskUpdate::restore)
+    }
+}
+
+/// The page hands back what it was given. Anything else is no task.
+fn change_task(
+    tasks: &HouseholdTasks,
+    task_id: &str,
+    change: impl FnOnce(Task) -> Task,
+) -> Result<ChangeTaskOutcome, SaveError> {
+    match TaskId::parse(task_id) {
+        Some(task_id) => tasks.change(task_id, change),
+        None => Ok(ChangeTaskOutcome::Missing),
     }
 }
 
@@ -198,6 +226,28 @@ mod tests {
         let summary = interactors.show_tasks(TaskFilter::All);
         assert_eq!(summary.rows, []);
         assert!(!summary.is_private_area_open);
+    }
+
+    #[test]
+    fn a_deleted_task_can_be_restored() {
+        let (_device, _session, interactors) = founded();
+        interactors
+            .create_task(input("Buy milk", Visibility::Shared))
+            .unwrap();
+        let before = interactors.show_tasks(TaskFilter::All).rows;
+        let task_id = &before[0].task_id;
+        let saved = ChangeTaskOutcome::Saved;
+        assert_eq!(interactors.delete_task(task_id).unwrap(), saved);
+        assert_eq!(interactors.show_tasks(TaskFilter::All).rows, []);
+        assert_eq!(interactors.show_tasks(TaskFilter::Trash).rows, before);
+        assert_eq!(interactors.restore_task(task_id).unwrap(), saved);
+        assert_eq!(interactors.show_tasks(TaskFilter::Trash).rows, []);
+        assert_eq!(interactors.show_tasks(TaskFilter::All).rows, before);
+        for unknown in ["no id", &TaskId::from_bytes([1; 16]).to_string()] {
+            let missing = ChangeTaskOutcome::Missing;
+            assert_eq!(interactors.delete_task(unknown).unwrap(), missing);
+            assert_eq!(interactors.restore_task(unknown).unwrap(), missing);
+        }
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! What the task page shows.
 
-use std::collections::BTreeMap;
+use std::{cmp::Reverse, collections::BTreeMap};
 
 use jiff::civil::{Date, Weekday};
 use mentalibra_core::{
@@ -16,7 +16,7 @@ pub struct TaskOverview;
 
 impl TaskOverview {
     /// The tasks that match the filter: by group, then by when they are due,
-    /// then by when they were created.
+    /// then by when they were created. The trash begins with the latest one.
     pub fn build(
         filter: TaskFilter,
         mut occurrences: Vec<TaskOccurrence>,
@@ -28,7 +28,8 @@ impl TaskOverview {
         occurrences.retain(|occurrence| matches(filter, occurrence, own));
         occurrences.sort_by_key(|TaskOccurrence { entry, due }| {
             let created = (entry.task.created_at, entry.task.task_id);
-            (due.is_none(), *due, created)
+            // Only tasks in the trash have been trashed.
+            (Reverse(entry.task.trashed_at), due.is_none(), *due, created)
         });
         let names: BTreeMap<_, _> = persons
             .iter()
@@ -43,12 +44,15 @@ impl TaskOverview {
 
 fn matches(filter: TaskFilter, occurrence: &TaskOccurrence, own: Option<&str>) -> bool {
     let entry = &occurrence.entry;
+    if entry.task.trashed_at.is_some() != (filter == TaskFilter::Trash) {
+        return false;
+    }
     match filter {
         TaskFilter::Mine => {
             let assignee = entry.task.assignee.map(|assignee| assignee.to_string());
             assignee.is_some() && assignee.as_deref() == own
         }
-        TaskFilter::All => true,
+        TaskFilter::All | TaskFilter::Trash => true,
         TaskFilter::Private => entry.visibility == Visibility::Private,
     }
 }
@@ -135,6 +139,7 @@ mod tests {
                     person_ids: BTreeSet::new(),
                     due: None,
                     created_at: Timestamp { unix_millis: 1 },
+                    trashed_at: None,
                 },
                 visibility,
                 has_unreadable_due: false,
@@ -189,6 +194,26 @@ mod tests {
         ] {
             let rows = build(filter, tasks(), TODAY);
             assert_eq!(titles(&rows), expected, "{filter:?}");
+        }
+    }
+
+    #[test]
+    fn deleted_tasks_are_only_in_the_trash_the_latest_first() {
+        let tasks = || {
+            let mut tasks = vec![
+                task("a first", Visibility::Shared, Some(ALEX)),
+                task("b last", Visibility::Private, Some(ALEX)),
+                task("c there", Visibility::Private, Some(ALEX)),
+            ];
+            for (task, unix_millis) in tasks.iter_mut().zip([1, 2]) {
+                task.entry.task.trashed_at = Some(Timestamp { unix_millis });
+            }
+            tasks
+        };
+        let rows = build(TaskFilter::Trash, tasks(), TODAY);
+        assert_eq!(titles(&rows), ["b last", "a first"]);
+        for filter in [TaskFilter::Mine, TaskFilter::All, TaskFilter::Private] {
+            assert_eq!(titles(&build(filter, tasks(), TODAY)), ["c there"]);
         }
     }
 

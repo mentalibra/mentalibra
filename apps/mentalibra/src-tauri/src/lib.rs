@@ -84,6 +84,8 @@ pub fn run() {
             sync_spike::sync_spike_set_entry,
             sync_spike::sync_spike_sync,
             tasks::create_task,
+            tasks::delete_task,
+            tasks::restore_task,
             tasks::show_tasks,
             vault::lock_vault,
             vault::open_vault,

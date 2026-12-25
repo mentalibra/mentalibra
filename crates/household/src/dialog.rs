@@ -72,6 +72,8 @@ pub enum TaskFilter {
     Mine,
     All,
     Private,
+    /// Deleted ones, the latest first.
+    Trash,
 }
 
 /// When a task is due, seen from today.

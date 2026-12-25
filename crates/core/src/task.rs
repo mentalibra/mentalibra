@@ -17,6 +17,8 @@ pub struct Task {
     pub person_ids: BTreeSet<MemberId>,
     pub due: Option<TaskDue>,
     pub created_at: Timestamp,
+    /// Set while the task is in the trash.
+    pub trashed_at: Option<Timestamp>,
 }
 
 /// When a task is due, and whether it comes back.

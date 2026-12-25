@@ -2,6 +2,7 @@
 
 use mentalibra_household::{
     dialog::{TaskFilter, TaskInput, TasksSummary},
+    household_tasks::ChangeTaskOutcome,
     task_interactors::CreateTaskOutcome,
 };
 use tauri::{AppHandle, State};
@@ -25,5 +26,27 @@ pub fn create_task(
 ) -> Result<CreateTaskOutcome, String> {
     interactors
         .run(&app, |interactors| interactors.tasks.create_task(input))
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(async)]
+pub fn delete_task(
+    app: AppHandle,
+    interactors: State<'_, SharedInteractors>,
+    task_id: String,
+) -> Result<ChangeTaskOutcome, String> {
+    interactors
+        .run(&app, |interactors| interactors.tasks.delete_task(&task_id))
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(async)]
+pub fn restore_task(
+    app: AppHandle,
+    interactors: State<'_, SharedInteractors>,
+    task_id: String,
+) -> Result<ChangeTaskOutcome, String> {
+    interactors
+        .run(&app, |interactors| interactors.tasks.restore_task(&task_id))
         .map_err(|error| error.to_string())
 }

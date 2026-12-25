@@ -17,7 +17,7 @@
 //!
 //! family area and private area
 //!   task:<id>  { title, created_at, assignee, persons { <id>: true },
-//!                completions {}, due }
+//!                completions {}, due, trashed_at }
 //!   due        { date, time, time_zone, start, every, rhythm, weekdays },
 //!              always replaced as a whole
 //! ```
@@ -51,6 +51,7 @@ pub(crate) const TITLE: &str = "title";
 pub(crate) const ASSIGNEE: &str = "assignee";
 pub(crate) const PERSONS: &str = "persons";
 pub(crate) const COMPLETIONS: &str = "completions";
+pub(crate) const TRASHED_AT: &str = "trashed_at";
 
 pub(crate) const DUE: &str = "due";
 pub(crate) const DATE: &str = "date";

@@ -57,6 +57,7 @@ pub(crate) mod test_data {
                 person_ids: BTreeSet::new(),
                 due: None,
                 created_at: Timestamp { unix_millis: 7 },
+                trashed_at: None,
             },
             visibility,
             has_unreadable_due: false,

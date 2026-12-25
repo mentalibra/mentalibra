@@ -50,6 +50,12 @@ impl TaskDocumentMapper {
         }
         write_persons(document, &entry, &task.person_ids);
         write_due(document, &entry, task.due.as_ref());
+        if trashed_at_in(document, &entry) != task.trashed_at {
+            match task.trashed_at {
+                Some(at) => put(document, &entry, schema::TRASHED_AT, at.unix_millis),
+                None => delete(document, &entry, schema::TRASHED_AT),
+            }
+        }
         area
     }
 
@@ -166,6 +172,7 @@ fn task_in(
             created_at: Timestamp {
                 unix_millis: number(document, entry, schema::CREATED_AT).unwrap_or_default(),
             },
+            trashed_at: trashed_at_in(document, entry),
         },
         visibility,
     })
@@ -173,6 +180,11 @@ fn task_in(
 
 fn assignee_in(document: &AutoCommit, entry: &ObjId) -> Option<MemberId> {
     MemberId::parse(&text(document, entry, schema::ASSIGNEE)?)
+}
+
+fn trashed_at_in(document: &AutoCommit, entry: &ObjId) -> Option<Timestamp> {
+    let unix_millis = number(document, entry, schema::TRASHED_AT)?;
+    Some(Timestamp { unix_millis })
 }
 
 fn persons_in(document: &AutoCommit, entry: &ObjId) -> BTreeSet<MemberId> {
@@ -270,6 +282,10 @@ mod tests {
             area_id: area.area_id,
             document: area.document.fork(),
         }
+    }
+
+    fn fork_of(area: &AreaDocument) -> AreaDocument {
+        fork(&mut area.clone())
     }
 
     fn task(number: u8) -> Task {
@@ -430,6 +446,29 @@ mod tests {
         let area = Mapper::write(area, &mine);
         let merged = tasks_after_merge(area, changed);
         assert!(merged == [mine] || merged == [other], "{merged:?}");
+    }
+
+    #[test]
+    fn a_task_in_the_trash_stays_there_whatever_another_device_changes() {
+        let mut area = Mapper::write(family(), &task(1));
+        let changed = Task {
+            title: "Buy boots".into(),
+            ..task(1)
+        };
+        let other = Mapper::write(fork(&mut area), &changed);
+        let trashed = Task {
+            trashed_at: Some(Timestamp { unix_millis: 9 }),
+            ..task(1)
+        };
+        let mut area = Mapper::write(area, &trashed);
+        let both = Task {
+            trashed_at: trashed.trashed_at,
+            ..changed.clone()
+        };
+        assert_eq!(tasks_after_merge(fork(&mut area), fork_of(&other)), [both]);
+        // Brought back, it has the change.
+        area.document.merge(&mut fork_of(&other).document).unwrap();
+        assert_eq!(tasks(&Mapper::write(area, &changed)), [changed]);
     }
 
     #[test]

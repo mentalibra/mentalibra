@@ -38,6 +38,7 @@ pub mod task_factory;
 pub mod task_occurrence;
 pub mod task_occurrences;
 pub mod task_rules;
+pub mod task_update;
 pub mod time_zone_conversion;
 pub mod visibility;
 
