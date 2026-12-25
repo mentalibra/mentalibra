@@ -3,7 +3,11 @@
 use jiff::civil::{Date, Time};
 use serde::{Deserialize, Serialize};
 
-use crate::{household::MemberId, task::Task, visibility::Visibility};
+use crate::{
+    household::MemberId,
+    task::{Rhythm, Task},
+    visibility::Visibility,
+};
 
 /// A task as it was typed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,10 +22,18 @@ pub struct TaskDraft {
 }
 
 /// When a task is due, in the time zone of the device.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskDueDraft {
     pub date: Date,
     pub time: Option<Time>,
+    pub rhythm: Option<RhythmDraft>,
+}
+
+/// How a task comes back: every so many days, weeks, months or years.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RhythmDraft {
+    pub every: u16,
+    pub rhythm: Rhythm,
 }
 
 /// What was changed about a task on its form.
@@ -66,6 +78,12 @@ pub enum TaskProblem {
     TitleTooLong,
     /// It would disappear for that person without a word.
     AssignedToSomeoneElse,
+    /// A weekly rhythm without a weekday.
+    NoWeekday,
+    /// Every zero or far too many days, weeks, months or years.
+    EveryOutOfRange,
+    /// The first date would be after the last one the calendar knows.
+    DateOutOfRange,
 }
 
 /// A task and the kind of area it is kept in.

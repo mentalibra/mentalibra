@@ -3,10 +3,11 @@
 use std::path::Path;
 
 use mentalibra_core::{
+    due_factory::DueFactory,
     household::{MemberId, TaskId},
     task::Task,
     task_completions::TaskCompletions,
-    task_draft::{TaskAssignment, TaskDraft, TaskEdit, TaskEntry, TaskProblem},
+    task_draft::{EditProblem, TaskAssignment, TaskDraft, TaskEdit, TaskEntry, TaskProblem},
     task_factory::TaskFactory,
     task_occurrences::TaskOccurrences,
     task_rules::TaskRules,
@@ -30,6 +31,9 @@ use crate::{
     sync_queue::SyncQueue,
     task_overview::TaskOverview,
 };
+
+/// Occurrences are counted from 1.
+const FIRST: u32 = 1;
 
 /// How creating a task ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -89,11 +93,19 @@ impl TaskInteractors {
         if let Err(problem) = TaskRules::check(&draft) {
             return Ok(CreateTaskOutcome::Invalid(problem));
         }
+        let local_time = ClockProvider::read_local_time();
+        let due = draft.due.as_ref();
+        let due = due.map(|due| DueFactory::create(due, FIRST, &local_time));
+        let due = match due.transpose() {
+            Ok(due) => due,
+            Err(problem) => return Ok(CreateTaskOutcome::Invalid(problem.into())),
+        };
         let entry = TaskFactory::create(
             draft,
+            due,
             self.persons.find_own(),
             SecretProvider::draw_task_id(),
-            &ClockProvider::read_local_time(),
+            &local_time,
         );
         Ok(match self.tasks.save(&entry)? {
             SaveTaskOutcome::Saved => CreateTaskOutcome::Saved,
@@ -123,7 +135,8 @@ impl TaskInteractors {
         self.tasks.edit(task_id, visibilities, |entry| {
             let occurrence = TaskOccurrences::find(entry, &local_time);
             TaskRules::check_edit(&occurrence, &edit, me)?;
-            Ok(TaskUpdate::apply(&occurrence, &edit, me, &local_time))
+            TaskUpdate::apply(&occurrence, &edit, me, &local_time)
+                .map_err(|problem| EditProblem::Invalid(problem.into()))
         })
     }
 
@@ -211,11 +224,14 @@ mod tests {
     use mentalibra_core::{
         household::Timestamp,
         task::{Recurrence, Rhythm, TaskDue},
-        task_draft::{AssignmentScope, TaskDueDraft},
+        task_draft::AssignmentScope,
     };
 
     use super::*;
-    use crate::{dialog::TaskGroup, setup_interactors::test_data::*};
+    use crate::{
+        dialog::{DueInput, RhythmInput, RhythmUnit, TaskGroup},
+        setup_interactors::test_data::*,
+    };
 
     /// A founded household, open in the session.
     fn founded() -> (TestDevice, Session, TaskInteractors) {
@@ -260,9 +276,10 @@ mod tests {
         let typed = TaskInput {
             assignee: Some(me.person_id.clone()),
             person_ids: vec![me.person_id.clone(), "nobody".into()],
-            due: Some(TaskDueDraft {
+            due: Some(DueInput {
                 date: date(9999, 1, 1),
                 time: Some(time(17, 30, 0, 0)),
+                rhythm: None,
             }),
             ..input("  Buy shoes ", Visibility::Shared)
         };
@@ -283,11 +300,17 @@ mod tests {
     #[test]
     fn the_form_of_the_page_is_understood() {
         let typed = r#"{"title":"Buy shoes","visibility":"Shared","assignee":null,
-            "person_ids":[],"due":{"date":"2026-12-24","time":"17:30"}}"#;
+            "person_ids":[],"due":{"date":"2026-12-24","time":"17:30",
+            "rhythm":{"every":2,"unit":"Weeks","weekdays":[1,4]}}}"#;
         let typed: TaskInput = serde_json::from_str(typed).unwrap();
-        let due = TaskDueDraft {
+        let due = DueInput {
             date: date(2026, 12, 24),
             time: Some(time(17, 30, 0, 0)),
+            rhythm: Some(RhythmInput {
+                every: 2,
+                unit: RhythmUnit::Weeks,
+                weekdays: vec![1, 4],
+            }),
         };
         assert_eq!(typed.due, Some(due));
     }
@@ -326,9 +349,10 @@ mod tests {
     fn an_edited_task_keeps_what_was_not_touched() {
         let (_device, session, interactors) = founded();
         let me = interactors.show_tasks(TaskFilter::All).persons.remove(0);
-        let due = TaskDueDraft {
+        let due = DueInput {
             date: date(9990, 1, 1),
             time: Some(time(17, 30, 0, 0)),
+            rhythm: None,
         };
         let typed = TaskInput {
             person_ids: vec![me.person_id.clone()],
@@ -503,6 +527,48 @@ mod tests {
         assert!(row.number == 3 && !row.is_substituted);
         assert_eq!(assign(3, None, AssignmentScope::FromNowOn), saved);
         assert_eq!(mine(), []);
+    }
+
+    #[test]
+    fn a_task_is_created_with_a_rhythm_and_gets_another_one() {
+        let (_device, _session, interactors) = founded();
+        let with = |date, unit| TaskInput {
+            due: Some(DueInput {
+                date,
+                time: None,
+                rhythm: Some(RhythmInput {
+                    every: 1,
+                    unit,
+                    weekdays: vec![4],
+                }),
+            }),
+            ..input("Take out the bins", Visibility::Shared)
+        };
+        // A Monday. The first Thursday is three days later.
+        let typed = with(date(9990, 1, 1), RhythmUnit::Weeks);
+        let outcome = interactors.create_task(typed).unwrap();
+        assert_eq!(outcome, CreateTaskOutcome::Saved);
+        let row = || interactors.show_tasks(TaskFilter::All).rows.remove(0);
+        let before = row();
+        assert_eq!(before.date, Some(date(9990, 1, 4)));
+        let edit = |after| {
+            let input = TaskEditInput {
+                key: key(&before.task_id, 1),
+                before: row().draft,
+                after,
+            };
+            interactors.edit_task(input).unwrap()
+        };
+        let mut end = with(date(9999, 12, 31), RhythmUnit::Weeks);
+        end.due.as_mut().unwrap().rhythm.as_mut().unwrap().weekdays = vec![1];
+        let too_late = TaskProblem::DateOutOfRange;
+        assert_eq!(edit(end.clone()), EditTaskOutcome::Invalid(too_late));
+        let outcome = interactors.create_task(end).unwrap();
+        assert_eq!(outcome, CreateTaskOutcome::Invalid(too_late));
+        let monthly = with(date(9990, 2, 1), RhythmUnit::Months);
+        assert_eq!(edit(monthly), EditTaskOutcome::Saved);
+        interactors.complete_task(&key(&before.task_id, 1)).unwrap();
+        assert_eq!(row().date, Some(date(9990, 3, 1)));
     }
 
     #[test]

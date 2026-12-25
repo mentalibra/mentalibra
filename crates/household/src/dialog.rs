@@ -3,7 +3,7 @@
 use jiff::civil::{Date, Time};
 use mentalibra_core::{
     household::{CodeLine, Timestamp},
-    task_draft::{AssignmentScope, TaskDueDraft},
+    task_draft::AssignmentScope,
     visibility::Visibility,
 };
 use serde::{Deserialize, Serialize};
@@ -62,7 +62,7 @@ pub struct TaskInput {
     pub visibility: Visibility,
     pub assignee: Option<String>,
     pub person_ids: Vec<String>,
-    pub due: Option<TaskDueDraft>,
+    pub due: Option<DueInput>,
 }
 
 /// One occurrence of a task as the page shows it. The page hands it back, so
@@ -73,6 +73,32 @@ pub struct OccurrenceKey {
     pub task_id: String,
     pub number: u32,
     pub is_private: bool,
+}
+
+/// When a task is due, on the clock of this device.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DueInput {
+    pub date: Date,
+    pub time: Option<Time>,
+    pub rhythm: Option<RhythmInput>,
+}
+
+/// How a task comes back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RhythmInput {
+    pub every: u16,
+    pub unit: RhythmUnit,
+    /// Only for weeks, 1 for Monday, in order.
+    pub weekdays: Vec<i8>,
+}
+
+/// What a rhythm counts in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RhythmUnit {
+    Days,
+    Weeks,
+    Months,
+    Years,
 }
 
 /// What was changed on the form of a task.

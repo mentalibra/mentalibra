@@ -1,10 +1,16 @@
-//! Turns what a page sends about a task into a draft.
+//! Turns what a page sends about a task into a draft, and back.
 
-use mentalibra_core::{household::MemberId, task_draft::TaskDraft};
+use jiff::civil::Weekday;
+use mentalibra_core::{
+    household::MemberId,
+    task::{Recurrence, Rhythm},
+    task_draft::{RhythmDraft, TaskDraft, TaskDueDraft},
+};
 
-use crate::dialog::TaskInput;
+use crate::dialog::{DueInput, RhythmInput, RhythmUnit, TaskInput};
 
-/// Spaces around the title are left out. The page hands back identifiers it was given. Anything else names nobody.
+/// Spaces around the title are left out. The page hands back identifiers it was given.
+/// Anything else names nobody.
 impl From<TaskInput> for TaskDraft {
     fn from(input: TaskInput) -> Self {
         let person_ids = input.person_ids.iter();
@@ -13,7 +19,107 @@ impl From<TaskInput> for TaskDraft {
             visibility: input.visibility,
             assignee: input.assignee.and_then(|id| MemberId::parse(&id)),
             person_ids: person_ids.filter_map(|id| MemberId::parse(id)).collect(),
-            due: input.due,
+            due: input.due.map(Into::into),
         }
+    }
+}
+
+impl From<DueInput> for TaskDueDraft {
+    fn from(input: DueInput) -> Self {
+        Self {
+            date: input.date,
+            time: input.time,
+            rhythm: input.rhythm.map(Into::into),
+        }
+    }
+}
+
+/// The same weekdays always come in the same order, whatever was tapped first.
+impl From<RhythmInput> for RhythmDraft {
+    fn from(input: RhythmInput) -> Self {
+        let mut weekdays = input.weekdays;
+        weekdays.sort_unstable();
+        weekdays.dedup();
+        let weekdays = weekdays.into_iter();
+        Self {
+            every: input.every,
+            rhythm: match input.unit {
+                RhythmUnit::Days => Rhythm::Days,
+                RhythmUnit::Weeks => Rhythm::Weeks {
+                    weekdays: weekdays
+                        .filter_map(|day| Weekday::from_monday_one_offset(day).ok())
+                        .collect(),
+                },
+                RhythmUnit::Months => Rhythm::Months,
+                RhythmUnit::Years => Rhythm::Years,
+            },
+        }
+    }
+}
+
+impl From<&Recurrence> for RhythmInput {
+    fn from(recurrence: &Recurrence) -> Self {
+        let (unit, weekdays) = match &recurrence.rhythm {
+            Rhythm::Days => (RhythmUnit::Days, Vec::new()),
+            Rhythm::Weeks { weekdays } => {
+                let days = weekdays.iter().map(|day| day.to_monday_one_offset());
+                let mut days: Vec<_> = days.collect();
+                days.sort_unstable();
+                (RhythmUnit::Weeks, days)
+            }
+            Rhythm::Months => (RhythmUnit::Months, Vec::new()),
+            Rhythm::Years => (RhythmUnit::Years, Vec::new()),
+        };
+        Self {
+            every: recurrence.every.get(),
+            unit,
+            weekdays,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroU16;
+
+    use jiff::civil::date;
+
+    use super::*;
+
+    #[test]
+    fn a_rhythm_comes_back_from_the_form_as_it_went_there() {
+        let weekdays = |days: &[Weekday]| Rhythm::Weeks {
+            weekdays: days.to_vec(),
+        };
+        let sorted = [Weekday::Monday, Weekday::Thursday, Weekday::Sunday];
+        let [monday, thursday, sunday] = sorted;
+        for (rhythm, expected) in [
+            (Rhythm::Days, Rhythm::Days),
+            (weekdays(&[thursday, sunday, monday]), weekdays(&sorted)),
+            (Rhythm::Months, Rhythm::Months),
+            (Rhythm::Years, Rhythm::Years),
+        ] {
+            let recurrence = Recurrence {
+                start: date(2026, 12, 25),
+                every: NonZeroU16::new(3).unwrap(),
+                rhythm,
+            };
+            let draft = RhythmDraft::from(RhythmInput::from(&recurrence));
+            assert_eq!(draft.every, 3);
+            assert_eq!(draft.rhythm, expected);
+        }
+    }
+
+    #[test]
+    fn weekdays_that_do_not_exist_are_left_out() {
+        let input = RhythmInput {
+            every: 1,
+            unit: RhythmUnit::Weeks,
+            weekdays: vec![8, 7, 0, 7],
+        };
+        let sunday = Rhythm::Weeks {
+            weekdays: vec![Weekday::Sunday],
+        };
+        assert_eq!(RhythmDraft::from(input).rhythm, sunday);
     }
 }

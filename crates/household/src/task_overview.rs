@@ -9,12 +9,13 @@ use jiff::{
 use mentalibra_core::{
     household::MemberId,
     local_time::LocalTime,
-    task_draft::TaskDueDraft,
     task_occurrence::{LocalDue, TaskOccurrence},
     visibility::Visibility,
 };
 
-use crate::dialog::{CompletionSummary, PersonName, TaskFilter, TaskGroup, TaskInput, TaskRow};
+use crate::dialog::{
+    CompletionSummary, DueInput, PersonName, TaskFilter, TaskGroup, TaskInput, TaskRow,
+};
 
 /// How many days "done" goes back. Older ones stay stored.
 const DONE_DAYS: i64 = 30;
@@ -127,6 +128,7 @@ fn matches(filter: TaskFilter, occurrence: &TaskOccurrence, own: Option<&str>) -
 fn create_row(occurrence: &TaskOccurrence, names: &Names<'_>, today: Date) -> TaskRow {
     let TaskOccurrence { entry, due, .. } = occurrence;
     let task = &entry.task;
+    let recurrence = task.due.as_ref().and_then(|due| due.recurrence.as_ref());
     let assignee = occurrence.assignee.and_then(|id| find_person(names, id));
     let persons = task.person_ids.iter();
     TaskRow {
@@ -144,7 +146,11 @@ fn create_row(occurrence: &TaskOccurrence, names: &Names<'_>, today: Date) -> Ta
             // For good, not only this time.
             assignee: task.assignee.map(|assignee| assignee.to_string()),
             person_ids: task.person_ids.iter().map(ToString::to_string).collect(),
-            due: due.map(|LocalDue { date, time }| TaskDueDraft { date, time }),
+            due: due.map(|LocalDue { date, time }| DueInput {
+                date,
+                time,
+                rhythm: recurrence.map(Into::into),
+            }),
         },
         is_substituted: occurrence.is_substituted,
         is_recurring: is_recurring(occurrence),

@@ -2,13 +2,17 @@
 
 use crate::{
     household::MemberId,
-    task_draft::{EditProblem, TaskDraft, TaskEdit, TaskProblem},
+    task::Rhythm,
+    task_draft::{EditProblem, RhythmDraft, TaskDraft, TaskEdit, TaskProblem},
     task_occurrence::TaskOccurrence,
     visibility::Visibility,
 };
 
 /// Most characters of a title.
 const MAX_TITLE_CHARS: usize = 200;
+
+/// Whoever types more has slipped.
+const MAX_EVERY: u16 = 999;
 
 /// Decides what may be saved as a task.
 #[derive(Debug)]
@@ -22,7 +26,8 @@ impl TaskRules {
         } else if draft.title.chars().count() > MAX_TITLE_CHARS {
             Err(TaskProblem::TitleTooLong)
         } else {
-            Ok(())
+            let rhythm = draft.due.as_ref().and_then(|due| due.rhythm.as_ref());
+            rhythm.map_or(Ok(()), check_rhythm)
         }
     }
 
@@ -58,9 +63,19 @@ impl TaskRules {
     }
 }
 
+fn check_rhythm(rhythm: &RhythmDraft) -> Result<(), TaskProblem> {
+    if !(1..=MAX_EVERY).contains(&rhythm.every) {
+        return Err(TaskProblem::EveryOutOfRange);
+    }
+    match &rhythm.rhythm {
+        Rhythm::Weeks { weekdays } if weekdays.is_empty() => Err(TaskProblem::NoWeekday),
+        _ => Ok(()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use jiff::civil::date;
+    use jiff::civil::{Weekday, date};
 
     use super::*;
     use crate::task_draft::{TaskDueDraft, test_data::task_entry};
@@ -113,6 +128,7 @@ mod tests {
         let due = TaskDueDraft {
             date: date(2026, 12, 24),
             time: None,
+            rhythm: None,
         };
         TaskEdit {
             number: 2,
@@ -188,5 +204,26 @@ mod tests {
         // Characters, not bytes: "ü" has two of them.
         assert_eq!(check(&"ü".repeat(200)), Ok(()));
         assert_eq!(check(&"ü".repeat(201)), Err(TaskProblem::TitleTooLong));
+    }
+
+    #[test]
+    fn a_rhythm_needs_a_sensible_number_and_a_weekday() {
+        let check = |every, rhythm| {
+            let mut draft = edit(SHARED, SHARED, true).after;
+            draft.due.as_mut().unwrap().rhythm = Some(RhythmDraft { every, rhythm });
+            TaskRules::check(&draft)
+        };
+        for every in [1, 999] {
+            assert_eq!(check(every, Rhythm::Days), Ok(()));
+        }
+        for every in [0, 1000] {
+            assert_eq!(
+                check(every, Rhythm::Days),
+                Err(TaskProblem::EveryOutOfRange)
+            );
+        }
+        let weeks = |weekdays| check(1, Rhythm::Weeks { weekdays });
+        assert_eq!(weeks(vec![Weekday::Monday]), Ok(()));
+        assert_eq!(weeks(Vec::new()), Err(TaskProblem::NoWeekday));
     }
 }

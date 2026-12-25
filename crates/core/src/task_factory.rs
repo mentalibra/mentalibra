@@ -3,7 +3,7 @@
 use crate::{
     household::{MemberId, TaskId},
     local_time::LocalTime,
-    task::{DueTime, Task, TaskDue},
+    task::{Task, TaskDue},
     task_draft::{TaskDraft, TaskEntry},
     visibility::Visibility,
 };
@@ -13,10 +13,10 @@ use crate::{
 pub struct TaskFactory;
 
 impl TaskFactory {
-    /// A private task always belongs to whoever creates it. A time counts in
-    /// the time zone of the device.
+    /// A private task always belongs to whoever creates it.
     pub fn create(
         draft: TaskDraft,
+        due: Option<TaskDue>,
         creator: MemberId,
         task_id: TaskId,
         local_time: &LocalTime,
@@ -25,16 +25,6 @@ impl TaskFactory {
             Visibility::Shared => draft.assignee,
             Visibility::Private => Some(creator),
         };
-        let due = draft.due.map(|due| TaskDue {
-            number: 1,
-            date: due.date,
-            rhythm_date: due.date,
-            time: due.time.map(|time| DueTime {
-                time,
-                time_zone: local_time.time_zone.clone(),
-            }),
-            recurrence: None,
-        });
         TaskEntry {
             task: Task {
                 task_id,
@@ -58,10 +48,10 @@ impl TaskFactory {
 mod tests {
     use std::collections::BTreeSet;
 
-    use jiff::civil::{date, time};
+    use jiff::civil::date;
 
     use super::*;
-    use crate::{household::Timestamp, task_draft::TaskDueDraft};
+    use crate::{household::Timestamp, task::test_data::once};
 
     const ALEX: MemberId = MemberId::from_bytes([1; 16]);
     const ROBIN: MemberId = MemberId::from_bytes([2; 16]);
@@ -78,13 +68,17 @@ mod tests {
         }
     }
 
+    fn due() -> Option<TaskDue> {
+        Some(once(date(2026, 12, 31)))
+    }
+
     fn create(draft: TaskDraft) -> TaskEntry {
         let local_time = LocalTime {
             now: Timestamp { unix_millis: 5 },
             today: date(2026, 12, 25),
             time_zone: "Europe/Berlin".into(),
         };
-        TaskFactory::create(draft, ALEX, TASK, &local_time)
+        TaskFactory::create(draft, due(), ALEX, TASK, &local_time)
     }
 
     #[test]
@@ -98,7 +92,7 @@ mod tests {
                         title: "Buy shoes".into(),
                         assignee,
                         person_ids: BTreeSet::from([ROBIN, MIA]),
-                        due: None,
+                        due: due(),
                         completions: Vec::new(),
                         created_at: Timestamp { unix_millis: 5 },
                         trashed_at: None,
@@ -119,38 +113,5 @@ mod tests {
             assert_eq!(entry.task.assignee, Some(ALEX));
             assert_eq!(entry.visibility, Visibility::Private);
         }
-    }
-
-    #[test]
-    fn a_time_counts_in_the_time_zone_of_the_device() {
-        let due = |time| {
-            let date = date(2026, 12, 31);
-            let due = Some(TaskDueDraft { date, time });
-            create(TaskDraft {
-                due,
-                ..draft(Visibility::Shared, None)
-            })
-            .task
-            .due
-            .unwrap()
-        };
-        let expected = TaskDue {
-            number: 1,
-            date: date(2026, 12, 31),
-            rhythm_date: date(2026, 12, 31),
-            time: None,
-            recurrence: None,
-        };
-        assert_eq!(due(None), expected);
-        assert_eq!(
-            due(Some(time(17, 30, 0, 0))),
-            TaskDue {
-                time: Some(DueTime {
-                    time: time(17, 30, 0, 0),
-                    time_zone: "Europe/Berlin".into(),
-                }),
-                ..expected
-            }
-        );
     }
 }
