@@ -1,7 +1,7 @@
 # 0014 – Naming of classes and methods
 
 - Status: accepted
-- Date: 2026-12-19
+- Date: 2026-12-25
 
 ## Context
 
