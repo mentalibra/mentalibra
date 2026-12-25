@@ -355,4 +355,19 @@ mod tests {
             assert_eq!(list(&entry, [day, day], to).len(), 1);
         }
     }
+
+    #[test]
+    fn a_rhythm_that_lasts_too_long_shows_where_it_starts() {
+        let start = date(2027, 1, 1).at(0, 30, 0, 0);
+        let range = [date(2026, 12, 25), date(2027, 1, 20)];
+        let list = |end: DateTime| {
+            let entry = entry(timed(start, end, BERLIN), Some(every_tuesday(None)));
+            list(&entry, range, NEW_YORK)
+        };
+        let (day, at) = (date(2026, 12, 31), time(18, 30, 0, 0));
+        let expected = [(day, day, Some((at, at)))];
+        assert_eq!(list(date(2027, 2, 1).at(0, 30, 0, 0)), expected);
+        // Until midnight it is just not too long.
+        assert_ne!(list(date(2027, 2, 1).at(0, 0, 0, 0)), expected);
+    }
 }

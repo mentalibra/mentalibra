@@ -192,10 +192,29 @@ fn write_block(family: AreaDocument, block: Option<&BusyBlock>) -> AreaDocument 
 /// Also notes which blocks the event had. One of them can still arrive from
 /// another own device.
 fn write_private(private: AreaDocument, entry: &EventEntry) -> AreaDocument {
-    let event_id = entry.event.event_id;
-    let mut former = find_blocks(&private, event_id);
-    former.retain(|busy_id| Some(*busy_id) != entry.event.busy_id);
-    EventDocumentMapper::write(note_blocks(private, event_id, &former), entry)
+    let event = &entry.event;
+    let mut former = find_blocks(&private, event.event_id);
+    former.retain(|busy_id| Some(*busy_id) != event.busy_id);
+    let mut private = note_blocks(private, event.event_id, &former);
+    // Whoever saves it here wants to keep it here, even if it was on its way
+    // to the family.
+    let mut decided_anew = vec![schema::MOVED_TO];
+    // Whoever changes the time says once more who may know of it: another own
+    // device may let others see the old one at the same time.
+    let stored = EventDocumentMapper::find(&private, event.event_id, Visibility::Private);
+    let has_new_time = stored.is_some_and(|stored| {
+        (&stored.event.time, &stored.event.recurrence) != (&event.time, &event.recurrence)
+    });
+    if has_new_time {
+        decided_anew.push(schema::VISIBILITY);
+    }
+    let prefix = schema::event_prefix(event.event_id);
+    let stored = EntryFields::read(&private.document, &prefix);
+    let gone = decided_anew.into_iter();
+    let gone = gone.filter(|field| stored.contains_key(*field));
+    let gone = gone.map(|field| (field.to_owned(), None));
+    EntryFields::write(&mut private.document, &prefix, gone);
+    EventDocumentMapper::write(private, entry)
 }
 
 /// The private area without the event. Only the blocks it had stay noted.
@@ -806,5 +825,14 @@ mod tests {
         receive(&mut one.family, &mut other.family);
         assert!(shared(&one)[0].event.trashed_at.is_some());
         assert_eq!(hidden(&finish(&one)).len(), 1);
+        // Neither does bringing it back, once I went on with mine.
+        let mine = titled("Karate", entry(Private, 0));
+        one = finish(&after(
+            &one,
+            EventPlacement::keep_private(&one, &mine, None),
+        ));
+        let restored = titled("Judo", entry(Shared, 0));
+        one.family = commit(EventDocumentMapper::write(one.family, &restored));
+        assert_eq!(hidden(&finish(&one)), [mine]);
     }
 }

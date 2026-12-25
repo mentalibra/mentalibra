@@ -84,16 +84,27 @@ fn list_busy_times(time: BusyTime, days: DateRange) -> Vec<SingleBusyTime> {
     times.map(SingleBusyTime::Event).collect()
 }
 
-/// Only the first day of something that lasts too long to come back.
+/// Only the first day of something that lasts too long to come back. One with
+/// a time keeps its start: elsewhere that can be another day.
 fn shorten(time: &EventTime) -> EventTime {
+    let mut short = time.clone();
     if can_repeat(time) {
-        return time.clone();
+        return short;
     }
-    let first_day = start_of(time);
-    EventTime::AllDay {
-        first_day,
-        last_day: first_day,
+    match &mut short {
+        EventTime::AllDay {
+            first_day,
+            last_day,
+        } => *last_day = *first_day,
+        EventTime::Timed {
+            start,
+            start_time,
+            end,
+            end_time,
+            ..
+        } => (*end, *end_time) = (*start, *start_time),
     }
+    short
 }
 
 /// `None` if it comes back in a way that makes no sense or that this app does

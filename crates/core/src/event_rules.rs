@@ -1,5 +1,7 @@
 //! Rules for events.
 
+use jiff::civil::Time;
+
 use crate::{
     event::{EventRule, EventTime},
     event_draft::{
@@ -99,14 +101,24 @@ impl EventRules {
     }
 }
 
-/// How many days it touches, at least one if it ends after it starts.
+/// How many days it touches, at least one if it ends after it starts. At
+/// midnight the day that begins is not touched any more.
 pub(crate) fn count_days(time: &EventTime) -> i32 {
-    let (EventTime::AllDay {
-        first_day: start,
-        last_day: end,
+    match time {
+        EventTime::AllDay {
+            first_day,
+            last_day,
+        } => (*last_day - *first_day).get_days() + 1,
+        EventTime::Timed {
+            start,
+            end,
+            end_time,
+            ..
+        } => {
+            let ends_at_midnight = *end_time == Time::midnight() && end > start;
+            (*end - *start).get_days() + i32::from(!ends_at_midnight)
+        }
     }
-    | EventTime::Timed { start, end, .. }) = time;
-    (*end - *start).get_days() + 1
 }
 
 pub(crate) fn ends_after_start(time: &EventTime) -> bool {

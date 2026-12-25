@@ -38,7 +38,7 @@ Tasks also come back. If completing a task created the next one, two devices com
 - While both areas of a moved entry are on their way to another own device, the entry may be missing there for a moment.
 - What others change about an entry while somebody makes it private is lost, and what another own device changes about it while it is on its way to the family.
 - If another member deletes the old copy of an event while it is shared again, the new one can end up in the trash. The private copy stays then, unless it was tidied up already.
-- If two own devices share an event at the same time and one of them stops while making it private again, the family may see either of the two.
+- If two own devices share an event at the same time and one of them stops while making it private again, the family may see either of the two, or fields of both.
 - Sharing an entry replaces whatever the family has under the same key by then.
 - Trying a move again changes nothing about an entry that has arrived. If what the form asked for is not there any more, the page says so.
 - Of several private copies made at the same time on own devices, only the one that shows is kept when the entry is shared or tidied up.
