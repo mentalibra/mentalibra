@@ -4,6 +4,8 @@ use automerge::{
     AutoCommit, ObjId, ObjType, ROOT, ReadDoc, ScalarValue, Value, transaction::Transactable,
 };
 
+use crate::household::AreaDocument;
+
 // Writing: only ever to maps found or created here, which Automerge accepts.
 
 pub(crate) fn put(
@@ -40,6 +42,13 @@ pub(crate) fn copy_map(from: &AutoCommit, map: &ObjId, to: &mut AutoCommit, key:
     let content = from.hydrate(map, None).expect("the map was just read");
     to.batch_create_object(ROOT, key, &content, false)
         .expect("a map takes any object")
+}
+
+/// Ends the change. What is derived from the document afterwards is a change
+/// of its own: a device that got the first one can take the next.
+pub(crate) fn commit(mut area: AreaDocument) -> AreaDocument {
+    area.document.commit();
+    area
 }
 
 // Reading: anything missing or of another type is `None`.

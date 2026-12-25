@@ -5,6 +5,7 @@ use serde::Serialize;
 mod ai_spike;
 #[cfg(target_os = "android")]
 mod background_sync;
+mod calendar;
 mod household;
 mod interactors;
 mod lists;
@@ -97,6 +98,12 @@ pub fn run() {
             lists::uncheck_list_item,
             lists::remove_list_item,
             lists::turn_item_into_task,
+            calendar::create_event,
+            calendar::delete_event,
+            calendar::edit_event,
+            calendar::restore_event,
+            calendar::show_calendar,
+            calendar::show_deleted_events,
             tasks::complete_task,
             tasks::create_task,
             tasks::delete_task,

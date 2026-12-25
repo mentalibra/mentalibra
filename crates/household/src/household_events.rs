@@ -1,0 +1,476 @@
+//! The events this device can see.
+
+use mentalibra_core::{
+    busy_block_document_mapper::BusyBlockDocumentMapper,
+    busy_block_factory::BusyBlockFactory,
+    event::BusyBlock,
+    event_document_mapper::EventDocumentMapper,
+    event_draft::{EventEditProblem, EventEntry, EventProblem, EventVisibility},
+    event_entries::EventEntries,
+    event_placement::EventPlacement,
+    household::{EventId, MemberId},
+    visibility::Visibility,
+};
+use mentalibra_store::{keys::KeyedArea, save_error::SaveError};
+use serde::Serialize;
+
+use crate::{
+    area_changes::AreaChanges,
+    area_selection::{AreaSelection, VisibleArea},
+    open_areas::OpenAreas,
+    session::Session,
+};
+
+/// How saving a new event ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SaveEventOutcome {
+    Saved,
+    /// The event is saved, but the others do not see yet that I am busy.
+    /// Saving it once more brings that.
+    BlockMissing,
+    /// Nothing changed, not even a block. The app PIN opens the private area.
+    PrivateAreaLocked,
+}
+
+/// How changing an existing event ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum ChangeEventOutcome {
+    Saved,
+    /// It is gone, private and locked by now, or no longer as the page shows
+    /// it.
+    Missing,
+}
+
+/// How editing an event ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", content = "value")]
+pub enum EditEventOutcome {
+    Saved,
+    Invalid(EventProblem),
+    /// It is gone, or no longer as the page shows it.
+    Missing,
+    /// The page asks for the app PIN and tries again.
+    PrivateAreaLocked,
+}
+
+/// Keeps every event in the area that belongs to its visibility, and a block
+/// in the family area only for those that are to have one.
+#[derive(Debug, Clone)]
+pub struct HouseholdEvents {
+    session: Session,
+    area_changes: AreaChanges,
+}
+
+impl HouseholdEvents {
+    pub const fn new(session: Session, area_changes: AreaChanges) -> Self {
+        Self {
+            session,
+            area_changes,
+        }
+    }
+
+    /// Saves a new event of mine.
+    pub fn save(&self, entry: &EventEntry, me: MemberId) -> Result<SaveEventOutcome, SaveError> {
+        let event_id = entry.event.event_id;
+        let area = area_of(entry.visibility);
+        let is_saved = self.area_changes.save_new_all(
+            |open| place(AreaSelection::list(open), area, entry, me),
+            |saved| EventDocumentMapper::find(saved, event_id, area).is_some(),
+        )?;
+        if !is_saved {
+            return Ok(SaveEventOutcome::PrivateAreaLocked);
+        }
+        let wanted = BusyBlockFactory::create(entry, me);
+        Ok(if wanted.is_none_or(|block| self.has_block(&block)) {
+            SaveEventOutcome::Saved
+        } else {
+            SaveEventOutcome::BlockMissing
+        })
+    }
+
+    /// Finds an event and saves what `change` makes of it, in the area it is
+    /// in. It is missing if it is no longer in the area the page showed.
+    pub fn change(
+        &self,
+        event_id: EventId,
+        area: Visibility,
+        me: MemberId,
+        change: impl FnOnce(EventEntry) -> EventEntry,
+    ) -> Result<ChangeEventOutcome, SaveError> {
+        let is_saved = self.area_changes.save_and_commit_all(|open| {
+            let areas = AreaSelection::list(open);
+            let (areas, mut steps) = OpenAreas::finish_moves(areas, EventPlacement::finish);
+            let entry = EventEntries::find(list_events(&areas), event_id)?;
+            if area_of(entry.visibility) != area {
+                return None;
+            }
+            steps.extend(place(areas, area, &change(entry), me)?);
+            Some(steps)
+        })?;
+        Ok(if is_saved {
+            ChangeEventOutcome::Saved
+        } else {
+            ChangeEventOutcome::Missing
+        })
+    }
+
+    /// Saves what `change` makes of an event, also if that belongs into the
+    /// other area. `visibilities` are those before and after.
+    ///
+    /// Nothing can change the event in between. All of it is saved before
+    /// anything else happens, even if the private area is locked meanwhile.
+    pub fn edit(
+        &self,
+        event_id: EventId,
+        visibilities: [EventVisibility; 2],
+        me: MemberId,
+        change: impl FnOnce(EventEntry) -> Result<EventEntry, EventEditProblem>,
+    ) -> Result<EditEventOutcome, SaveError> {
+        let needs_private_area = visibilities.map(area_of).contains(&Visibility::Private);
+        let mut refused = EditEventOutcome::Missing;
+        let is_saved = self.area_changes.save_and_commit_all(|open| {
+            let areas = AreaSelection::list(open);
+            if needs_private_area && !OpenAreas::has_private(&areas) {
+                refused = EditEventOutcome::PrivateAreaLocked;
+                return None;
+            }
+            // What an earlier move left behind is not what the form showed.
+            let (areas, mut steps) = OpenAreas::finish_moves(areas, EventPlacement::finish);
+            let entry = EventEntries::find(list_events(&areas), event_id)?;
+            let area = area_of(entry.visibility);
+            match change(entry) {
+                Ok(changed) => steps.extend(place(areas, area, &changed, me)?),
+                Err(EventEditProblem::OutOfDate) => return None,
+                Err(EventEditProblem::Invalid(problem)) => {
+                    refused = EditEventOutcome::Invalid(problem);
+                    return None;
+                }
+            }
+            Some(steps)
+        })?;
+        Ok(if is_saved {
+            EditEventOutcome::Saved
+        } else {
+            refused
+        })
+    }
+
+    /// Removes old copies of moved events, and blocks that no event of mine
+    /// has any more. Waits until the private area is open.
+    pub fn finish_moves(&self) -> Result<(), SaveError> {
+        self.area_changes.save_and_commit_all(|open| {
+            let areas = AreaSelection::list(open);
+            let (_, steps) = OpenAreas::finish_moves(areas, EventPlacement::finish);
+            (!steps.is_empty()).then_some(steps)
+        })?;
+        Ok(())
+    }
+
+    /// Every event of the family area and the open private one.
+    ///
+    /// # Panics
+    /// If the household is locked.
+    pub fn list(&self) -> Vec<EventEntry> {
+        list_events(&AreaSelection::list(self.session.read_open_household()))
+    }
+
+    /// Of all members, mine included.
+    ///
+    /// # Panics
+    /// If the household is locked.
+    pub fn list_busy_blocks(&self) -> Vec<BusyBlock> {
+        let family = self.session.read_open_household().into_family_area();
+        BusyBlockDocumentMapper::list(&family.document)
+    }
+
+    fn has_block(&self, block: &BusyBlock) -> bool {
+        // The app may have been locked meanwhile. The family area stays open.
+        let open = self.session.read_syncable_household();
+        open.is_some_and(|open| {
+            let family = open.into_family_area().document;
+            BusyBlockDocumentMapper::list(&family).contains(block)
+        })
+    }
+}
+
+const fn area_of(visibility: EventVisibility) -> Visibility {
+    match visibility {
+        EventVisibility::Shared => Visibility::Shared,
+        EventVisibility::BusyOnly | EventVisibility::Private => Visibility::Private,
+    }
+}
+
+/// The areas to save, in this order, so that the event and its block end up
+/// where they belong. `None` while the area is closed.
+fn place(
+    areas: Vec<VisibleArea>,
+    from: Visibility,
+    entry: &EventEntry,
+    me: MemberId,
+) -> Option<Vec<KeyedArea>> {
+    let to = area_of(entry.visibility);
+    if (from, to) == (Visibility::Shared, Visibility::Shared) {
+        let KeyedArea { document, key } = AreaSelection::choose(areas, to)?;
+        let document = EventDocumentMapper::write(document, entry);
+        return Some(vec![KeyedArea { document, key }]);
+    }
+    let areas = OpenAreas::from_list(areas)?;
+    let block = BusyBlockFactory::create(entry, me);
+    let steps = match (from, to) {
+        (_, Visibility::Shared) => EventPlacement::to_family(&areas.documents, entry),
+        (Visibility::Shared, Visibility::Private) => {
+            EventPlacement::to_private(&areas.documents, entry, block.as_ref())
+        }
+        (Visibility::Private, Visibility::Private) => {
+            EventPlacement::keep_private(&areas.documents, entry, block.as_ref())
+        }
+    };
+    Some(areas.with_keys(steps))
+}
+
+/// Every event once.
+fn list_events(areas: &[VisibleArea]) -> Vec<EventEntry> {
+    let entries = areas.iter().flat_map(|VisibleArea { area, visibility }| {
+        EventDocumentMapper::list(&area.document, *visibility)
+    });
+    EventEntries::remove_duplicates(entries.collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{collections::BTreeSet, fs, path::PathBuf};
+
+    use jiff::civil::date;
+    use mentalibra_core::{
+        event::{Event, EventTime},
+        household::{AreaId, BusyId, Timestamp},
+    };
+    use mentalibra_store::{area_store::AreaStore, household_file_provider::HouseholdFileProvider};
+
+    use super::*;
+    use crate::{setup_interactors::test_data::*, sync_notices::SyncNotices};
+
+    use EventVisibility::{BusyOnly, Private, Shared};
+
+    const ME: MemberId = MemberId::from_bytes([2; 16]);
+    const EVENT: EventId = EventId::from_bytes([7; 16]);
+
+    struct Fixture {
+        device: TestDevice,
+        session: Session,
+        events: HouseholdEvents,
+    }
+
+    /// A founded household, open in the session.
+    fn founded() -> Fixture {
+        let device = TestDevice::new();
+        let session = Session::default();
+        let mut app = device.launch_app(&session);
+        app.create_household(&draft(), PIN).unwrap();
+        let areas = AreaStore::new(HouseholdFileProvider::new(device.folder.path()));
+        let notices = SyncNotices::default();
+        let changes = AreaChanges::new(session.clone(), areas, unheard_queue(), notices);
+        Fixture {
+            events: HouseholdEvents::new(session.clone(), changes),
+            device,
+            session,
+        }
+    }
+
+    fn entry(visibility: EventVisibility, block: u8) -> EventEntry {
+        EventEntry {
+            event: Event {
+                event_id: EVENT,
+                title: "Judo".into(),
+                place: None,
+                time: EventTime::AllDay {
+                    first_day: date(2027, 1, 5),
+                    last_day: date(2027, 1, 5),
+                },
+                recurrence: None,
+                excluded_days: BTreeSet::new(),
+                person_ids: BTreeSet::new(),
+                busy_id: (visibility == BusyOnly).then_some(BusyId::from_bytes([block; 16])),
+                created_at: Timestamp { unix_millis: 1 },
+                trashed_at: None,
+            },
+            visibility,
+        }
+    }
+
+    impl Fixture {
+        fn family(&self) -> AreaId {
+            self.session.read_locked_keyring().family_key.area_id
+        }
+
+        fn private(&self) -> AreaId {
+            let keyring = self.session.read_locked_keyring();
+            keyring.personal_key_wrapped.area_id
+        }
+
+        fn file(&self, area_id: AreaId) -> PathBuf {
+            let areas = self.device.folder.path().join("areas");
+            areas.join(format!("{area_id}.area"))
+        }
+
+        /// Runs `action` while the file of the area cannot be replaced.
+        fn while_unwritable<T>(&self, area_id: AreaId, action: impl FnOnce() -> T) -> T {
+            let (file, aside) = (self.file(area_id), self.device.folder.path().join("aside"));
+            fs::rename(&file, &aside).unwrap();
+            fs::create_dir_all(file.join("in the way")).unwrap();
+            let result = action();
+            fs::remove_dir_all(&file).unwrap();
+            fs::rename(&aside, &file).unwrap();
+            result
+        }
+
+        fn edit(
+            &self,
+            from: EventVisibility,
+            to: &EventEntry,
+        ) -> Result<EditEventOutcome, SaveError> {
+            let visibilities = [from, to.visibility];
+            self.events
+                .edit(EVENT, visibilities, ME, |_| Ok(to.clone()))
+        }
+
+        fn list_block_ids(&self) -> Vec<BusyId> {
+            let blocks = self.events.list_busy_blocks().into_iter();
+            blocks.map(|block| block.busy_id).collect()
+        }
+
+        fn assert_saved(&self, entry: &EventEntry) {
+            assert_eq!(self.events.list(), std::slice::from_ref(entry));
+            let expected: Vec<_> = entry.event.busy_id.into_iter().collect();
+            assert_eq!(self.list_block_ids(), expected);
+            assert!(
+                self.events
+                    .list_busy_blocks()
+                    .iter()
+                    .all(|block| block.member_id == ME)
+            );
+        }
+    }
+
+    #[test]
+    fn a_private_event_never_touches_the_family_area() {
+        let fixture = founded();
+        let family = fixture.file(fixture.family());
+        let before = fs::read(&family).unwrap();
+        let entry = entry(Private, 0);
+        let saved = fixture.events.save(&entry, ME).unwrap();
+        assert_eq!(saved, SaveEventOutcome::Saved);
+        assert_eq!(fs::read(&family).unwrap(), before);
+        fixture.assert_saved(&entry);
+    }
+
+    #[test]
+    fn a_block_that_could_not_be_saved_is_reported_and_comes_with_the_next_edit() {
+        let fixture = founded();
+        let event = entry(BusyOnly, 5);
+        let saved = fixture.while_unwritable(fixture.family(), || fixture.events.save(&event, ME));
+        assert_eq!(saved.unwrap(), SaveEventOutcome::BlockMissing);
+        assert_eq!(fixture.events.list(), std::slice::from_ref(&event));
+        assert_eq!(fixture.list_block_ids(), []);
+        // Nothing brings it back on its own.
+        fixture.events.finish_moves().unwrap();
+        assert_eq!(fixture.list_block_ids(), []);
+        fixture.edit(BusyOnly, &event).unwrap();
+        fixture.assert_saved(&event);
+    }
+
+    #[test]
+    fn an_event_that_cannot_be_saved_leaves_no_block() {
+        let fixture = founded();
+        let event = entry(BusyOnly, 5);
+        let failed =
+            fixture.while_unwritable(fixture.private(), || fixture.events.save(&event, ME));
+        assert!(failed.is_err());
+        assert_eq!(fixture.events.list(), []);
+        assert_eq!(fixture.list_block_ids(), []);
+        assert_eq!(
+            fixture.events.save(&event, ME).unwrap(),
+            SaveEventOutcome::Saved
+        );
+        fixture.assert_saved(&event);
+    }
+
+    #[test]
+    fn an_edit_that_was_cut_short_is_finished_by_trying_again_or_later() {
+        for from in [Shared, BusyOnly] {
+            for to in [Shared, BusyOnly, Private] {
+                if from == to {
+                    continue;
+                }
+                for tries_again in [true, false] {
+                    let fixture = founded();
+                    fixture.events.save(&entry(from, 5), ME).unwrap();
+                    let new = entry(to, 6);
+                    let failed =
+                        fixture.while_unwritable(fixture.family(), || fixture.edit(from, &new));
+                    assert!(failed.is_err());
+                    // Nothing more is seen of it than before or after.
+                    assert_eq!(fixture.events.list().len(), 1);
+                    if tries_again {
+                        let saved = fixture.edit(from, &new).unwrap();
+                        assert_eq!(saved, EditEventOutcome::Saved);
+                        fixture.assert_saved(&new);
+                    } else {
+                        fixture.events.finish_moves().unwrap();
+                        let known = fixture.events.list()[0].event.busy_id;
+                        assert!(fixture.list_block_ids().iter().all(|id| Some(*id) == known));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_shared_event_can_be_changed_while_the_private_area_is_closed() {
+        let fixture = founded();
+        fixture.session.forget_private_area();
+        let event = entry(Shared, 0);
+        fixture.events.save(&event, ME).unwrap();
+        let renamed = EventEntry {
+            event: Event {
+                title: "Karate".into(),
+                ..event.event.clone()
+            },
+            ..event
+        };
+        assert_eq!(
+            fixture.edit(Shared, &renamed).unwrap(),
+            EditEventOutcome::Saved
+        );
+        fixture.assert_saved(&renamed);
+        let area = |area| {
+            let change = |entry| entry;
+            fixture.events.change(EVENT, area, ME, change).unwrap()
+        };
+        assert_eq!(area(Visibility::Shared), ChangeEventOutcome::Saved);
+        // A tap on a private one does not reach it.
+        assert_eq!(area(Visibility::Private), ChangeEventOutcome::Missing);
+    }
+
+    #[test]
+    fn a_refused_edit_saves_nothing() {
+        let fixture = founded();
+        let event = entry(BusyOnly, 5);
+        fixture.events.save(&event, ME).unwrap();
+        let before = fs::read(fixture.file(fixture.private())).unwrap();
+        for (problem, expected) in [
+            (EventEditProblem::OutOfDate, EditEventOutcome::Missing),
+            (
+                EventEditProblem::Invalid(EventProblem::TitleMissing),
+                EditEventOutcome::Invalid(EventProblem::TitleMissing),
+            ),
+        ] {
+            let refused = fixture
+                .events
+                .edit(EVENT, [BusyOnly, Private], ME, |_| Err(problem));
+            assert_eq!(refused.unwrap(), expected);
+        }
+        assert_eq!(fs::read(fixture.file(fixture.private())).unwrap(), before);
+        fixture.assert_saved(&event);
+    }
+}

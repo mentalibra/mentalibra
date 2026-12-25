@@ -78,11 +78,21 @@ impl AreaChanges {
         change: impl FnOnce(OpenHousehold) -> Option<KeyedArea>,
         is_in: impl FnOnce(&AreaDocument) -> bool,
     ) -> Result<bool, SaveError> {
+        self.save_new_all(|household| change(household).map(|area| vec![area]), is_in)
+    }
+
+    /// The same for an entry that several areas know of. It counts as saved
+    /// once it is in the first one.
+    pub fn save_new_all(
+        &self,
+        change: impl FnOnce(OpenHousehold) -> Option<Vec<KeyedArea>>,
+        is_in: impl FnOnce(&AreaDocument) -> bool,
+    ) -> Result<bool, SaveError> {
         let mut key = None;
-        let saved = self.save_and_commit(|household| {
-            let area = change(household)?;
-            key = Some(area.key.clone());
-            Some(area)
+        let saved = self.save_and_commit_all(|household| {
+            let areas = change(household)?;
+            key = areas.first().map(|area| area.key.clone());
+            Some(areas)
         });
         self.finish_saving_new(saved, key.as_ref(), is_in)
     }

@@ -6,7 +6,7 @@ use automerge::{ObjId, ROOT, ReadDoc};
 
 use crate::{
     area_schema as schema,
-    document_fields::{child, copy_map, delete, put, text, values},
+    document_fields::{child, commit, copy_map, delete, put, text, values},
     household::AreaDocument,
     task::Task,
     task_document_mapper::TaskDocumentMapper,
@@ -30,7 +30,7 @@ pub struct MovedAreas {
 
 impl MovedAreas {
     /// Puts a changed area in place of the old one.
-    fn replace(&mut self, area: AreaDocument) {
+    pub(crate) fn replace(&mut self, area: AreaDocument) {
         if area.area_id == self.family.area_id {
             self.family = area;
         } else {
@@ -126,13 +126,15 @@ impl TaskMove {
         }
         let private = has_new_private.then_some(finished.private);
         let family = has_new_family.then_some(finished.family);
-        private.into_iter().chain(family).collect()
+        private.into_iter().chain(family).map(commit).collect()
     }
 }
 
 /// The steps, and those that remove the old copy after them.
-fn finish_after(areas: &MovedAreas, mut steps: Vec<AreaDocument>) -> Vec<AreaDocument> {
+fn finish_after(areas: &MovedAreas, steps: Vec<AreaDocument>) -> Vec<AreaDocument> {
     let mut areas = areas.clone();
+    // Each is saved on its own, and may be synced before the next one is.
+    let mut steps: Vec<_> = steps.into_iter().map(commit).collect();
     for area in &steps {
         areas.replace(area.clone());
     }
@@ -541,6 +543,29 @@ mod tests {
             let finished = finish(&mine);
             assert_eq!(list(&finished.private), [task()]);
             assert_eq!(list(&finished.family), []);
+        }
+    }
+
+    #[test]
+    fn a_device_that_got_one_step_can_take_the_next() {
+        let mut start = in_family();
+        start.family.document.commit();
+        let private = to_private(&start, &task());
+        for (areas, steps) in [
+            (start.clone(), TaskMove::to_private(&start, &task())),
+            (private.clone(), TaskMove::to_family(&private, &task())),
+        ] {
+            let mut other = areas.clone();
+            for mut step in steps {
+                let is_family = step.area_id == other.family.area_id;
+                let area = if is_family {
+                    &mut other.family
+                } else {
+                    &mut other.private
+                };
+                area.document.merge(&mut step.document).unwrap();
+            }
+            assert_eq!(list(&other.family).len() + list(&other.private).len(), 1);
         }
     }
 }

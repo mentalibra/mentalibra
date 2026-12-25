@@ -4,6 +4,7 @@ use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use mentalibra_household::{
     area_access_interactors::AreaAccessInteractors,
+    calendar_interactors::CalendarInteractors,
     dialog::SyncNoticeSummary,
     household_interactors::HouseholdInteractors,
     list_interactors::ListInteractors,
@@ -35,6 +36,7 @@ pub struct Interactors {
     pub vault: VaultInteractors,
     pub pairing: PairingInteractors,
     pub household: HouseholdInteractors,
+    pub calendar: CalendarInteractors,
     pub lists: ListInteractors,
     pub tasks: TaskInteractors,
     synced: &'static SyncedHousehold,
@@ -88,6 +90,12 @@ impl Interactors {
                 household.sync_queue.clone(),
                 household.notices.clone(),
             ),
+            calendar: CalendarInteractors::new(
+                &folder,
+                household.session.clone(),
+                household.sync_queue.clone(),
+                household.notices.clone(),
+            ),
             lists: ListInteractors::new(
                 &folder,
                 household.session.clone(),
@@ -119,8 +127,15 @@ impl Interactors {
         self.synced.list_notices()
     }
 
+    /// Removes what an earlier run left behind, once the private area is open.
+    pub fn tidy_up(&self) {
+        self.calendar.tidy_up();
+        self.tasks.tidy_up();
+    }
+
     /// After unlocking there is more to sync than before.
     pub fn sync_after_unlocking(&self) {
+        self.tidy_up();
         self.synced.sync_queue.add(SyncTrigger::Started);
     }
 }

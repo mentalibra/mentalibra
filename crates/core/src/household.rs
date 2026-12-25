@@ -66,6 +66,14 @@ id_type!(
     TaskId
 );
 id_type!(
+    /// Identifies an event.
+    EventId
+);
+id_type!(
+    /// Identifies a block that says only that somebody is busy.
+    BusyId
+);
+id_type!(
     /// Identifies a list.
     ListId
 );

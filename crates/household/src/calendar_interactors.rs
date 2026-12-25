@@ -1,0 +1,544 @@
+//! What the calendar page can do.
+
+use std::path::Path;
+
+use mentalibra_core::{
+    calendar_entries::CalendarEntries,
+    event_draft::{EventDraft, EventEdit, EventEditProblem, EventEntry, EventProblem},
+    event_factory::EventFactory,
+    event_rules::EventRules,
+    event_update::EventUpdate,
+    household::EventId,
+    task_draft::EditStep,
+    visibility::Visibility,
+};
+use mentalibra_store::{
+    area_store::AreaStore, household_file_provider::HouseholdFileProvider, save_error::SaveError,
+    secret_provider::SecretProvider,
+};
+use serde::Serialize;
+
+use crate::{
+    area_changes::AreaChanges,
+    calendar_overview::CalendarOverview,
+    clock_provider::ClockProvider,
+    dialog::{CalendarPeriod, CalendarSummary, EventEditInput, EventInput, EventKey, EventSummary},
+    household_events::{ChangeEventOutcome, EditEventOutcome, HouseholdEvents, SaveEventOutcome},
+    household_persons::HouseholdPersons,
+    session::Session,
+    sync_notices::SyncNotices,
+    sync_queue::SyncQueue,
+};
+
+/// How creating an event ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", content = "value")]
+pub enum CreateEventOutcome {
+    Saved,
+    /// The event is saved, but the others do not see yet that I am busy.
+    BlockMissing,
+    Invalid(EventProblem),
+    /// The page asks for the app PIN and tries again.
+    PrivateAreaLocked,
+}
+
+/// Shows, creates, changes and deletes events.
+#[derive(Debug)]
+pub struct CalendarInteractors {
+    session: Session,
+    persons: HouseholdPersons,
+    events: HouseholdEvents,
+}
+
+impl CalendarInteractors {
+    /// Works on the household in `folder` that is open in `session`.
+    pub fn new(
+        folder: &Path,
+        session: Session,
+        sync_queue: SyncQueue,
+        notices: SyncNotices,
+    ) -> Self {
+        let areas = AreaStore::new(HouseholdFileProvider::new(folder));
+        let area_changes = AreaChanges::new(session.clone(), areas, sync_queue, notices);
+        Self {
+            persons: HouseholdPersons::new(session.clone(), area_changes.clone()),
+            events: HouseholdEvents::new(session.clone(), area_changes),
+            session,
+        }
+    }
+
+    /// Removes what is left of events that were moved or saved only in part,
+    /// as soon as the private area is open: until then the others see me busy.
+    pub fn tidy_up(&self) {
+        // If it fails, the calendar tries again.
+        let _ = self.events.finish_moves();
+    }
+
+    /// # Panics
+    /// If the household is locked.
+    pub fn show_calendar(&self, period: CalendarPeriod) -> CalendarSummary {
+        self.tidy_up();
+        let local_time = ClockProvider::read_local_time();
+        let date = period.date.unwrap_or(local_time.today);
+        let days = CalendarOverview::find_days(period.view, date);
+        let entries = CalendarEntries::list_between(
+            self.events.list(),
+            self.events.list_busy_blocks(),
+            self.persons.find_own(),
+            days,
+            &local_time,
+        );
+        let persons = self.persons.list_names();
+        CalendarSummary {
+            view: period.view,
+            date,
+            today: local_time.today,
+            days: CalendarOverview::build(days, entries, &persons),
+            persons,
+            is_private_area_open: self.session.is_private_area_open(),
+            time_zone: local_time.time_zone,
+        }
+    }
+
+    /// The events in the trash, the latest first.
+    ///
+    /// # Panics
+    /// If the household is locked.
+    pub fn show_deleted_events(&self) -> Vec<EventSummary> {
+        CalendarOverview::list_deleted(self.events.list(), &self.persons.list_names())
+    }
+
+    /// # Panics
+    /// If the household is locked.
+    pub fn create_event(&self, input: EventInput) -> Result<CreateEventOutcome, SaveError> {
+        let draft = EventDraft::from(input);
+        if let Err(problem) = EventRules::check(&draft) {
+            return Ok(CreateEventOutcome::Invalid(problem));
+        }
+        let created = EventFactory::create(
+            draft,
+            SecretProvider::draw_event_id(),
+            SecretProvider::draw_busy_id(),
+            &ClockProvider::read_local_time(),
+        );
+        let entry = match created {
+            Ok(entry) => entry,
+            Err(problem) => return Ok(CreateEventOutcome::Invalid(problem)),
+        };
+        Ok(match self.events.save(&entry, self.persons.find_own())? {
+            SaveEventOutcome::Saved => CreateEventOutcome::Saved,
+            SaveEventOutcome::BlockMissing => CreateEventOutcome::BlockMissing,
+            SaveEventOutcome::PrivateAreaLocked => CreateEventOutcome::PrivateAreaLocked,
+        })
+    }
+
+    /// Changes what was changed on the form, and nothing else, for all days
+    /// of the event. It moves to the other area if others may see it from now
+    /// on, or no longer.
+    ///
+    /// # Panics
+    /// If the household is locked.
+    pub fn edit_event(&self, input: EventEditInput) -> Result<EditEventOutcome, SaveError> {
+        let EventEditInput { key, before, after } = input;
+        let Some(event_id) = EventId::parse(&key.event_id) else {
+            return Ok(EditEventOutcome::Missing);
+        };
+        let edit = EventEdit {
+            before: before.into(),
+            after: after.into(),
+        };
+        let busy_id = SecretProvider::draw_busy_id();
+        let visibilities = [edit.before.visibility, edit.after.visibility];
+        let me = self.persons.find_own();
+        self.events.edit(event_id, visibilities, me, |entry| {
+            let current = EventInput::from(&entry).into();
+            match EventRules::check_edit(&entry, &edit, &current)? {
+                EditStep::Apply => {
+                    EventUpdate::apply(entry, &edit, busy_id).map_err(EventEditProblem::Invalid)
+                }
+                // Its block may still be missing.
+                EditStep::AlreadyDone => Ok(entry),
+            }
+        })
+    }
+
+    /// Moves an event with all of its days to the trash.
+    ///
+    /// # Panics
+    /// If the household is locked.
+    pub fn delete_event(&self, key: &EventKey) -> Result<ChangeEventOutcome, SaveError> {
+        let local_time = ClockProvider::read_local_time();
+        self.change_event(key, |entry| EventUpdate::trash(entry, &local_time))
+    }
+
+    /// Brings an event back from the trash.
+    ///
+    /// # Panics
+    /// If the household is locked.
+    pub fn restore_event(&self, key: &EventKey) -> Result<ChangeEventOutcome, SaveError> {
+        let busy_id = SecretProvider::draw_busy_id();
+        self.change_event(key, |entry| EventUpdate::restore(entry, busy_id))
+    }
+
+    /// The page hands back what it was given. Anything else is no event.
+    fn change_event(
+        &self,
+        key: &EventKey,
+        change: impl FnOnce(EventEntry) -> EventEntry,
+    ) -> Result<ChangeEventOutcome, SaveError> {
+        let area = if key.is_private {
+            Visibility::Private
+        } else {
+            Visibility::Shared
+        };
+        match EventId::parse(&key.event_id) {
+            Some(event_id) => {
+                let me = self.persons.find_own();
+                self.events.change(event_id, area, me, change)
+            }
+            None => Ok(ChangeEventOutcome::Missing),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use jiff::civil::{Date, date, time};
+    use mentalibra_core::{event::EventTime, event_draft::EventVisibility};
+
+    use super::*;
+    use crate::{
+        dialog::{CalendarRowSubject, CalendarView, EventRhythmInput, RhythmInput, RhythmUnit},
+        setup_interactors::test_data::*,
+    };
+
+    use EventVisibility::{BusyOnly, Private, Shared};
+
+    struct Fixture {
+        device: TestDevice,
+        session: Session,
+        calendar: CalendarInteractors,
+    }
+
+    /// A founded household, open in the session.
+    fn founded() -> Fixture {
+        let device = TestDevice::new();
+        let session = Session::default();
+        let mut app = device.launch_app(&session);
+        app.create_household(&draft(), PIN).unwrap();
+        let folder = device.folder.path();
+        let notices = SyncNotices::default();
+        let calendar = CalendarInteractors::new(folder, session.clone(), unheard_queue(), notices);
+        Fixture {
+            device,
+            session,
+            calendar,
+        }
+    }
+
+    const DAY: Date = date(2027, 1, 5);
+
+    fn input(title: &str, visibility: EventVisibility) -> EventInput {
+        EventInput {
+            title: title.into(),
+            place: None,
+            time: EventTime::AllDay {
+                first_day: DAY,
+                last_day: DAY,
+            },
+            rhythm: None,
+            person_ids: Vec::new(),
+            visibility,
+        }
+    }
+
+    fn weekly(input: EventInput) -> EventInput {
+        EventInput {
+            rhythm: Some(EventRhythmInput {
+                rhythm: RhythmInput {
+                    every: 1,
+                    unit: RhythmUnit::Weeks,
+                    weekdays: vec![2],
+                },
+                last_date: None,
+            }),
+            ..input
+        }
+    }
+
+    impl Fixture {
+        fn show(&self) -> CalendarSummary {
+            self.calendar.show_calendar(CalendarPeriod {
+                view: CalendarView::Month,
+                date: Some(DAY),
+            })
+        }
+
+        /// The events of the month, once for each day, and how many blocks.
+        fn list(&self) -> (Vec<EventSummary>, usize) {
+            let mut events = Vec::new();
+            let mut blocks = 0;
+            for row in self.show().days.into_iter().flat_map(|day| day.rows) {
+                match row.subject {
+                    CalendarRowSubject::Event(event) => events.push(*event),
+                    CalendarRowSubject::Busy { is_me, .. } => {
+                        assert!(is_me);
+                        blocks += 1;
+                    }
+                }
+            }
+            (events, blocks)
+        }
+
+        fn create(&self, input: EventInput) -> CreateEventOutcome {
+            self.calendar.create_event(input).unwrap()
+        }
+
+        fn edit(&self, event: &EventSummary, after: EventInput) -> EditEventOutcome {
+            let edit = EventEditInput {
+                key: event.key.clone(),
+                before: event.draft.clone(),
+                after,
+            };
+            self.calendar.edit_event(edit).unwrap()
+        }
+
+        /// What the others see of my days in this month.
+        fn count_blocks(&self) -> usize {
+            self.session.forget_private_area();
+            self.list().1
+        }
+    }
+
+    #[test]
+    fn a_created_event_is_shown_with_everything_that_was_typed() {
+        let fixture = founded();
+        let me = fixture.show().persons.remove(0);
+        let time_zone = fixture.show().time_zone;
+        let typed = EventInput {
+            place: Some(" Gym  ".into()),
+            person_ids: vec![me.person_id.clone(), "nobody".into()],
+            time: EventTime::Timed {
+                start: DAY,
+                start_time: time(15, 0, 0, 0),
+                end: DAY,
+                end_time: time(16, 0, 0, 0),
+                time_zone,
+            },
+            ..weekly(input("  Gymnastics ", Shared))
+        };
+        let time = typed.time.clone();
+        assert_eq!(fixture.create(typed.clone()), CreateEventOutcome::Saved);
+        let summary = fixture.show();
+        assert_eq!((summary.view, summary.date), (CalendarView::Month, DAY));
+        assert!(summary.is_private_area_open);
+        let (events, blocks) = fixture.list();
+        assert_eq!((events.len(), blocks), (4, 0));
+        let expected = EventInput {
+            title: "Gymnastics".into(),
+            place: Some("Gym".into()),
+            person_ids: vec![me.person_id],
+            ..typed
+        };
+        assert_eq!(events[0].draft, expected);
+        assert_eq!(events[3].draft, expected);
+        assert_eq!(events[0].time, time);
+        assert_ne!(events[3].time, time);
+        assert_eq!(events[0].person_names, [me.name]);
+        assert!(events[0].is_recurring);
+    }
+
+    #[test]
+    fn the_form_of_the_page_is_understood() {
+        let typed = r#"{"title":"Gymnastics","place":null,"visibility":"BusyOnly",
+            "person_ids":[],"time":{"kind":"Timed","start":"2027-01-05","start_time":"15:00",
+            "end":"2027-01-05","end_time":"16:00","time_zone":"Europe/Berlin"},
+            "rhythm":{"rhythm":{"every":1,"unit":"Weeks","weekdays":[2]},"last_date":null}}"#;
+        let typed: EventInput = serde_json::from_str(typed).unwrap();
+        let expected = EventInput {
+            time: EventTime::Timed {
+                start: DAY,
+                start_time: time(15, 0, 0, 0),
+                end: DAY,
+                end_time: time(16, 0, 0, 0),
+                time_zone: "Europe/Berlin".into(),
+            },
+            ..weekly(input("Gymnastics", BusyOnly))
+        };
+        assert_eq!(typed, expected);
+    }
+
+    #[test]
+    fn the_others_see_only_what_they_are_to_see() {
+        for (visibility, blocks) in [(Shared, 0), (BusyOnly, 1), (Private, 0)] {
+            let fixture = founded();
+            let saved = fixture.create(input("Present", visibility));
+            assert_eq!(saved, CreateEventOutcome::Saved);
+            assert_eq!((fixture.list().0.len(), fixture.list().1), (1, 0));
+            assert_eq!(fixture.count_blocks(), blocks);
+            assert_eq!(fixture.list().0.len(), usize::from(visibility == Shared));
+        }
+    }
+
+    #[test]
+    fn an_event_that_makes_no_sense_is_not_created() {
+        let fixture = founded();
+        let missing = CreateEventOutcome::Invalid(EventProblem::TitleMissing);
+        assert_eq!(fixture.create(input(" ", Shared)), missing);
+        let mut ended = weekly(input("Judo", Shared));
+        ended.rhythm.as_mut().unwrap().last_date = Some(date(2027, 1, 4));
+        let problem = CreateEventOutcome::Invalid(EventProblem::LastDateBeforeStart);
+        assert_eq!(fixture.create(ended), problem);
+        assert_eq!(fixture.list().0, []);
+    }
+
+    #[test]
+    fn nothing_is_written_while_the_private_area_is_closed() {
+        let fixture = founded();
+        fixture.session.forget_private_area();
+        for visibility in [BusyOnly, Private] {
+            let locked = fixture.create(input("Present", visibility));
+            assert_eq!(locked, CreateEventOutcome::PrivateAreaLocked);
+        }
+        assert_eq!(fixture.list(), (vec![], 0));
+        assert_eq!(
+            fixture.create(input("Judo", Shared)),
+            CreateEventOutcome::Saved
+        );
+        let event = fixture.list().0.remove(0);
+        let locked = fixture.edit(&event, input("Judo", BusyOnly));
+        assert_eq!(locked, EditEventOutcome::PrivateAreaLocked);
+        assert_eq!(fixture.list(), (vec![event], 0));
+    }
+
+    #[test]
+    fn every_edit_leaves_one_event_and_at_most_one_block() {
+        for from in [Shared, BusyOnly, Private] {
+            for to in [Shared, BusyOnly, Private] {
+                let fixture = founded();
+                fixture.create(input("Judo", from));
+                let event = fixture.list().0.remove(0);
+                let after = weekly(input("Karate", to));
+                assert_eq!(fixture.edit(&event, after.clone()), EditEventOutcome::Saved);
+                let (events, blocks) = fixture.list();
+                assert_eq!((events.len(), blocks), (4, 0));
+                assert_eq!(events[0].draft, after);
+                // And back again, to a single day.
+                let expected = if to == BusyOnly { 4 } else { 0 };
+                let back = fixture.edit(&events[1], input("Judo", from));
+                assert_eq!(back, EditEventOutcome::Saved);
+                assert_eq!(fixture.list().0[0].draft, input("Judo", from));
+                assert_eq!(fixture.count_blocks(), usize::from(from == BusyOnly));
+                let fixture = founded();
+                fixture.create(input("Judo", from));
+                let event = fixture.list().0.remove(0);
+                fixture.edit(&event, after);
+                assert_eq!(fixture.count_blocks(), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn an_event_that_is_not_as_it_was_shown_is_not_edited() {
+        let fixture = founded();
+        fixture.create(input("Judo", Private));
+        let event = fixture.list().0.remove(0);
+        fixture.edit(&event, input("Doctor", Private));
+        let outdated = fixture.edit(&event, input("Judo", Shared));
+        assert_eq!(outdated, EditEventOutcome::Missing);
+        let invalid = fixture.edit(&event, input("", Private));
+        let missing = EditEventOutcome::Invalid(EventProblem::TitleMissing);
+        assert_eq!(invalid, missing);
+        let unknown = EventSummary {
+            key: EventKey {
+                event_id: "nothing".into(),
+                is_private: true,
+            },
+            ..event
+        };
+        let nowhere = fixture.edit(&unknown, input("Judo", Private));
+        assert_eq!(nowhere, EditEventOutcome::Missing);
+        assert_eq!(fixture.list().0[0].draft.title, "Doctor");
+    }
+
+    #[test]
+    fn a_deleted_event_comes_back_with_all_of_its_days() {
+        for visibility in [Shared, BusyOnly, Private] {
+            let fixture = founded();
+            fixture.create(weekly(input("Judo", visibility)));
+            let (events, _) = fixture.list();
+            let key = &events[2].key;
+            let deleted = fixture.calendar.delete_event(key).unwrap();
+            assert_eq!(deleted, ChangeEventOutcome::Saved);
+            assert_eq!(fixture.list(), (vec![], 0));
+            let trash = fixture.calendar.show_deleted_events();
+            assert_eq!((trash.len(), &trash[0].key), (1, key));
+            let restored = fixture.calendar.restore_event(key).unwrap();
+            assert_eq!(restored, ChangeEventOutcome::Saved);
+            assert_eq!(fixture.list(), (events, 0));
+            assert_eq!(fixture.calendar.show_deleted_events(), []);
+            let blocks = if visibility == BusyOnly { 4 } else { 0 };
+            assert_eq!(fixture.count_blocks(), blocks);
+        }
+    }
+
+    #[test]
+    fn a_deleted_event_has_no_block() {
+        let fixture = founded();
+        fixture.create(input("Judo", BusyOnly));
+        let key = fixture.list().0.remove(0).key;
+        fixture.calendar.delete_event(&key).unwrap();
+        assert_eq!(fixture.count_blocks(), 0);
+        // Not while it is closed, and nothing that is none.
+        for key in [
+            key,
+            EventKey {
+                event_id: "x".into(),
+                is_private: false,
+            },
+        ] {
+            let missing = ChangeEventOutcome::Missing;
+            assert_eq!(fixture.calendar.delete_event(&key).unwrap(), missing);
+            assert_eq!(fixture.calendar.restore_event(&key).unwrap(), missing);
+        }
+    }
+
+    #[test]
+    fn the_calendar_begins_with_today() {
+        let fixture = founded();
+        let summary = fixture.calendar.show_calendar(CalendarPeriod {
+            view: CalendarView::Week,
+            date: None,
+        });
+        assert_eq!(summary.date, summary.today);
+        assert_eq!(summary.days.len(), 7);
+        assert!(summary.days.iter().any(|day| day.date == summary.today));
+    }
+
+    #[test]
+    fn a_block_left_behind_goes_without_a_look_at_the_calendar() {
+        let fixture = founded();
+        fixture.create(input("Judo", BusyOnly));
+        let event = fixture.list().0.remove(0);
+        // The family area cannot be saved while the event becomes private.
+        let folder = fixture.device.folder.path();
+        let family = fixture.session.read_locked_keyring().family_key.area_id;
+        let file = folder.join("areas").join(format!("{family}.area"));
+        fs::rename(&file, folder.join("aside")).unwrap();
+        fs::create_dir_all(file.join("in the way")).unwrap();
+        let edit = EventEditInput {
+            key: event.key,
+            before: event.draft,
+            after: input("Judo", Private),
+        };
+        assert!(fixture.calendar.edit_event(edit).is_err());
+        fs::remove_dir_all(&file).unwrap();
+        fs::rename(folder.join("aside"), &file).unwrap();
+        let count = || fixture.calendar.events.list_busy_blocks().len();
+        assert_eq!(count(), 1);
+        fixture.calendar.tidy_up();
+        assert_eq!(count(), 0);
+    }
+}
