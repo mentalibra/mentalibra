@@ -96,6 +96,10 @@ mod tests {
         event::EventTime,
         event_draft::EventVisibility,
         household::{MemberId, Timestamp},
+        private_times::PrivateTimes,
+        reminder::{DeviceReminders, NotificationChannel, ReminderSources, USUAL_PREFERENCES},
+        reminder_history::ReminderHistory,
+        reminder_schedule::ReminderSchedule,
         visibility::Visibility,
     };
 
@@ -328,5 +332,81 @@ mod tests {
         // That somebody is busy is no event to look forward to.
         assert_eq!(locked.first_event_tomorrow, None);
         assert_eq!(locked.due_today, []);
+    }
+
+    /// Both say what the day brings, so they must not contradict each other.
+    #[test]
+    fn the_morning_summary_has_the_same_as_the_page() {
+        let fixture = founded();
+        for (date, day) in [(YESTERDAY, "before"), (TODAY, "today"), (TOMORROW, "after")] {
+            fixture.add_task(day, true, Some(date), Visibility::Shared);
+            fixture.add_task(
+                &format!("open {day}"),
+                false,
+                Some(date),
+                Visibility::Shared,
+            );
+            fixture.add_task(&format!("own {day}"), true, Some(date), Visibility::Private);
+            let hours = ((date, 9), (date, 10));
+            fixture.add_event(
+                &format!("event {day}"),
+                hours.0,
+                hours.1,
+                EventVisibility::Shared,
+            );
+            fixture.add_event("Secret", hours.0, hours.1, EventVisibility::Private);
+        }
+        fixture.add_task("Some day", true, None, Visibility::Shared);
+        fixture.add_event(
+            "Fair",
+            (YESTERDAY, 9),
+            (TOMORROW, 18),
+            EventVisibility::Shared,
+        );
+        let page = fixture.show(TODAY);
+        let rows = [page.due_today, page.still_open, page.unassigned].concat();
+        let tasks = rows.iter().map(|row| (row.title.clone(), row.is_private));
+        let events = page.events.iter().map(|row| match &row.subject {
+            CalendarRowSubject::Event(event) => (event.draft.title.clone(), event.key.is_private),
+            CalendarRowSubject::Busy { .. } => panic!("nobody else is there"),
+        });
+        // Something private has no title there.
+        let mut expected: Vec<_> = tasks
+            .chain(events)
+            .map(|(title, is_private)| (!is_private).then_some(title))
+            .collect();
+        expected.sort();
+
+        let seven = |date: Date| Timestamp {
+            unix_millis: date
+                .at(7, 0, 0, 0)
+                .in_tz("Europe/Berlin")
+                .unwrap()
+                .timestamp()
+                .as_millisecond(),
+        };
+        let now = LocalTime {
+            now: seven(TODAY),
+            ..local_time(TODAY)
+        };
+        let items = fixture.list(TODAY);
+        let sources = ReminderSources {
+            me: fixture.me(),
+            member_ids: [fixture.me()].into(),
+            preferences: USUAL_PREFERENCES,
+            device: DeviceReminders {
+                private_times: PrivateTimes::list(&items, &now).unwrap(),
+                ..ReminderHistory::begin(seven(YESTERDAY))
+            },
+            occurrences: items.occurrences,
+            entries: items.entries,
+        };
+        let due = ReminderSchedule::list_due(&sources, &now);
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].channel, NotificationChannel::MorningSummary);
+        let items = due[0].items.iter();
+        let mut titles: Vec<_> = items.map(|item| item.title.clone()).collect();
+        titles.sort();
+        assert_eq!(titles, expected);
     }
 }

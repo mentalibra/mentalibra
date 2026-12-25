@@ -38,10 +38,10 @@ impl Default for SyncPauses {
 /// Takes the triggers. Clones add to the same queue.
 #[derive(Debug, Clone)]
 pub struct SyncQueue {
-    sender: Sender<SyncTrigger>,
+    senders: Vec<Sender<SyncTrigger>>,
 }
 
-/// The other end of a [`SyncQueue`], for the one thread that syncs.
+/// The other end of a [`SyncQueue`], for a single thread.
 #[derive(Debug)]
 pub struct SyncRequests {
     receiver: Receiver<SyncTrigger>,
@@ -50,14 +50,27 @@ pub struct SyncRequests {
 
 impl SyncQueue {
     pub fn new(pauses: SyncPauses) -> (Self, SyncRequests) {
+        let mut queue = Self {
+            senders: Vec::new(),
+        };
+        let requests = queue.listen(pauses);
+        (queue, requests)
+    }
+
+    /// Passes the triggers on to one more thread, which does not have to wait
+    /// for a sync. Clones made before do not know of it.
+    pub fn listen(&mut self, pauses: SyncPauses) -> SyncRequests {
         let (sender, receiver) = mpsc::channel();
-        (Self { sender }, SyncRequests { receiver, pauses })
+        self.senders.push(sender);
+        SyncRequests { receiver, pauses }
     }
 
     /// Asks for a sync. Never waits.
     pub fn add(&self, trigger: SyncTrigger) {
-        // Nobody listens any more while the app ends.
-        let _ = self.sender.send(trigger);
+        for sender in &self.senders {
+            // Nobody listens any more while the app ends.
+            let _ = sender.send(trigger);
+        }
     }
 }
 
@@ -148,6 +161,21 @@ mod tests {
             Some(SyncTrigger::NetworkAvailable)
         );
         assert_eq!(requests.wait_for_next(), Some(SyncTrigger::Scheduled));
+    }
+
+    #[test]
+    fn every_thread_gets_each_trigger() {
+        let (mut queue, requests) = queue(LONG, LONG);
+        let others = queue.listen(SyncPauses {
+            after_change: Duration::ZERO,
+            without_trigger: LONG,
+        });
+        let queue = queue.clone();
+        queue.add(SyncTrigger::Changed);
+        assert_eq!(others.wait_for_next(), Some(SyncTrigger::Changed));
+        queue.add(SyncTrigger::Started);
+        assert_eq!(requests.wait_for_next(), Some(SyncTrigger::Started));
+        assert_eq!(others.wait_for_next(), Some(SyncTrigger::Started));
     }
 
     #[test]
