@@ -324,7 +324,10 @@ mod tests {
         };
         let build = |filter| TaskOverview::build(filter, tasks.clone(), &persons(), &local_time);
 
-        let rows: Vec<_> = build(TaskFilter::Done)
+        let rows = build(TaskFilter::Done);
+        // The time is the one of the next occurrence.
+        assert!(rows.iter().all(|row| row.time.is_none()));
+        let rows: Vec<_> = rows
             .into_iter()
             .map(|row| (row.title, row.number, row.date, row.completion.unwrap()))
             .collect();
