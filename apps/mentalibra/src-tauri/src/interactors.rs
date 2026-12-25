@@ -15,6 +15,7 @@ use mentalibra_household::{
     setup_interactors::{SetupInteractors, StartOutcome},
     sync_queue::SyncTrigger,
     task_interactors::TaskInteractors,
+    today_interactors::TodayInteractors,
     vault_interactors::VaultInteractors,
 };
 use mentalibra_store::keystore_provider::KeystoreProvider;
@@ -39,6 +40,7 @@ pub struct Interactors {
     pub calendar: CalendarInteractors,
     pub lists: ListInteractors,
     pub tasks: TaskInteractors,
+    pub today: TodayInteractors,
     synced: &'static SyncedHousehold,
 }
 
@@ -103,6 +105,12 @@ impl Interactors {
                 household.notices.clone(),
             ),
             tasks: TaskInteractors::new(
+                &folder,
+                household.session.clone(),
+                household.sync_queue.clone(),
+                household.notices.clone(),
+            ),
+            today: TodayInteractors::new(
                 &folder,
                 household.session.clone(),
                 household.sync_queue.clone(),

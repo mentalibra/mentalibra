@@ -17,6 +17,7 @@ mod setup;
 mod sync;
 mod sync_spike;
 mod tasks;
+mod today;
 mod vault;
 mod wake_spike;
 
@@ -112,6 +113,7 @@ pub fn run() {
             tasks::edit_task,
             tasks::restore_task,
             tasks::show_tasks,
+            today::show_today,
             vault::lock_vault,
             vault::open_vault,
             vault::set_up_vault,

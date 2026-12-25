@@ -1,0 +1,332 @@
+//! What the page of today shows.
+
+use jiff::ToSpan;
+use mentalibra_core::{
+    event::{CalendarEntry, CalendarSubject, DateRange},
+    local_time::LocalTime,
+    scheduled_items::ScheduledItems,
+};
+
+use crate::{
+    calendar_overview::CalendarOverview,
+    dialog::{CalendarRow, PersonName, TaskFilter, TaskGroup, TaskRow, TodaySummary},
+    task_overview::TaskOverview,
+};
+
+/// Selects what matters today.
+#[derive(Debug)]
+pub(crate) struct TodayOverview;
+
+impl TodayOverview {
+    pub fn build(
+        items: ScheduledItems,
+        persons: Vec<PersonName>,
+        local_time: &LocalTime,
+    ) -> TodaySummary {
+        let ScheduledItems {
+            occurrences,
+            entries,
+            is_private_area_open,
+        } = items;
+        let mine = TaskOverview::build(TaskFilter::Mine, occurrences.clone(), &persons, local_time);
+        let all = TaskOverview::build(TaskFilter::All, occurrences, &persons, local_time);
+        let (due_today, others): (Vec<_>, Vec<_>) = mine
+            .into_iter()
+            .partition(|row| row.group == TaskGroup::Today);
+        TodaySummary {
+            date: local_time.today,
+            first_event_tomorrow: find_first_tomorrow(&entries, &persons, local_time),
+            events: list_rows(entries, &persons, local_time),
+            due_today,
+            still_open: others
+                .into_iter()
+                .filter(|row| row.group == TaskGroup::StillOpen)
+                .collect(),
+            unassigned: all.into_iter().filter(is_unassigned).collect(),
+            persons,
+            is_private_area_open,
+        }
+    }
+}
+
+/// Whoever left the household takes care of nothing any more.
+fn is_unassigned(row: &TaskRow) -> bool {
+    let is_due = matches!(row.group, TaskGroup::StillOpen | TaskGroup::Today);
+    is_due && row.assignee_name.is_none() && !row.is_private
+}
+
+fn list_rows(
+    entries: Vec<CalendarEntry>,
+    persons: &[PersonName],
+    local_time: &LocalTime,
+) -> Vec<CalendarRow> {
+    let today = DateRange {
+        first_day: local_time.today,
+        last_day: local_time.today,
+    };
+    let days = CalendarOverview::build(today, entries, persons);
+    days.into_iter().flat_map(|day| day.rows).collect()
+}
+
+/// Only what begins then: the rest is among the events of today.
+fn find_first_tomorrow(
+    entries: &[CalendarEntry],
+    persons: &[PersonName],
+    local_time: &LocalTime,
+) -> Option<CalendarRow> {
+    let tomorrow = local_time.today.checked_add(1.day()).ok()?;
+    let begins = |entry: &&CalendarEntry| {
+        entry.first_day == tomorrow && matches!(entry.subject, CalendarSubject::Event(_))
+    };
+    let days = DateRange {
+        first_day: tomorrow,
+        last_day: tomorrow,
+    };
+    let entries = entries.iter().filter(begins).cloned().collect();
+    let days = CalendarOverview::build(days, entries, persons);
+    days.into_iter().flat_map(|day| day.rows).next()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use jiff::civil::{Date, date, time};
+    use mentalibra_core::{
+        event::EventTime,
+        event_draft::EventVisibility,
+        household::{MemberId, Timestamp},
+        visibility::Visibility,
+    };
+
+    use super::*;
+    use crate::{
+        calendar_interactors::CalendarInteractors,
+        dialog::{CalendarRowSubject, DueInput, EventInput, TaskInput},
+        household_schedule::HouseholdSchedule,
+        session::Session,
+        setup_interactors::test_data::*,
+        sync_notices::SyncNotices,
+        task_interactors::TaskInteractors,
+    };
+
+    /// A Wednesday.
+    const TODAY: Date = date(2027, 1, 6);
+    const YESTERDAY: Date = date(2027, 1, 5);
+    const TOMORROW: Date = date(2027, 1, 7);
+
+    struct Fixture {
+        _device: TestDevice,
+        session: Session,
+        tasks: TaskInteractors,
+        calendar: CalendarInteractors,
+        persons: Vec<PersonName>,
+    }
+
+    /// A founded household, open in the session.
+    fn founded() -> Fixture {
+        let device = TestDevice::new();
+        let session = Session::default();
+        let mut app = device.launch_app(&session);
+        app.create_household(&draft(), PIN).unwrap();
+        let folder: &Path = device.folder.path();
+        let (queue, notices) = (unheard_queue, SyncNotices::default);
+        let tasks = TaskInteractors::new(folder, session.clone(), queue(), notices());
+        Fixture {
+            calendar: CalendarInteractors::new(folder, session.clone(), queue(), notices()),
+            persons: tasks.show_tasks(TaskFilter::All).persons,
+            tasks,
+            session,
+            _device: device,
+        }
+    }
+
+    fn local_time(today: Date) -> LocalTime {
+        LocalTime {
+            now: Timestamp { unix_millis: 0 },
+            today,
+            time_zone: "Europe/Berlin".into(),
+        }
+    }
+
+    impl Fixture {
+        fn me(&self) -> MemberId {
+            MemberId::parse(&self.persons[0].person_id).unwrap()
+        }
+
+        fn list(&self, today: Date) -> ScheduledItems {
+            let open = self.session.read_open_household();
+            HouseholdSchedule::list(open, self.me(), &local_time(today))
+        }
+
+        fn show(&self, today: Date) -> TodaySummary {
+            TodayOverview::build(self.list(today), self.persons.clone(), &local_time(today))
+        }
+
+        fn add_task(&self, title: &str, is_mine: bool, due: Option<Date>, visibility: Visibility) {
+            let due = due.map(|date| DueInput {
+                date,
+                time: None,
+                rhythm: None,
+            });
+            let input = TaskInput {
+                title: title.into(),
+                visibility,
+                assignee: is_mine.then(|| self.persons[0].person_id.clone()),
+                person_ids: Vec::new(),
+                due,
+            };
+            self.tasks.create_task(input).unwrap();
+        }
+
+        fn add_event(
+            &self,
+            title: &str,
+            first: (Date, i8),
+            last: (Date, i8),
+            who: EventVisibility,
+        ) {
+            let input = EventInput {
+                title: title.into(),
+                place: None,
+                time: EventTime::Timed {
+                    start: first.0,
+                    start_time: time(first.1, 0, 0, 0),
+                    end: last.0,
+                    end_time: time(last.1, 0, 0, 0),
+                    time_zone: "Europe/Berlin".into(),
+                },
+                rhythm: None,
+                person_ids: Vec::new(),
+                visibility: who,
+            };
+            self.calendar.create_event(input).unwrap();
+        }
+    }
+
+    fn titles(rows: &[TaskRow]) -> Vec<&str> {
+        rows.iter().map(|row| row.title.as_str()).collect()
+    }
+
+    fn subjects<'a>(rows: impl IntoIterator<Item = &'a CalendarRow>) -> Vec<String> {
+        rows.into_iter()
+            .map(|row| match &row.subject {
+                CalendarRowSubject::Event(event) => event.draft.title.clone(),
+                CalendarRowSubject::Busy { name, .. } => format!("busy {}", name.as_ref().unwrap()),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_day_without_anything_is_empty() {
+        let fixture = founded();
+        fixture.add_task("Some day", true, None, Visibility::Shared);
+        fixture.add_task("Some day too", false, None, Visibility::Shared);
+        let expected = TodaySummary {
+            date: TODAY,
+            events: Vec::new(),
+            due_today: Vec::new(),
+            still_open: Vec::new(),
+            unassigned: Vec::new(),
+            first_event_tomorrow: None,
+            persons: fixture.persons.clone(),
+            is_private_area_open: true,
+        };
+        assert_eq!(fixture.show(TODAY), expected);
+    }
+
+    #[test]
+    fn my_tasks_and_those_of_nobody_show_once_they_are_due() {
+        let fixture = founded();
+        for (date, day) in [(YESTERDAY, "before"), (TODAY, "today"), (TOMORROW, "after")] {
+            for is_mine in [true, false] {
+                let title = format!("{day} {is_mine}");
+                fixture.add_task(&title, is_mine, Some(date), Visibility::Shared);
+            }
+        }
+        fixture.add_task("private", true, Some(TODAY), Visibility::Private);
+        let today = fixture.show(TODAY);
+        assert_eq!(titles(&today.due_today), ["today true", "private"]);
+        assert_eq!(titles(&today.still_open), ["before true"]);
+        assert_eq!(titles(&today.unassigned), ["before false", "today false"]);
+        // Midnight has passed.
+        let tomorrow = fixture.show(TOMORROW);
+        assert_eq!(titles(&tomorrow.due_today), ["after true"]);
+        assert_eq!(tomorrow.still_open.len(), 3);
+        assert_eq!(tomorrow.unassigned.len(), 3);
+    }
+
+    #[test]
+    fn what_somebody_else_takes_care_of_does_not_show() {
+        let fixture = founded();
+        fixture.add_task("Shoes", true, Some(TODAY), Visibility::Shared);
+        let mut persons = fixture.persons.clone();
+        let robin = MemberId::from_bytes([7; 16]);
+        persons.push(PersonName {
+            person_id: robin.to_string(),
+            name: "Robin".into(),
+            is_member: true,
+            is_me: false,
+        });
+        let show = |assignee, persons: &[PersonName]| {
+            let mut items = fixture.list(TODAY);
+            // Only this time, for example.
+            items.occurrences[0].assignee = assignee;
+            let today = TodayOverview::build(items, persons.to_vec(), &local_time(TODAY));
+            (today.due_today.len(), today.unassigned.len())
+        };
+        assert_eq!(show(Some(fixture.me()), &persons), (1, 0));
+        assert_eq!(show(Some(robin), &persons), (0, 0));
+        // Whoever left takes care of nothing any more.
+        assert_eq!(show(Some(robin), &fixture.persons), (0, 1));
+        let mut items = fixture.list(TODAY);
+        items.occurrences[0].assignee = None;
+        items.occurrences[0].entry.visibility = Visibility::Private;
+        // Only shared tasks can be taken on.
+        let today = TodayOverview::build(items, persons, &local_time(TODAY));
+        assert_eq!(today.unassigned, []);
+    }
+
+    #[test]
+    fn events_of_today_show_and_the_first_one_that_begins_tomorrow() {
+        use EventVisibility::Shared;
+        let fixture = founded();
+        fixture.add_event("Fair", (YESTERDAY, 9), (TOMORROW, 18), Shared);
+        fixture.add_event("School", (TODAY, 19), (TODAY, 20), Shared);
+        fixture.add_event("Doctor", (TODAY, 9), (TODAY, 10), Shared);
+        fixture.add_event("Late", (TOMORROW, 15), (TOMORROW, 16), Shared);
+        fixture.add_event("Early", (TOMORROW, 8), (TOMORROW, 9), Shared);
+        let today = fixture.show(TODAY);
+        assert_eq!(subjects(&today.events), ["Fair", "Doctor", "School"]);
+        assert_eq!(subjects(&today.first_event_tomorrow), ["Early"]);
+        // Nothing begins on the day after.
+        assert_eq!(fixture.show(TOMORROW).first_event_tomorrow, None);
+        let last = fixture.show(Date::MAX);
+        assert_eq!((last.events, last.first_event_tomorrow), (vec![], None));
+    }
+
+    #[test]
+    fn a_locked_private_area_keeps_everything_to_itself() {
+        let fixture = founded();
+        let me = fixture.persons[0].name.clone();
+        fixture.add_task("Present", true, Some(TODAY), Visibility::Private);
+        let day = ((TODAY, 9), (TODAY, 10));
+        let next = ((TOMORROW, 9), (TOMORROW, 10));
+        fixture.add_event("Secret", day.0, day.1, EventVisibility::Private);
+        fixture.add_event("Exam", day.0, day.1, EventVisibility::BusyOnly);
+        fixture.add_event("Trip", next.0, next.1, EventVisibility::BusyOnly);
+        let open = fixture.show(TODAY);
+        assert!(open.is_private_area_open);
+        assert_eq!(subjects(&open.events), ["Exam", "Secret"]);
+        assert_eq!(subjects(&open.first_event_tomorrow), ["Trip"]);
+        assert_eq!(titles(&open.due_today), ["Present"]);
+
+        fixture.session.forget_private_area();
+        let locked = fixture.show(TODAY);
+        assert!(!locked.is_private_area_open);
+        assert_eq!(subjects(&locked.events), [format!("busy {me}")]);
+        // That somebody is busy is no event to look forward to.
+        assert_eq!(locked.first_event_tomorrow, None);
+        assert_eq!(locked.due_today, []);
+    }
+}

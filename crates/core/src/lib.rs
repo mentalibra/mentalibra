@@ -61,6 +61,7 @@ pub mod person_update;
 pub mod received_area_rules;
 pub mod recovery_request_codec;
 pub mod recurrence_schedule;
+pub mod scheduled_items;
 pub mod task;
 pub mod task_completions;
 pub mod task_document_mapper;
