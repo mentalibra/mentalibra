@@ -4,7 +4,10 @@ use mentalibra_core::{
     household::TaskId, task::Task, task_document_mapper::TaskDocumentMapper, task_draft::TaskEntry,
     task_entries::TaskEntries,
 };
-use mentalibra_store::{keys::KeyedArea, save_error::SaveError};
+use mentalibra_store::{
+    keys::{AreaKey, KeyedArea},
+    save_error::SaveError,
+};
 use serde::Serialize;
 
 use crate::{
@@ -47,11 +50,19 @@ impl HouseholdTasks {
 
     /// Saves a new task.
     pub fn save(&self, entry: &TaskEntry) -> Result<SaveTaskOutcome, SaveError> {
+        let mut key = None;
         let saved = self.area_changes.save_and_commit(|open| {
             let area = AreaSelection::choose(AreaSelection::list(open), entry.visibility)?;
+            key = Some(area.key.clone());
             Some(write_task(area, &entry.task))
         });
-        self.finish_saving(entry.task.task_id, saved)
+        match (saved, key) {
+            (Ok(true), _) => Ok(SaveTaskOutcome::Saved),
+            (Ok(false), _) => Ok(SaveTaskOutcome::PrivateAreaLocked),
+            // Trying again would create a second one.
+            (Err(_), Some(key)) if self.is_on_disk(entry, &key) => Ok(SaveTaskOutcome::Saved),
+            (Err(error), _) => Err(error),
+        }
     }
 
     /// Finds a task and saves what `change` makes of it, in the area it is
@@ -86,21 +97,13 @@ impl HouseholdTasks {
         list_tasks(&AreaSelection::list(self.session.read_open_household()))
     }
 
-    /// A write can fail after the file was replaced. Then the task is there,
-    /// and trying again would create a second one.
-    fn finish_saving(
-        &self,
-        task_id: TaskId,
-        saved: Result<bool, SaveError>,
-    ) -> Result<SaveTaskOutcome, SaveError> {
-        match saved {
-            Ok(true) => Ok(SaveTaskOutcome::Saved),
-            Ok(false) => Ok(SaveTaskOutcome::PrivateAreaLocked),
-            Err(error) => match TaskEntries::find(self.list(), task_id) {
-                Some(_) => Ok(SaveTaskOutcome::Saved),
-                None => Err(error),
-            },
-        }
+    /// A write can fail after the file was replaced.
+    fn is_on_disk(&self, entry: &TaskEntry, key: &AreaKey) -> bool {
+        let Ok(saved) = self.area_changes.load_saved(key) else {
+            return false;
+        };
+        let saved = TaskDocumentMapper::list(&saved, entry.visibility);
+        TaskEntries::find(saved, entry.task.task_id).is_some()
     }
 }
 
@@ -276,15 +279,17 @@ mod tests {
     }
 
     #[test]
-    fn a_task_that_reached_the_disk_despite_an_error_is_not_created_twice() {
+    fn a_task_is_found_on_the_disk_even_if_its_area_was_closed() {
         let fixture = founded();
-        let entry = entry(Visibility::Shared, "Buy shoes");
-        let task_id = entry.task.task_id;
-        let error = || Err(std::io::Error::other("simulated failure after replacement").into());
-        assert!(fixture.tasks.finish_saving(task_id, error()).is_err());
+        let entry = entry(Visibility::Private, "Buy a present");
+        let areas = AreaSelection::list(fixture.session.read_open_household());
+        let key = AreaSelection::choose(areas, Visibility::Private)
+            .unwrap()
+            .key;
+        assert!(!fixture.tasks.is_on_disk(&entry, &key));
         fixture.tasks.save(&entry).unwrap();
-        let outcome = fixture.tasks.finish_saving(task_id, error());
-        assert_eq!(outcome.unwrap(), SAVED);
+        fixture.session.forget_private_area();
+        assert!(fixture.tasks.is_on_disk(&entry, &key));
     }
 
     #[test]

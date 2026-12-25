@@ -120,6 +120,11 @@ impl AreaChanges {
         Ok(())
     }
 
+    /// Reads what is on the disk, also if the area was closed meanwhile.
+    pub fn load_saved(&self, key: &AreaKey) -> Result<AreaDocument, StoreProblem> {
+        self.areas.load_area(key)
+    }
+
     /// Reads the area from disk again and merges it into the open one, for
     /// when it is unclear whether a failed write still replaced the file.
     pub fn reload_area(&self, key: &AreaKey) -> Result<(), StoreProblem> {
