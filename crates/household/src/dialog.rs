@@ -316,6 +316,22 @@ pub struct EventSummary {
     pub person_names: Vec<String>,
 }
 
+/// What is on today, for whoever uses this device.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TodaySummary {
+    pub date: Date,
+    pub events: Vec<CalendarRow>,
+    /// Mine.
+    pub due_today: Vec<TaskRow>,
+    /// Mine, from earlier days.
+    pub still_open: Vec<TaskRow>,
+    /// Due by now, and nobody takes care of them yet.
+    pub unassigned: Vec<TaskRow>,
+    pub first_event_tomorrow: Option<CalendarRow>,
+    pub persons: Vec<PersonName>,
+    pub is_private_area_open: bool,
+}
+
 /// A list as the page shows it. The page hands it back, so that a tap never
 /// reaches another one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

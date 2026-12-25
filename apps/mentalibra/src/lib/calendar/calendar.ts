@@ -1,6 +1,6 @@
 /** Calls of the calendar interactions and what the page makes of them. */
 import { invoke } from "@tauri-apps/api/core";
-import type { Locale, MessageKey } from "../i18n.ts";
+import { t, type Locale, type MessageKey } from "../i18n.ts";
 import type { Rhythm } from "../tasks/rhythm.ts";
 import type { PersonName } from "../tasks/tasks.ts";
 
@@ -203,6 +203,17 @@ export function hoursThere(
   if (time.kind !== "Timed" || !start || start === time.start_time) return null;
   const hours = { start: time.start_time, end: time.end_time };
   return `${hoursText(locale, hours)} (${placeOf(time.time_zone)})`;
+}
+
+/** When it is on this day, here and, if that differs, where it takes place. */
+export function hoursOf(
+  locale: Locale,
+  row: Pick<CalendarRow, "start" | "end">,
+  time: EventTime,
+): string[] {
+  const here = hoursText(locale, row) || t(locale, "wholeDay");
+  const there = hoursThere(locale, row, time);
+  return there ? [here, there] : [here];
 }
 
 /** Like "New York" for "America/New_York". */

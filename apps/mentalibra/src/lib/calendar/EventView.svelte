@@ -11,7 +11,7 @@
     /** Opens the form. Without it the event is only shown. */
     onedit?: () => void;
     /** What can be done with it. */
-    children: Snippet;
+    children?: Snippet;
   };
 
   let { event, hours, onedit, children }: Props = $props();
@@ -49,7 +49,7 @@
   {:else}
     <p class="text">{@render text()}</p>
   {/if}
-  {@render children()}
+  {@render children?.()}
   {#if event.has_unknown_days}
     <small>{t(locale, "eventUnknownDays")}</small>
   {/if}

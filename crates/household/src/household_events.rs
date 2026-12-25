@@ -100,7 +100,7 @@ impl HouseholdEvents {
         let is_saved = self.area_changes.save_and_commit_all(|open| {
             let areas = AreaSelection::list(open);
             let (areas, mut steps) = OpenAreas::finish_moves(areas, EventPlacement::finish);
-            let entry = EventEntries::find(list_events(&areas), event_id)?;
+            let entry = EventEntries::find(Self::list_from(&areas), event_id)?;
             if area_of(entry.visibility) != area {
                 return None;
             }
@@ -136,7 +136,7 @@ impl HouseholdEvents {
             }
             // What an earlier move left behind is not what the form showed.
             let (areas, mut steps) = OpenAreas::finish_moves(areas, EventPlacement::finish);
-            let entry = EventEntries::find(list_events(&areas), event_id)?;
+            let entry = EventEntries::find(Self::list_from(&areas), event_id)?;
             let area = area_of(entry.visibility);
             match change(entry) {
                 Ok(changed) => steps.extend(place(areas, area, &changed, me)?),
@@ -171,7 +171,15 @@ impl HouseholdEvents {
     /// # Panics
     /// If the household is locked.
     pub fn list(&self) -> Vec<EventEntry> {
-        list_events(&AreaSelection::list(self.session.read_open_household()))
+        Self::list_from(&AreaSelection::list(self.session.read_open_household()))
+    }
+
+    /// Every event of these areas once.
+    pub fn list_from(areas: &[VisibleArea]) -> Vec<EventEntry> {
+        let entries = areas.iter().flat_map(|VisibleArea { area, visibility }| {
+            EventDocumentMapper::list(&area.document, *visibility)
+        });
+        EventEntries::remove_duplicates(entries.collect())
     }
 
     /// Of all members, mine included.
@@ -226,14 +234,6 @@ fn place(
         }
     };
     Some(areas.with_keys(steps))
-}
-
-/// Every event once.
-fn list_events(areas: &[VisibleArea]) -> Vec<EventEntry> {
-    let entries = areas.iter().flat_map(|VisibleArea { area, visibility }| {
-        EventDocumentMapper::list(&area.document, *visibility)
-    });
-    EventEntries::remove_duplicates(entries.collect())
 }
 
 #[cfg(test)]

@@ -10,8 +10,7 @@
     dayToBegin,
     deleteEvent,
     formatDay,
-    hoursText,
-    hoursThere,
+    hoursOf,
     newEvent,
     periodName,
     restoreEvent,
@@ -26,6 +25,7 @@
     type EventInput,
     type EventSummary,
   } from "./calendar.ts";
+  import BusyView from "./BusyView.svelte";
   import EventForm from "./EventForm.svelte";
   import EventView from "./EventView.svelte";
   import MonthView from "./MonthView.svelte";
@@ -141,13 +141,6 @@
     problem = null;
     const hour = (new Date().getHours() + 1) % 24;
     creating = newEvent(dayToBegin(calendar), hour, calendar.time_zone);
-  }
-
-  /** When it is on this day, here and where it takes place. */
-  function hoursOf(row: CalendarRow, event: EventSummary): string[] {
-    const here = hoursText(locale, row) || t(locale, "wholeDay");
-    const there = hoursThere(locale, row, event.time);
-    return there ? [here, there] : [here];
   }
 
   /** The day the event is on, for the trash. */
@@ -323,7 +316,7 @@
                     {@const event = row.subject.value}
                     <EventView
                       {event}
-                      hours={hoursOf(row, event)}
+                      hours={hoursOf(locale, row, event.time)}
                       onedit={event.can_edit
                         ? () => {
                             deleted = null;
@@ -336,19 +329,7 @@
                     </EventView>
                   {:else}
                     {@const { name, is_me } = row.subject.value}
-                    <p class="busy">
-                      <strong>
-                        {is_me
-                          ? t(locale, "busyMe")
-                          : t(locale, "busyPerson").replace(
-                              "{name}",
-                              () => name ?? t(locale, "somebody"),
-                            )}
-                      </strong>
-                      <span>
-                        {hoursText(locale, row) || t(locale, "wholeDay")}
-                      </span>
-                    </p>
+                    <BusyView {row} {name} isMe={is_me} />
                   {/if}
                 </li>
               {:else}
@@ -443,22 +424,6 @@
 
   section li {
     border-bottom: 1px solid var(--line);
-  }
-
-  .busy {
-    margin: 0;
-    padding: 0.4rem 0;
-    overflow-wrap: anywhere;
-  }
-
-  .busy strong {
-    font-weight: 600;
-  }
-
-  .busy span {
-    display: block;
-    font-size: 0.9em;
-    opacity: 0.85;
   }
 
   .nothing {

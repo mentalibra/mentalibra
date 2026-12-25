@@ -36,6 +36,14 @@ impl CalendarOverview {
         }
     }
 
+    /// 35 days from yesterday on. That is as far as reminders look ahead.
+    pub fn find_upcoming_days(today: Date) -> DateRange {
+        DateRange {
+            first_day: today.saturating_sub(1.day()),
+            last_day: today.saturating_add(33.days()),
+        }
+    }
+
     /// Each day with everything that touches it.
     pub fn build(
         days: DateRange,
@@ -187,6 +195,14 @@ mod tests {
         let may = days(date(2027, 4, 26), date(2027, 6, 6));
         assert_eq!(find(CalendarView::Month, date(2027, 5, 9)), may);
         assert_eq!(find(CalendarView::Week, Date::MAX).last_day, Date::MAX);
+    }
+
+    #[test]
+    fn reminders_look_ahead_35_days_from_yesterday_on() {
+        let expected = days(date(2027, 1, 4), date(2027, 2, 7));
+        assert_eq!(CalendarOverview::find_upcoming_days(DAY), expected);
+        let last = CalendarOverview::find_upcoming_days(Date::MAX);
+        assert_eq!(last.last_day, Date::MAX);
     }
 
     fn event(title: &str, visibility: EventVisibility, trashed_at: Option<i64>) -> EventEntry {

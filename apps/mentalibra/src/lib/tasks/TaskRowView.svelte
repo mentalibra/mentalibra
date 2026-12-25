@@ -13,7 +13,7 @@
     onedit?: () => void;
     /** Somebody was led here to see it. */
     isWanted?: boolean;
-    onopenlist: (list: ListKey) => void;
+    onopenlist?: (list: ListKey) => void;
     children?: Snippet;
   };
 
@@ -85,7 +85,7 @@
     {/if}
     {#if row.list}
       {@const { key, name } = row.list}
-      <button class="text list" onclick={() => onopenlist(key)}>
+      <button class="text list" onclick={() => onopenlist?.(key)}>
         {t(locale, "taskFromListNamed").replace("{name}", () => name)}
       </button>
     {/if}

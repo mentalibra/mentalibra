@@ -94,7 +94,7 @@ impl HouseholdTasks {
     ) -> Result<ChangeTaskOutcome, SaveError> {
         let is_saved = self.area_changes.save_and_commit(|open| {
             let areas = AreaSelection::list(open);
-            let entry = TaskEntries::find(list_tasks(&areas), task_id)?;
+            let entry = TaskEntries::find(Self::list_from(&areas), task_id)?;
             if entry.visibility != visibility {
                 return None;
             }
@@ -135,7 +135,7 @@ impl HouseholdTasks {
             }
             // What an earlier move left behind is not what the form showed.
             let (areas, mut steps) = OpenAreas::finish_moves(areas, TaskMove::finish);
-            let entry = TaskEntries::find(list_tasks(&areas), task_id)?;
+            let entry = TaskEntries::find(Self::list_from(&areas), task_id)?;
             let visibility = entry.visibility;
             match change(entry) {
                 Ok(changed) => steps.extend(place(areas, visibility, &changed)?),
@@ -170,7 +170,15 @@ impl HouseholdTasks {
     /// # Panics
     /// If the household is locked.
     pub fn list(&self) -> Vec<TaskEntry> {
-        list_tasks(&AreaSelection::list(self.session.read_open_household()))
+        Self::list_from(&AreaSelection::list(self.session.read_open_household()))
+    }
+
+    /// Every task of these areas once.
+    pub fn list_from(areas: &[VisibleArea]) -> Vec<TaskEntry> {
+        let entries = areas.iter().flat_map(|VisibleArea { area, visibility }| {
+            TaskDocumentMapper::list(&area.document, *visibility)
+        });
+        TaskEntries::remove_duplicates(entries.collect())
     }
 }
 
@@ -194,14 +202,6 @@ fn place(areas: Vec<VisibleArea>, from: Visibility, entry: &TaskEntry) -> Option
         Visibility::Shared => TaskMove::to_family(&areas.documents, &entry.task),
     };
     Some(areas.with_keys(steps))
-}
-
-/// Every task once.
-fn list_tasks(areas: &[VisibleArea]) -> Vec<TaskEntry> {
-    let entries = areas.iter().flat_map(|VisibleArea { area, visibility }| {
-        TaskDocumentMapper::list(&area.document, *visibility)
-    });
-    TaskEntries::remove_duplicates(entries.collect())
 }
 
 #[cfg(test)]

@@ -24,7 +24,6 @@
   import SetupPage from "#lib/household/SetupPage.svelte";
   import StorageProblemPage from "#lib/household/StorageProblemPage.svelte";
   import { onSynced, pageAfterSync } from "#lib/household/sync.ts";
-  import TodayPage from "#lib/household/TodayPage.svelte";
   import UnlockPage from "#lib/household/UnlockPage.svelte";
   import VaultPage from "#lib/household/VaultPage.svelte";
   import { lockVault } from "#lib/household/vault-area.svelte.ts";
@@ -33,6 +32,7 @@
   import type { ListKey } from "#lib/lists/lists.ts";
   import type { TaskFilter } from "#lib/tasks/tasks.ts";
   import TasksPage from "#lib/tasks/TasksPage.svelte";
+  import TodayPage from "#lib/today/TodayPage.svelte";
 
   const page = $derived(current.page);
   const canGoBack = $derived(pageBefore(page.name) !== null);
