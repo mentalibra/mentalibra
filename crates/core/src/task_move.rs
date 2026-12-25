@@ -328,8 +328,8 @@ mod tests {
                 .collect::<Vec<_>>()
         );
         assert!(history.contains("Go to town"));
-        for secret in ["ecret", "moved_"] {
-            assert!(!history.contains(secret), "{secret}");
+        for word in ["ecret", "moved_"] {
+            assert!(!history.contains(word), "{word}");
         }
     }
 
