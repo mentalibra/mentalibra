@@ -65,6 +65,14 @@ id_type!(
     /// Identifies a task.
     TaskId
 );
+id_type!(
+    /// Identifies a list.
+    ListId
+);
+id_type!(
+    /// Identifies an entry of a list.
+    ItemId
+);
 
 /// A point in time in milliseconds since 1970-01-01 UTC.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

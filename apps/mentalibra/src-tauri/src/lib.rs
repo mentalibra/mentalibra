@@ -7,6 +7,7 @@ mod ai_spike;
 mod background_sync;
 mod household;
 mod interactors;
+mod lists;
 mod pairing;
 mod private;
 mod recovery;
@@ -83,6 +84,19 @@ pub fn run() {
             sync_spike::sync_spike_status,
             sync_spike::sync_spike_set_entry,
             sync_spike::sync_spike_sync,
+            lists::show_lists,
+            lists::show_list,
+            lists::show_shopping,
+            lists::create_list,
+            lists::rename_list,
+            lists::delete_list,
+            lists::restore_list,
+            lists::add_list_item,
+            lists::edit_list_item,
+            lists::check_off_list_item,
+            lists::uncheck_list_item,
+            lists::remove_list_item,
+            lists::turn_item_into_task,
             tasks::complete_task,
             tasks::create_task,
             tasks::delete_task,

@@ -70,6 +70,37 @@ impl AreaChanges {
         self.save_and_commit_all(|household| change(household).map(|area| vec![area]))
     }
 
+    /// The same for an entry that is not there yet. An error does not always
+    /// mean that it was not saved, and trying again would create a second one.
+    /// So `is_in` looks for it in what is on the disk.
+    pub fn save_new(
+        &self,
+        change: impl FnOnce(OpenHousehold) -> Option<KeyedArea>,
+        is_in: impl FnOnce(&AreaDocument) -> bool,
+    ) -> Result<bool, SaveError> {
+        let mut key = None;
+        let saved = self.save_and_commit(|household| {
+            let area = change(household)?;
+            key = Some(area.key.clone());
+            Some(area)
+        });
+        self.finish_saving_new(saved, key.as_ref(), is_in)
+    }
+
+    /// A write can fail after the file was replaced.
+    fn finish_saving_new(
+        &self,
+        saved: Result<bool, SaveError>,
+        key: Option<&AreaKey>,
+        is_in: impl FnOnce(&AreaDocument) -> bool,
+    ) -> Result<bool, SaveError> {
+        let on_disk = |key| self.load_saved(key).is_ok_and(|area| is_in(&area));
+        match saved {
+            Err(_) if key.is_some_and(on_disk) => Ok(true),
+            saved => saved,
+        }
+    }
+
     /// The same for several areas, one after the other. If one cannot be
     /// saved, those after it are not either.
     pub fn save_and_commit_all(
@@ -203,5 +234,47 @@ impl AreaChanges {
                 AreaMerge::run(open.clone(), saved).map_or(open, |merged| merged.document)
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use automerge::{ROOT, ReadDoc, transaction::Transactable};
+    use mentalibra_store::household_file_provider::HouseholdFileProvider;
+
+    use super::*;
+    use crate::setup_interactors::test_data::*;
+
+    #[test]
+    fn what_reached_the_disk_despite_an_error_is_not_created_twice() {
+        let device = TestDevice::new();
+        let session = Session::default();
+        let mut app = device.launch_app(&session);
+        app.create_household(&draft(), PIN).unwrap();
+        let areas = AreaStore::new(HouseholdFileProvider::new(device.folder.path()));
+        let changes = AreaChanges::new(
+            session.clone(),
+            areas,
+            unheard_queue(),
+            SyncNotices::default(),
+        );
+        let is_in = |area: &AreaDocument| matches!(area.document.get(ROOT, "new"), Ok(Some(_)));
+        let key = session.read_open_household().into_family_area().key;
+        let fail = || {
+            let error = std::io::Error::other("simulated failure after replacement");
+            changes.finish_saving_new(Err(error.into()), Some(&key), is_in)
+        };
+        assert!(fail().is_err());
+        let saved = changes.save_new(
+            |open| {
+                let mut family = open.into_family_area();
+                family.document.document.put(ROOT, "new", 1).unwrap();
+                Some(family)
+            },
+            is_in,
+        );
+        assert!(saved.unwrap());
+        assert!(fail().unwrap());
+        assert!(!changes.save_new(|_| None, is_in).unwrap());
     }
 }

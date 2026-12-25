@@ -12,11 +12,15 @@
     editTask,
     fieldTime,
     typedTime,
+    type CreateTaskOutcome,
     type PersonName,
     type TaskInput,
     type TaskProblem,
     type TaskRow,
   } from "./tasks.ts";
+
+  type CreateOutcome =
+    CreateTaskOutcome | { kind: "Missing" } | { kind: "TaskElsewhere" };
 
   type Props = {
     persons: PersonName[];
@@ -24,11 +28,13 @@
     draft: TaskInput;
     /** The task to change. Without it a new one is created. */
     row?: TaskRow;
+    /** Creates the task in another way, where the draft says it can be seen. */
+    create?: (input: TaskInput) => Promise<CreateOutcome>;
     onsaved: () => void;
     onclose: () => void;
   };
 
-  let { persons, draft, row, onsaved, onclose }: Props = $props();
+  let { persons, draft, row, create, onsaved, onclose }: Props = $props();
 
   const locale = pickLocale(navigator.language);
   const problems: Record<TaskProblem, MessageKey> = {
@@ -53,7 +59,9 @@
   let personIds = $state(before.person_ids);
   let isPrivate = $state(before.visibility === "Private");
   let problem = $state<TaskProblem | null>(null);
-  let failure = $state<"taskNotSaved" | "taskOutdated" | null>(null);
+  let failure = $state<
+    "taskNotSaved" | "taskOutdated" | "taskElsewhere" | null
+  >(null);
   let needsPin = $state(false);
   let busy = $state(false);
 
@@ -119,10 +127,11 @@
       const after = $state.snapshot(input);
       const outcome = edited
         ? await editTask(edited, before, after)
-        : await createTask(after);
+        : await (create ?? createTask)(after);
       if (outcome.kind === "Invalid") problem = outcome.value;
       else if (outcome.kind === "PrivateAreaLocked") needsPin = true;
       else if (outcome.kind === "Missing") failure = "taskOutdated";
+      else if (outcome.kind === "TaskElsewhere") failure = "taskElsewhere";
       else onsaved();
     } catch {
       failure = "taskNotSaved";
@@ -173,13 +182,15 @@
       <p class="hint">{rhythmHint}</p>
     {/if}
   {/if}
-  <label class="choice">
-    <input type="checkbox" bind:checked={isPrivate} />
-    <span>
-      {t(locale, "taskPrivate")}
-      <small>{t(locale, "taskPrivateHint")}</small>
-    </span>
-  </label>
+  {#if !create}
+    <label class="choice">
+      <input type="checkbox" bind:checked={isPrivate} />
+      <span>
+        {t(locale, "taskPrivate")}
+        <small>{t(locale, "taskPrivateHint")}</small>
+      </span>
+    </label>
+  {/if}
   {#if moveHint}
     <p class="hint">{t(locale, moveHint)}</p>
   {/if}
@@ -206,7 +217,7 @@
     <p role="alert">{t(locale, failure)}</p>
   {/if}
   <DiscardQuestion {hasChanges} {onclose} />
-  {#if !needsPin && failure !== "taskOutdated"}
+  {#if !needsPin && (failure === null || failure === "taskNotSaved")}
     <button disabled={busy}>
       {t(locale, failure ? "tryAgain" : "save")}
     </button>

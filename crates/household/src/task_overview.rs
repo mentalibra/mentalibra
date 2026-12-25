@@ -147,6 +147,7 @@ fn create_row(occurrence: &TaskOccurrence, names: &Names<'_>, today: Date) -> Ta
             .collect(),
         has_unreadable_due: entry.has_unreadable_due,
         completion: None,
+        list: None,
     }
 }
 

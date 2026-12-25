@@ -26,8 +26,10 @@ use crate::{
     area_changes::AreaChanges,
     clock_provider::ClockProvider,
     dialog::{AssignmentInput, OccurrenceKey, TaskEditInput, TaskFilter, TaskInput, TasksSummary},
+    household_lists::HouseholdLists,
     household_persons::HouseholdPersons,
     household_tasks::{ChangeTaskOutcome, EditTaskOutcome, HouseholdTasks, SaveTaskOutcome},
+    list_overview::ListOverview,
     session::Session,
     sync_notices::SyncNotices,
     sync_queue::SyncQueue,
@@ -53,6 +55,7 @@ pub struct TaskInteractors {
     session: Session,
     persons: HouseholdPersons,
     tasks: HouseholdTasks,
+    lists: HouseholdLists,
 }
 
 impl TaskInteractors {
@@ -67,7 +70,8 @@ impl TaskInteractors {
         let area_changes = AreaChanges::new(session.clone(), areas, sync_queue, notices);
         Self {
             persons: HouseholdPersons::new(session.clone(), area_changes.clone()),
-            tasks: HouseholdTasks::new(session.clone(), area_changes),
+            tasks: HouseholdTasks::new(session.clone(), area_changes.clone()),
+            lists: HouseholdLists::new(session.clone(), area_changes),
             session,
         }
     }
@@ -80,9 +84,14 @@ impl TaskInteractors {
         let local_time = ClockProvider::read_local_time();
         let occurrences = TaskOccurrences::list(self.tasks.list(), &local_time);
         let persons = self.persons.list_names();
+        let mut rows = TaskOverview::build(filter, occurrences, &persons, &local_time);
+        let mut origins = ListOverview::list_origins(self.lists.list());
+        for row in &mut rows {
+            row.list = origins.remove(&row.task_id);
+        }
         TasksSummary {
             filter,
-            rows: TaskOverview::build(filter, occurrences, &persons, &local_time),
+            rows,
             persons,
             is_private_area_open: self.session.is_private_area_open(),
         }

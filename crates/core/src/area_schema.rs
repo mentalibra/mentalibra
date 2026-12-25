@@ -24,9 +24,15 @@
 //!   due        { number, date, rhythm_date, time, time_zone, start, every,
 //!                rhythm, weekdays }
 //!   due and substitute are always replaced as a whole
+//!   list:<id>  { name, kind, created_at, trashed_at }
+//!   list_item:<id>
+//!              { list_id, text, store, urgency, done { at, by }, moved_at,
+//!                created_at }
+//!                In the same area as its list. The task it was turned into
+//!                has the same identifier
 //! ```
 
-use crate::household::TaskId;
+use crate::household::{ItemId, ListId, TaskId};
 
 /// Version of this layout. Raise it only for changes older apps cannot read.
 pub(crate) const SCHEMA_VERSION: i64 = 0;
@@ -77,6 +83,17 @@ pub(crate) const WEEKDAYS: &str = "weekdays";
 pub(crate) const MOVED_FROM: &str = "moved_from";
 pub(crate) const MOVED_TO: &str = "moved_to";
 
+pub(crate) const LIST_ID: &str = "list_id";
+pub(crate) const TEXT: &str = "text";
+pub(crate) const STORE: &str = "store";
+pub(crate) const URGENCY: &str = "urgency";
+pub(crate) const DONE: &str = "done";
+pub(crate) const MOVED_AT: &str = "moved_at";
+
+/// Starts the key of a list.
+pub(crate) const LIST: &str = "list:";
+/// Starts the key of an entry of a list.
+pub(crate) const LIST_ITEM: &str = "list_item:";
 /// Starts the key of a task.
 pub(crate) const TASK: &str = "task:";
 /// Starts the key of a cared-for person.
@@ -86,4 +103,14 @@ pub(crate) const FAMILY_KEY_UPDATE_OF: &str = "family_key_update:";
 /// Where the task is, at the root of its area.
 pub(crate) fn task_key(task_id: TaskId) -> String {
     format!("{TASK}{task_id}")
+}
+
+/// Where the list is, at the root of its area.
+pub(crate) fn list_key(list_id: ListId) -> String {
+    format!("{LIST}{list_id}")
+}
+
+/// Where the entry of a list is, at the root of its area.
+pub(crate) fn list_item_key(item_id: ItemId) -> String {
+    format!("{LIST_ITEM}{item_id}")
 }

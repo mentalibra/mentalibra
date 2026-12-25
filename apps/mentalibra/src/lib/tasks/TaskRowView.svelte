@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
   import { pickLocale, t } from "#lib/i18n.ts";
+  import type { ListKey } from "#lib/lists/lists.ts";
   import { rhythmText } from "./rhythm.ts";
   import { dueText, type TaskRow } from "./tasks.ts";
 
@@ -10,10 +11,21 @@
     crossedOut?: boolean;
     before?: Snippet;
     onedit?: () => void;
+    /** Somebody was led here to see it. */
+    isWanted?: boolean;
+    onopenlist: (list: ListKey) => void;
     children?: Snippet;
   };
 
-  let { row, crossedOut = false, before, onedit, children }: Props = $props();
+  let {
+    row,
+    crossedOut = false,
+    before,
+    onedit,
+    isWanted = false,
+    onopenlist,
+    children,
+  }: Props = $props();
 
   const locale = pickLocale(navigator.language);
   const doneText = $derived.by(() => {
@@ -49,13 +61,16 @@
       .filter(Boolean)
       .join(" · "),
   );
+
+  const show = (row: HTMLElement) => row.scrollIntoView({ block: "center" });
 </script>
 
-<li>
+<li class:isWanted {@attach isWanted && show}>
   {@render before?.()}
   <div>
     {#if onedit}
       <button
+        class="text"
         aria-label={t(locale, "editTask").replace("{title}", () => row.title)}
         onclick={onedit}
       >
@@ -67,6 +82,12 @@
     <span>{details}</span>
     {#if row.has_unreadable_due}
       <span>{t(locale, "unreadableDue")}</span>
+    {/if}
+    {#if row.list}
+      {@const { key, name } = row.list}
+      <button class="text list" onclick={() => onopenlist(key)}>
+        {t(locale, "taskFromListNamed").replace("{name}", () => name)}
+      </button>
     {/if}
   </div>
   {@render children?.()}
@@ -89,13 +110,23 @@
     overflow-wrap: anywhere;
   }
 
-  button {
+  .text {
     min-height: var(--touch-size);
     margin: 0;
     padding: 0;
     color: inherit;
     text-align: start;
     background: transparent;
+  }
+
+  .list {
+    font-size: 0.9em;
+    font-weight: 400;
+    text-decoration: underline;
+  }
+
+  .isWanted {
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
   }
 
   strong {

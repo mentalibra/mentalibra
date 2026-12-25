@@ -4,6 +4,7 @@
   import PrivatePinForm from "#lib/household/PrivatePinForm.svelte";
   import type { HouseholdSummary } from "#lib/household/setup.ts";
   import { pickLocale, t, type MessageKey } from "#lib/i18n.ts";
+  import type { ListKey } from "#lib/lists/lists.ts";
   import AssignForm from "./AssignForm.svelte";
   import TaskForm from "./TaskForm.svelte";
   import TaskRowView from "./TaskRowView.svelte";
@@ -30,12 +31,20 @@
     type TasksSummary,
   } from "./tasks.ts";
 
-  let { household }: { household: HouseholdSummary } = $props();
+  type Props = {
+    household: HouseholdSummary;
+    /** The task to begin with, and where it is. */
+    begin?: { taskId: string; filter: TaskFilter } | null;
+    onopenlist: (list: ListKey) => void;
+  };
+
+  let { household, begin = null, onopenlist }: Props = $props();
 
   const UNDO_MILLIS = 10_000;
 
   const locale = pickLocale(navigator.language);
-  let filter = $state<TaskFilter>("Mine");
+  // svelte-ignore state_referenced_locally
+  let filter = $state<TaskFilter>(begin?.filter ?? "Mine");
   let shown = $state<TasksSummary | null>(null);
   let failed = $state(false);
   let creating = $state(false);
@@ -66,6 +75,8 @@
 
   const withTitle = (key: MessageKey, row: TaskRow) =>
     t(locale, key).replace("{title}", () => row.title);
+
+  const isWanted = (row: TaskRow) => row.task_id === begin?.taskId;
 
   async function load(wanted: TaskFilter) {
     try {
@@ -196,7 +207,7 @@
     {@render notice()}
     <ul>
       {#each rows as row (row.task_id)}
-        <TaskRowView {row}>
+        <TaskRowView {row} isWanted={isWanted(row)} {onopenlist}>
           <button
             class="quiet"
             aria-label={withTitle("restoreTask", row)}
@@ -233,7 +244,7 @@
       {#if filter === "Done" && rows.length > 0}
         <ul>
           {#each rows as row (rowKey(row))}
-            <TaskRowView {row}>
+            <TaskRowView {row} isWanted={isWanted(row)} {onopenlist}>
               {#if row.completion?.can_reopen}
                 <button
                   class="quiet"
@@ -254,6 +265,8 @@
             {@const isDone = crossedOut.has(rowKey(row))}
             <TaskRowView
               {row}
+              isWanted={isWanted(row)}
+              {onopenlist}
               crossedOut={isDone}
               onedit={isDone ? undefined : () => (editing = row)}
             >

@@ -3,6 +3,8 @@
 use jiff::civil::{Date, Time};
 use mentalibra_core::{
     household::{CodeLine, Timestamp},
+    list::{ListKind, Urgency},
+    list_draft::ListProblem,
     task_draft::AssignmentScope,
     visibility::Visibility,
 };
@@ -169,6 +171,8 @@ pub struct TaskRow {
     pub person_names: Vec<String>,
     /// Another app wrote a due date that this one cannot read.
     pub has_unreadable_due: bool,
+    /// The list it comes from, if that is still there.
+    pub list: Option<ListLink>,
     /// Only for what was done.
     pub completion: Option<CompletionSummary>,
 }
@@ -189,6 +193,150 @@ pub struct TasksSummary {
     pub rows: Vec<TaskRow>,
     pub persons: Vec<PersonName>,
     pub is_private_area_open: bool,
+}
+
+/// A list as the page shows it. The page hands it back, so that a tap never
+/// reaches another one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListKey {
+    /// Hexadecimal.
+    pub list_id: String,
+    pub is_private: bool,
+}
+
+/// An entry of a list as the page shows it. The page hands it back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ItemKey {
+    /// Hexadecimal.
+    pub item_id: String,
+    pub is_private: bool,
+}
+
+/// What the page of a task needs to lead to the list it comes from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ListLink {
+    pub key: ListKey,
+    pub name: String,
+}
+
+/// A new list as it was typed.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ListInput {
+    pub name: String,
+    pub kind: ListKind,
+    pub visibility: Visibility,
+}
+
+/// An entry of a list as it was typed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ItemInput {
+    pub text: String,
+    /// Where to buy it. Missing if it does not matter.
+    pub store: Option<String>,
+    pub urgency: Option<Urgency>,
+}
+
+/// What was changed about an entry.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ItemEditInput {
+    pub key: ItemKey,
+    /// The draft the row came with.
+    pub before: ItemInput,
+    pub after: ItemInput,
+}
+
+/// Which lists the page shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ListFilter {
+    Active,
+    /// Deleted ones, the latest first.
+    Trash,
+}
+
+/// The lists that match a filter.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ListsSummary {
+    pub filter: ListFilter,
+    pub rows: Vec<ListRow>,
+    pub is_private_area_open: bool,
+}
+
+/// A list among others.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ListRow {
+    pub key: ListKey,
+    pub name: String,
+    pub kind: ListKind,
+    /// The first open ones.
+    pub first_items: Vec<String>,
+}
+
+/// A single list with its entries.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ListSummary {
+    pub key: ListKey,
+    pub name: String,
+    pub kind: ListKind,
+    /// Those needed soon first.
+    pub open_items: Vec<ItemRow>,
+    /// Checked off or turned into a task, the latest first.
+    pub done_items: Vec<ItemRow>,
+    /// To choose from.
+    pub known_stores: Vec<String>,
+}
+
+/// An entry of a list as the page shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ItemRow {
+    pub key: ItemKey,
+    pub list_name: String,
+    /// What it says, and what the form begins with.
+    pub draft: ItemInput,
+    /// What became of the task it was turned into. Missing if it was not.
+    pub task: Option<ItemTask>,
+}
+
+/// What became of the task an entry was turned into.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum ItemTask {
+    Open,
+    Done,
+    Trash,
+    /// Private and locked, private to somebody else, or gone.
+    OutOfSight,
+}
+
+/// How the page finds the list that was just created.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", content = "value")]
+pub enum CreateListOutcome {
+    Saved(ListKey),
+    Invalid(ListProblem),
+    /// The page asks for the app PIN and tries again.
+    PrivateAreaLocked,
+}
+
+/// Which entries of all shopping lists the page shows.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ShoppingFilter {
+    /// Missing for all stores.
+    pub store: Option<String>,
+}
+
+/// What is open on all shopping lists.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ShoppingSummary {
+    /// Stores with something to buy.
+    pub stores: Vec<String>,
+    pub groups: Vec<ShoppingGroup>,
+}
+
+/// What to buy together.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ShoppingGroup {
+    /// Missing if the store does not matter.
+    pub store: Option<String>,
+    pub items: Vec<ItemRow>,
 }
 
 /// One device of the household as the device page shows it.
