@@ -39,7 +39,12 @@ impl EventDocumentMapper {
         let prefix = schema::event_prefix(entry.event.event_id);
         let stored = EntryFields::read(&area.document, &prefix);
         let mut changes = find_changes(&stored, entry);
-        if stored_visibility(&area, entry.event.event_id) != Some(entry.visibility) {
+        // Whoever changes the time says once more who may know of it: another
+        // own device may let others see the old one at the same time.
+        let has_new_time = changes.iter().any(|(field, _)| field == schema::TIME);
+        let is_private = entry.visibility != EventVisibility::Shared;
+        let stored_visibility = stored_visibility(&area, entry.event.event_id);
+        if stored_visibility != Some(entry.visibility) || has_new_time && is_private {
             let visibility = match entry.visibility {
                 EventVisibility::Shared => None,
                 EventVisibility::BusyOnly => Some(BUSY_ONLY.into()),

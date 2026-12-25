@@ -13,7 +13,10 @@ pub fn open_private_area(
 ) -> Result<OpenPrivateOutcome, String> {
     interactors
         .run(&app, |interactors| {
-            interactors.private.open_private_area(&pin)
+            let outcome = interactors.private.open_private_area(&pin);
+            // Does nothing if it is still closed.
+            interactors.tidy_up();
+            outcome
         })
         .map_err(|error| error.to_string())
 }

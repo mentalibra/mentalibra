@@ -61,10 +61,11 @@ fn keys(document: &AutoCommit, prefix: &str) -> impl Iterator<Item = String> {
     items(document, prefix).map(|item| item.key.into_owned())
 }
 
-/// Reads only what begins with the prefix: a calendar has thousands of keys,
+/// Reads only what begins with the prefix, which ends with a colon: a calendar has thousands of keys,
 /// and looks for every event among them.
 fn items<'a>(document: &'a AutoCommit, prefix: &str) -> impl Iterator<Item = MapRangeItem<'a>> {
-    let end = format!("{prefix}{}", char::MAX);
+    // In the order of text, a semicolon comes right after a colon.
+    let end = format!("{};", prefix.trim_end_matches(':'));
     document.map_range(ROOT, prefix.to_owned()..end)
 }
 

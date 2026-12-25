@@ -260,9 +260,11 @@ fn find_origins(family: &AreaDocument, event_id: EventId) -> BTreeSet<String> {
 }
 
 /// The same, but only what the family really sees. Another member may have
-/// made it unreadable, or have put another one in front of it.
+/// made it unreadable, have put another one in front of it, or have deleted
+/// the one that was there before.
 fn find_arrived(family: &AreaDocument, event_id: EventId) -> Option<String> {
-    EventDocumentMapper::find(family, event_id, Visibility::Shared)?;
+    EventDocumentMapper::find(family, event_id, Visibility::Shared)
+        .filter(|entry| entry.event.trashed_at.is_none())?;
     let shown = family.document.get(ROOT, created_at_key(event_id));
     let (_, name) = shown.ok()??;
     Some(name.to_string())
@@ -467,6 +469,10 @@ mod tests {
         for from in [Shared, BusyOnly, Private] {
             for to in [Shared, BusyOnly, Private] {
                 for new in [entry(to, 6), trashed(entry(to, 6))] {
+                    // Nobody can share something that is in the trash.
+                    if to == Shared && from != Shared && new.event.trashed_at.is_some() {
+                        continue;
+                    }
                     let start = areas(&entry(from, 5));
                     let steps = list_steps(&start, &new);
                     for count in 0..=steps.len() {
@@ -766,5 +772,39 @@ mod tests {
             assert_eq!(shared(&finish(&one)).len(), 1);
             assert_eq!(shared(&finish(&one)), shared(&finish(&other)));
         }
+    }
+
+    #[test]
+    fn a_new_time_of_a_private_event_never_reaches_the_family() {
+        for swaps in [true, false] {
+            let mut one = areas(&entry(Private, 0));
+            let mut other = fork(&mut one);
+            let mut later = entry(Private, 0);
+            later.event.time = afternoon(date(2027, 2, 2));
+            // One shows when I am busy, the other one knows nothing of that.
+            one = place(&one, &entry(BusyOnly, 5));
+            other = place(&other, &later);
+            if swaps {
+                std::mem::swap(&mut one, &mut other);
+            }
+            sync(&mut one, &mut other);
+            let found = hidden(&one).remove(0);
+            assert_eq!(found.visibility, Private);
+            assert_placed(&place(&one, &found), &found);
+        }
+    }
+
+    #[test]
+    fn deleting_what_was_shared_before_does_not_delete_the_private_one() {
+        let mut one = areas(&entry(Shared, 0));
+        let mut other = fork(&mut one);
+        one = place(&one, &entry(Private, 0));
+        // Another member still has the old one.
+        other = place(&other, &trashed(entry(Shared, 0)));
+        let steps = list_steps(&one, &titled("Judo", entry(Shared, 0)));
+        one = after(&one, steps[..2].to_vec());
+        receive(&mut one.family, &mut other.family);
+        assert!(shared(&one)[0].event.trashed_at.is_some());
+        assert_eq!(hidden(&finish(&one)).len(), 1);
     }
 }

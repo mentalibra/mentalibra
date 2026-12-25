@@ -127,11 +127,15 @@ impl Interactors {
         self.synced.list_notices()
     }
 
-    /// After unlocking there is more to sync than before, and what an earlier
-    /// run left behind can go first.
-    pub fn sync_after_unlocking(&self) {
+    /// Removes what an earlier run left behind, once the private area is open.
+    pub fn tidy_up(&self) {
         self.calendar.tidy_up();
         self.tasks.tidy_up();
+    }
+
+    /// After unlocking there is more to sync than before.
+    pub fn sync_after_unlocking(&self) {
+        self.tidy_up();
         self.synced.sync_queue.add(SyncTrigger::Started);
     }
 }

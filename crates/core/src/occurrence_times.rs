@@ -33,7 +33,7 @@ impl OccurrenceTimes {
                 days,
             );
             let has_unknown_days = known.is_none();
-            let times = known.unwrap_or_else(|| vec![event.time.clone()]);
+            let times = known.unwrap_or_else(|| vec![shorten(&event.time)]);
             occurrences.extend(times.into_iter().map(|time| EventOccurrence {
                 entry: entry.clone(),
                 time,
@@ -77,11 +77,23 @@ fn list_busy_times(time: BusyTime, days: DateRange) -> Vec<SingleBusyTime> {
             excluded_days,
         } => {
             let known = list_times(&time, Some(&recurrence), &excluded_days, days);
-            known.unwrap_or_else(|| vec![time])
+            known.unwrap_or_else(|| vec![shorten(&time)])
         }
     };
     let times = times.into_iter().filter(ends_after_start);
     times.map(SingleBusyTime::Event).collect()
+}
+
+/// Only the first day of something that lasts too long to come back.
+fn shorten(time: &EventTime) -> EventTime {
+    if can_repeat(time) {
+        return time.clone();
+    }
+    let first_day = start_of(time);
+    EventTime::AllDay {
+        first_day,
+        last_day: first_day,
+    }
 }
 
 /// `None` if it comes back in a way that makes no sense or that this app does
@@ -157,12 +169,11 @@ mod tests {
             visibility: EventVisibility::Shared,
         };
         let events = OccurrenceTimes::list_events(vec![entry.clone()], range);
+        // Whatever lasts too long to come back shows on its first day.
+        let is_too_long = recurrence.is_some() && !can_repeat(time);
+        let days = if is_too_long { 1 } else { count_days(time) };
         assert!(events.iter().all(|found| found.entry == entry));
-        assert!(
-            events
-                .iter()
-                .all(|found| count_days(&found.time) == count_days(time))
-        );
+        assert!(events.iter().all(|found| count_days(&found.time) == days));
         let has_hint = events.iter().any(|found| found.has_unknown_days);
         let events: Vec<_> = events.into_iter().map(|found| found.time).collect();
         if let Some(recurrence) = recurrence {

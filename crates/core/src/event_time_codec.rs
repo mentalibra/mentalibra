@@ -230,7 +230,14 @@ fn decode_rule(rule: StoredRule, start: Date) -> Option<EventRule> {
             let weekdays = weekdays.into_iter();
             let weekdays: Result<Vec<_>, _> =
                 weekdays.map(Weekday::from_monday_one_offset).collect();
-            let weekdays = weekdays.ok().filter(|weekdays| !weekdays.is_empty())?;
+            let mut weekdays = weekdays.ok().filter(|weekdays| !weekdays.is_empty())?;
+            // Another device can write one as often as it likes.
+            let mut known = Vec::new();
+            weekdays.retain(|weekday| {
+                let is_new = !known.contains(weekday);
+                known.extend(is_new.then_some(*weekday));
+                is_new
+            });
             (every, Rhythm::Weeks { weekdays })
         }
         StoredRule::Months { every } => (every, Rhythm::Months),
@@ -355,5 +362,20 @@ mod tests {
         }
         let once = format!(r#"{{"recurring":{}}}"#, with(days, ""));
         assert_eq!(EventTimeCodec::decode_busy(&once, BTreeSet::new()), None);
+    }
+
+    #[test]
+    fn a_weekday_counts_once() {
+        let text = EventTimeCodec::encode(
+            &afternoon(DAY),
+            Some(&rhythm(Rhythm::Weeks {
+                weekdays: vec![Weekday::Tuesday, Weekday::Monday, Weekday::Tuesday],
+            })),
+        );
+        let (_, recurrence) = EventTimeCodec::decode(&text).unwrap();
+        let expected = rhythm(Rhythm::Weeks {
+            weekdays: vec![Weekday::Tuesday, Weekday::Monday],
+        });
+        assert_eq!(recurrence, Some(expected));
     }
 }
