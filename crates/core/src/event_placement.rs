@@ -196,24 +196,26 @@ fn write_private(private: AreaDocument, entry: &EventEntry) -> AreaDocument {
     let mut former = find_blocks(&private, event.event_id);
     former.retain(|busy_id| Some(*busy_id) != event.busy_id);
     let mut private = note_blocks(private, event.event_id, &former);
-    // Whoever saves it here wants to keep it here, even if it was on its way
-    // to the family.
-    let mut decided_anew = vec![schema::MOVED_TO];
-    // Whoever changes the time says once more who may know of it: another own
-    // device may let others see the old one at the same time.
-    let stored = EventDocumentMapper::find(&private, event.event_id, Visibility::Private);
-    let has_new_time = stored.is_some_and(|stored| {
-        (&stored.event.time, &stored.event.recurrence) != (&event.time, &event.recurrence)
-    });
-    if has_new_time {
-        decided_anew.push(schema::VISIBILITY);
-    }
     let prefix = schema::event_prefix(event.event_id);
-    let stored = EntryFields::read(&private.document, &prefix);
-    let gone = decided_anew.into_iter();
-    let gone = gone.filter(|field| stored.contains_key(*field));
-    let gone = gone.map(|field| (field.to_owned(), None));
-    EntryFields::write(&mut private.document, &prefix, gone);
+    let mut fields = EntryFields::read(&private.document, &prefix);
+    if let Some(stored) = EventDocumentMapper::find(&private, event.event_id, Visibility::Private) {
+        // Whoever changes it here wants to keep it here, even if it was on its
+        // way to the family. Another own device may be removing it just now.
+        // So all of it is written anew and stays as a whole.
+        if stored != *entry && fields.remove(schema::MOVED_TO).is_some() {
+            let gone = (schema::MOVED_TO.to_owned(), None);
+            let kept = fields.into_iter();
+            let kept = kept.map(|(field, value)| (field, Some(value)));
+            EntryFields::write(&mut private.document, &prefix, kept.chain([gone]));
+        }
+        // Whoever changes the time says once more who may know of it: another
+        // own device may let others see the old one at the same time.
+        let old = (&stored.event.time, &stored.event.recurrence);
+        if old != (&event.time, &event.recurrence) {
+            let gone = (schema::VISIBILITY.to_owned(), None);
+            EntryFields::write(&mut private.document, &prefix, [gone]);
+        }
+    }
     EventDocumentMapper::write(private, entry)
 }
 
@@ -834,5 +836,51 @@ mod tests {
         let restored = titled("Judo", entry(Shared, 0));
         one.family = commit(EventDocumentMapper::write(one.family, &restored));
         assert_eq!(hidden(&finish(&one)), [mine]);
+    }
+
+    /// Shared, but the last step is missing. Nobody but this device knows.
+    fn stop_sharing() -> MovedAreas {
+        let start = areas(&entry(Private, 0));
+        let steps = list_steps(&start, &entry(Shared, 0));
+        after(&start, steps[..2].to_vec())
+    }
+
+    #[test]
+    fn what_i_go_on_with_survives_that_another_own_device_tidies_up() {
+        for swaps in [true, false] {
+            let mut one = stop_sharing();
+            put(&mut one.private, "color", "green");
+            one.private.document.commit();
+            let mut other = fork(&mut one);
+            let mine = titled("Karate", entry(Private, 0));
+            one = after(
+                &one,
+                EventPlacement::keep_private(&one, &mine, None)[..1].to_vec(),
+            );
+            // It knows nothing of that yet.
+            other = finish(&other);
+            assert_eq!(hidden(&other), []);
+            if swaps {
+                std::mem::swap(&mut one, &mut other);
+            }
+            receive(&mut one.private, &mut other.private);
+            one = finish(&one);
+            assert_eq!(hidden(&one), std::slice::from_ref(&mine));
+            let prefix = schema::event_prefix(mine.event.event_id);
+            let fields = EntryFields::read(&one.private.document, &prefix);
+            assert_eq!(fields.get("color"), Some(&"green".into()));
+        }
+    }
+
+    #[test]
+    fn a_late_second_try_that_changes_nothing_does_not_stop_a_move() {
+        let mut one = stop_sharing();
+        let family = one.family.clone();
+        // Another own device gets the private area first.
+        one.family = areas(&entry(Private, 0)).family;
+        one = place(&one, &entry(Private, 0));
+        assert_eq!(hidden(&one).len(), 1);
+        one.family = family;
+        assert_placed(&finish(&one), &entry(Shared, 0));
     }
 }
