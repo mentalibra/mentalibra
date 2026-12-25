@@ -1,4 +1,4 @@
-# 0014 – Offline speech recognition per device class
+# 0018 – Offline speech recognition per device class
 
 - Status: accepted
 - Date: 2026-12-25
