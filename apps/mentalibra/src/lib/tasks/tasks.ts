@@ -1,0 +1,169 @@
+/** Calls of the task interactions and what the page makes of them. */
+import { invoke } from "@tauri-apps/api/core";
+import type { Locale, MessageKey } from "../i18n.ts";
+
+export const taskFilters = ["Mine", "All", "Private", "Done"] as const;
+
+/** The trash has a link of its own under the list. */
+export type TaskFilter = (typeof taskFilters)[number] | "Trash";
+
+/** In the order the page shows them. */
+export const taskGroups = [
+  "StillOpen",
+  "Today",
+  "ThisWeek",
+  "Later",
+  "WithoutDate",
+] as const;
+
+export type TaskGroup = (typeof taskGroups)[number];
+
+export type PersonName = {
+  person_id: string;
+  name: string;
+  is_member: boolean;
+  is_me: boolean;
+};
+
+export type TaskRow = {
+  task_id: string;
+  /** Which occurrence of the task it is. */
+  number: number;
+  title: string;
+  is_private: boolean;
+  group: TaskGroup;
+  /** Like 2026-12-24. */
+  date: string | null;
+  /** Like 17:30:00. */
+  time: string | null;
+  assignee_name: string | null;
+  person_names: string[];
+  has_unreadable_due: boolean;
+  /** Only for what was done. */
+  completion: {
+    /** Like 2026-12-24. */
+    on: string;
+    completed_by: string | null;
+    can_reopen: boolean;
+  } | null;
+};
+
+export type TasksSummary = {
+  filter: TaskFilter;
+  rows: TaskRow[];
+  persons: PersonName[];
+  is_private_area_open: boolean;
+};
+
+export type TaskInput = {
+  title: string;
+  visibility: "Shared" | "Private";
+  assignee: string | null;
+  person_ids: string[];
+  due: { date: string; time: string | null } | null;
+};
+
+export type TaskProblem = "TitleMissing" | "TitleTooLong";
+
+export type CreateTaskOutcome =
+  | { kind: "Saved" }
+  | { kind: "Invalid"; value: TaskProblem }
+  | { kind: "PrivateAreaLocked" };
+
+/** Missing: gone, private and locked by now, or no longer as shown. */
+export type ChangeTaskOutcome = "Saved" | "Missing";
+
+export const filterLabels: Record<(typeof taskFilters)[number], MessageKey> = {
+  Mine: "filterMine",
+  All: "filterAll",
+  Private: "filterPrivate",
+  Done: "filterDone",
+};
+
+export const groupLabels: Record<TaskGroup, MessageKey> = {
+  StillOpen: "groupStillOpen",
+  Today: "groupToday",
+  ThisWeek: "groupThisWeek",
+  Later: "groupLater",
+  WithoutDate: "groupWithoutDate",
+};
+
+export const showTasks = (filter: TaskFilter) =>
+  invoke<TasksSummary>("show_tasks", { filter });
+
+/** Rejects if the task could not be saved. */
+export const createTask = (input: TaskInput) =>
+  invoke<CreateTaskOutcome>("create_task", { input });
+
+/** Rejects if the change could not be saved. */
+export const deleteTask = (taskId: string) =>
+  invoke<ChangeTaskOutcome>("delete_task", { taskId });
+
+/** Rejects if the change could not be saved. */
+export const restoreTask = (taskId: string) =>
+  invoke<ChangeTaskOutcome>("restore_task", { taskId });
+
+/** Rejects if the change could not be saved. */
+export const completeTask = ({ task_id, number }: TaskRow) =>
+  invoke<ChangeTaskOutcome>("complete_task", { taskId: task_id, number });
+
+/** Rejects if the change could not be saved. */
+export const reopenTask = ({ task_id, number }: TaskRow) =>
+  invoke<ChangeTaskOutcome>("reopen_task", { taskId: task_id, number });
+
+/** Tells occurrences of the same task apart. */
+export const rowKey = (row: TaskRow) => `${row.task_id}:${row.number}`;
+
+/** A row that was just completed, and where it was. */
+export type CompletedRow = { row: TaskRow; index: number };
+
+/**
+ * The open rows and, where they were, those just completed: they stay until
+ * the page changes, so that a slip can be undone.
+ */
+export function withCompleted(
+  rows: TaskRow[],
+  completed: CompletedRow[],
+): TaskRow[] {
+  const open = new Set(rows.map(rowKey));
+  const all = [...rows];
+  completed
+    .filter(({ row }) => !open.has(rowKey(row)))
+    .sort((one, other) => one.index - other.index)
+    .forEach(({ row, index }) => all.splice(index, 0, row));
+  return all;
+}
+
+/**
+ * Private rows disappear the moment the private area is locked, before
+ * anything is read again.
+ */
+export const visibleRows = (rows: TaskRow[], privateOpen: boolean) =>
+  rows.filter((row) => privateOpen || !row.is_private);
+
+/** The groups that have rows. */
+export function groupRows(visible: TaskRow[]) {
+  return taskGroups
+    .map((group) => ({
+      group,
+      rows: visible.filter((row) => row.group === group),
+    }))
+    .filter(({ rows }) => rows.length > 0);
+}
+
+/** Day and time as the language writes them, with the year if it is another. */
+export function dueText(
+  locale: Locale,
+  { date, time }: Pick<TaskRow, "date" | "time">,
+  now: Date,
+): string | null {
+  if (date === null) return null;
+  const at = new Date(`${date}T${time ?? "00:00:00"}`);
+  return new Intl.DateTimeFormat(locale, {
+    weekday: "short",
+    day: "numeric",
+    month: "short",
+    ...(at.getFullYear() === now.getFullYear() ? {} : { year: "numeric" }),
+    ...(time === null ? {} : { hour: "2-digit", minute: "2-digit" }),
+  }).format(at);
+}

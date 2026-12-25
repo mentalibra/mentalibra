@@ -1,0 +1,93 @@
+import { describe, expect, it } from "vitest";
+import {
+  dueText,
+  groupRows,
+  visibleRows,
+  withCompleted,
+  type TaskGroup,
+  type TaskRow,
+} from "./tasks";
+
+const row = (title: string, group: TaskGroup, is_private = false): TaskRow => ({
+  task_id: title,
+  number: 1,
+  title,
+  is_private,
+  group,
+  date: null,
+  time: null,
+  assignee_name: null,
+  person_names: [],
+  has_unreadable_due: false,
+  completion: null,
+});
+
+describe("groupRows", () => {
+  const rows = [
+    row("shoes", "Today"),
+    row("present", "Today", true),
+    row("cellar", "WithoutDate"),
+    row("letter", "StillOpen", true),
+  ];
+  const titles = (privateOpen: boolean) =>
+    groupRows(visibleRows(rows, privateOpen)).map(({ group, rows }) => [
+      group,
+      rows.map((row) => row.title),
+    ]);
+
+  it("shows only groups with rows, in order", () => {
+    expect(titles(true)).toEqual([
+      ["StillOpen", ["letter"]],
+      ["Today", ["shoes", "present"]],
+      ["WithoutDate", ["cellar"]],
+    ]);
+  });
+
+  it("hides private rows as soon as the private area is locked", () => {
+    expect(titles(false)).toEqual([
+      ["Today", ["shoes"]],
+      ["WithoutDate", ["cellar"]],
+    ]);
+  });
+});
+
+describe("withCompleted", () => {
+  const [a, b, c] = ["a", "b", "c"].map((title) => row(title, "Today"));
+
+  it("keeps completed rows where they were", () => {
+    const completed = [
+      { row: c, index: 2 },
+      { row: a, index: 0 },
+    ];
+    expect(withCompleted([b], completed)).toEqual([a, b, c]);
+  });
+
+  it("shows the next occurrence beside the completed one", () => {
+    const next = { ...a, number: 2 };
+    expect(withCompleted([next], [{ row: a, index: 0 }])).toEqual([a, next]);
+  });
+
+  it("shows a row once if it was reopened meanwhile", () => {
+    expect(withCompleted([a, b], [{ row: a, index: 0 }])).toEqual([a, b]);
+  });
+});
+
+describe("dueText", () => {
+  const now = new Date(2026, 11, 1);
+
+  it("writes day and time in the language", () => {
+    const due = { date: "2026-12-24", time: "17:30:00" };
+    expect(dueText("de", due, now)).toBe("Do., 24. Dez., 17:30");
+    expect(dueText("en", due, now)).toMatch(/^Thu, Dec 24, 05:30\sPM$/);
+    expect(dueText("de", { ...due, time: null }, now)).toBe("Do., 24. Dez.");
+  });
+
+  it("names the year if it is another one", () => {
+    const due = { date: "2027-01-04", time: null };
+    expect(dueText("de", due, now)).toBe("Mo., 4. Jan. 2027");
+  });
+
+  it("has nothing to say without a date", () => {
+    expect(dueText("de", { date: null, time: null }, now)).toBeNull();
+  });
+});

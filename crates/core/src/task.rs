@@ -1,27 +1,37 @@
 //! Data types of a task: plain data without behaviour.
 
-use std::num::NonZeroU16;
+use std::{collections::BTreeSet, num::NonZeroU16};
 
 use jiff::civil::{Date, Time, Weekday};
 
-use crate::household::{MemberId, TaskId, Timestamp};
+use crate::household::{DeviceId, MemberId, TaskId, Timestamp};
 
 /// Something to do. Who may see it follows from the area it is kept in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Task {
     pub task_id: TaskId,
     pub title: String,
+    /// The member who takes care of it. Missing while nobody does.
     pub assignee: Option<MemberId>,
+    /// Whom the task is for: members and cared-for persons.
+    pub person_ids: BTreeSet<MemberId>,
     pub due: Option<TaskDue>,
-    /// Set once the task is done.
-    pub completion: Option<Completion>,
+    /// What was done of it, by any device, ordered by number and device.
+    pub completions: Vec<Completion>,
+    pub created_at: Timestamp,
+    /// Set while the task is in the trash.
+    pub trashed_at: Option<Timestamp>,
 }
 
 /// When a task is due, and whether it comes back.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskDue {
+    /// Which occurrence is due on this date, counted from 1.
+    pub number: u32,
     /// May differ from the rhythm if this one occurrence was moved.
     pub date: Date,
+    /// The day this occurrence has by its rhythm.
+    pub rhythm_date: Date,
     /// Without a time the task is due on that day, wherever you are.
     pub time: Option<DueTime>,
     pub recurrence: Option<Recurrence>,
@@ -35,13 +45,31 @@ pub struct DueTime {
     pub time_zone: String,
 }
 
-/// When a task was done, written by the device it was done on.
+/// That one occurrence of a task was done, written by the device it was done
+/// on. A device has at most one for each occurrence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Completion {
+    /// The occurrence, counted from 1.
+    pub number: u32,
+    pub device_id: DeviceId,
+    /// The date the occurrence had. What is done keeps it, whatever happens
+    /// to the rhythm or to the occurrences before.
+    pub due: Option<Date>,
     pub at: Timestamp,
     /// The day in the time zone of the task if it is due at a time, otherwise
     /// the day the device showed.
     pub on: Date,
+    /// Whoever used the device, not the one who takes care of the task.
+    pub completed_by: MemberId,
+}
+
+/// The occurrence that is up now, as far as the completions tell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CurrentDue {
+    pub number: u32,
+    pub date: Date,
+    /// Nothing comes after it.
+    pub is_done: bool,
 }
 
 /// How a task comes back: every so many days, weeks, months or years.
@@ -82,4 +110,30 @@ pub enum TimeZoneProblem {
     UnknownTimeZone,
     /// Points in time end at 9999-12-30 22:00 UTC, before the calendar does.
     OutOfRange,
+}
+
+#[cfg(test)]
+pub(crate) mod test_data {
+    use super::*;
+
+    pub fn completion(number: u32, on: Date) -> Completion {
+        Completion {
+            number,
+            device_id: DeviceId::from_bytes([5; 16]),
+            due: None,
+            at: Timestamp { unix_millis: 5 },
+            on,
+            completed_by: MemberId::from_bytes([1; 16]),
+        }
+    }
+
+    pub fn once(date: Date) -> TaskDue {
+        TaskDue {
+            number: 1,
+            date,
+            rhythm_date: date,
+            time: None,
+            recurrence: None,
+        }
+    }
 }

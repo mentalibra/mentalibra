@@ -1,0 +1,67 @@
+//! What the user typed about a task: plain data without behaviour.
+
+use jiff::civil::{Date, Time};
+use serde::{Deserialize, Serialize};
+
+use crate::{household::MemberId, task::Task, visibility::Visibility};
+
+/// A task as it was typed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskDraft {
+    pub title: String,
+    pub visibility: Visibility,
+    /// Missing while nobody has taken it on.
+    pub assignee: Option<MemberId>,
+    /// Whom the task is for.
+    pub person_ids: Vec<MemberId>,
+    pub due: Option<TaskDueDraft>,
+}
+
+/// When a task is due, in the time zone of the device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub struct TaskDueDraft {
+    pub date: Date,
+    pub time: Option<Time>,
+}
+
+/// Why a task cannot be saved with this input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum TaskProblem {
+    TitleMissing,
+    TitleTooLong,
+}
+
+/// A task and the kind of area it is kept in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskEntry {
+    pub task: Task,
+    pub visibility: Visibility,
+    /// Another app wrote a due date that this one cannot read.
+    pub has_unreadable_due: bool,
+}
+
+#[cfg(test)]
+pub(crate) mod test_data {
+    use std::collections::BTreeSet;
+
+    use super::*;
+    use crate::household::{TaskId, Timestamp};
+
+    /// A task with nothing but a title.
+    pub fn task_entry(number: u8, visibility: Visibility) -> TaskEntry {
+        TaskEntry {
+            task: Task {
+                task_id: TaskId::from_bytes([number; 16]),
+                title: format!("Task {number}"),
+                assignee: None,
+                person_ids: BTreeSet::new(),
+                due: None,
+                completions: Vec::new(),
+                created_at: Timestamp { unix_millis: 7 },
+                trashed_at: None,
+            },
+            visibility,
+            has_unreadable_due: false,
+        }
+    }
+}

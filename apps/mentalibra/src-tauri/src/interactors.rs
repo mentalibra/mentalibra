@@ -12,6 +12,7 @@ use mentalibra_household::{
     recovery_notice_interactors::RecoveryNoticeInteractors,
     setup_interactors::{SetupInteractors, StartOutcome},
     sync_queue::SyncTrigger,
+    task_interactors::TaskInteractors,
     vault_interactors::VaultInteractors,
 };
 use mentalibra_store::keystore_provider::KeystoreProvider;
@@ -33,6 +34,7 @@ pub struct Interactors {
     pub vault: VaultInteractors,
     pub pairing: PairingInteractors,
     pub household: HouseholdInteractors,
+    pub tasks: TaskInteractors,
     synced: &'static SyncedHousehold,
 }
 
@@ -79,6 +81,12 @@ impl Interactors {
             vault: VaultInteractors::new(&folder, keystore, session),
             pairing,
             household: HouseholdInteractors::new(
+                &folder,
+                household.session.clone(),
+                household.sync_queue.clone(),
+                household.notices.clone(),
+            ),
+            tasks: TaskInteractors::new(
                 &folder,
                 household.session.clone(),
                 household.sync_queue.clone(),

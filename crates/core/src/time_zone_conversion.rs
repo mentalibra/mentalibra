@@ -8,6 +8,7 @@ use jiff::{
 use crate::{
     household::Timestamp,
     task::{DueTime, TimeZoneProblem},
+    task_occurrence::LocalDue,
 };
 
 const NANOS_PER_MILLI: i128 = 1_000_000;
@@ -31,13 +32,29 @@ impl TimeZoneConversion {
             .map_err(|_| TimeZoneProblem::OutOfRange)
     }
 
+    /// The day and time in `time_zone` when it is that time there.
+    pub fn to_local(
+        date: Date,
+        due: &DueTime,
+        time_zone: &str,
+    ) -> Result<LocalDue, TimeZoneProblem> {
+        let at = to_jiff_timestamp(Self::to_timestamp(date, due)?)?;
+        let local = find_time_zone(time_zone)?.to_datetime(at);
+        Ok(LocalDue {
+            date: local.date(),
+            time: Some(local.time()),
+        })
+    }
+
     /// Which day it is there at this point in time.
     pub fn to_date(at: Timestamp, time_zone: &str) -> Result<Date, TimeZoneProblem> {
         let time_zone = find_time_zone(time_zone)?;
-        let at = jiff::Timestamp::from_millisecond(at.unix_millis)
-            .map_err(|_| TimeZoneProblem::OutOfRange)?;
-        Ok(time_zone.to_datetime(at).date())
+        Ok(time_zone.to_datetime(to_jiff_timestamp(at)?).date())
     }
+}
+
+fn to_jiff_timestamp(at: Timestamp) -> Result<jiff::Timestamp, TimeZoneProblem> {
+    jiff::Timestamp::from_millisecond(at.unix_millis).map_err(|_| TimeZoneProblem::OutOfRange)
 }
 
 fn find_time_zone(name: &str) -> Result<TimeZone, TimeZoneProblem> {

@@ -7,6 +7,8 @@ pub mod area_codec;
 pub mod area_history;
 pub mod area_merge;
 mod area_schema;
+pub mod completion_factory;
+pub mod completion_rules;
 pub mod device_log;
 pub mod device_log_codec;
 pub mod device_log_merge;
@@ -20,6 +22,7 @@ pub mod household;
 pub mod household_document_mapper;
 pub mod household_factory;
 pub mod load;
+pub mod local_time;
 pub mod log_identifiers;
 #[cfg(test)]
 mod log_test_data;
@@ -32,7 +35,17 @@ pub mod received_area_rules;
 pub mod recovery_request_codec;
 pub mod recurrence_schedule;
 pub mod task;
+pub mod task_completions;
+pub mod task_document_mapper;
+pub mod task_draft;
+pub mod task_entries;
+pub mod task_factory;
+pub mod task_occurrence;
+pub mod task_occurrences;
+pub mod task_rules;
+pub mod task_update;
 pub mod time_zone_conversion;
+pub mod visibility;
 
 /// Core version as shown in the app.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

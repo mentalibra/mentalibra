@@ -2,6 +2,7 @@
 
 pub mod area_access_interactors;
 pub mod area_changes;
+pub mod area_selection;
 mod cared_for_person_summary_mapping;
 mod check_digit;
 pub mod clock_provider;
@@ -22,6 +23,7 @@ pub mod household_invitations;
 pub mod household_members;
 pub mod household_persons;
 mod household_summary_mapping;
+pub mod household_tasks;
 pub mod join_approval_envelope;
 pub mod join_request_factory;
 mod join_request_summary_mapping;
@@ -55,6 +57,9 @@ mod sync_notice_mapping;
 pub mod sync_notices;
 pub mod sync_queue;
 pub mod sync_rules;
+mod task_draft_mapping;
+pub mod task_interactors;
+pub mod task_overview;
 mod vault_entry;
 pub mod vault_interactors;
 mod vault_key;

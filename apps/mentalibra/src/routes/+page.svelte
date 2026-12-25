@@ -29,6 +29,7 @@
   import VaultPage from "#lib/household/VaultPage.svelte";
   import { lockVault } from "#lib/household/vault-area.svelte.ts";
   import { VAULT_IDLE_MILLIS } from "#lib/household/vault.ts";
+  import TasksPage from "#lib/tasks/TasksPage.svelte";
 
   const page = $derived(current.page);
   const canGoBack = $derived(pageBefore(page.name) !== null);
@@ -133,7 +134,7 @@
     {#if page.name === "today"}
       <TodayPage household={page.household} />
     {:else if page.name === "tasks"}
-      <EmptyPage title="tasksTitle" />
+      <TasksPage household={page.household} />
     {:else if page.name === "calendar"}
       <EmptyPage title="calendarTitle" />
     {:else if page.name === "lists"}

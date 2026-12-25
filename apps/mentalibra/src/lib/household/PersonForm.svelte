@@ -1,4 +1,5 @@
 <script lang="ts">
+  import DiscardQuestion from "#lib/frame/DiscardQuestion.svelte";
   import { leaving } from "#lib/frame/open-form.svelte.ts";
   import { pickLocale, t, type MessageKey } from "#lib/i18n.ts";
   import Field from "./Field.svelte";
@@ -38,22 +39,7 @@
   const textOf = (key: PersonProblem) =>
     problem === key ? t(locale, problems[key]) : undefined;
 
-  $effect(() => {
-    const form = {
-      hasChanges: () => name !== before.name || birthDate !== before.date,
-      close: onclose,
-    };
-    leaving.form = form;
-    leaving.asked = false;
-    return () => {
-      leaving.form = null;
-      leaving.asked = false;
-    };
-  });
-
-  /** The question must not hide behind the tabs. */
-  const show = (question: HTMLElement) =>
-    question.scrollIntoView({ block: "nearest" });
+  const hasChanges = () => name !== before.name || birthDate !== before.date;
 
   async function submit(event: SubmitEvent) {
     event.preventDefault();
@@ -93,14 +79,7 @@
   {#if notSaved}
     <p role="alert">{t(locale, "personNotSaved")}</p>
   {/if}
-  {#if leaving.asked}
-    <div role="alert" class="question" {@attach show}>
-      <p>{t(locale, "discardInput")}</p>
-      <button type="button" class="quiet" onclick={onclose}>
-        {t(locale, "discard")}
-      </button>
-    </div>
-  {/if}
+  <DiscardQuestion {hasChanges} {onclose} />
   <button disabled={busy}>
     {t(locale, notSaved ? "tryAgain" : "save")}
   </button>
@@ -108,13 +87,3 @@
     {t(locale, "cancel")}
   </button>
 </form>
-
-<style>
-  .question {
-    scroll-margin-bottom: 7rem;
-  }
-
-  .question button {
-    margin-top: 0.75rem;
-  }
-</style>

@@ -14,6 +14,13 @@
 //!   family_key_update:<author>
 //!              signature (64 bytes) and signed bytes
 //!   person:<id> { name, birth_date }
+//!
+//! family area and private area
+//!   task:<id>  { title, created_at, assignee, persons { <id>: true },
+//!                completions { <number>:<device>: { at, on, by, due } }, due,
+//!                trashed_at }
+//!   due        { number, date, rhythm_date, time, time_zone, start, every,
+//!                rhythm, weekdays }, always replaced as a whole
 //! ```
 
 /// Version of this layout. Raise it only for changes older apps cannot read.
@@ -41,6 +48,28 @@ pub(crate) const MEMBER_ID: &str = "member_id";
 
 pub(crate) const BIRTH_DATE: &str = "birth_date";
 
+pub(crate) const TITLE: &str = "title";
+pub(crate) const ASSIGNEE: &str = "assignee";
+pub(crate) const PERSONS: &str = "persons";
+pub(crate) const COMPLETIONS: &str = "completions";
+pub(crate) const AT: &str = "at";
+pub(crate) const ON: &str = "on";
+pub(crate) const BY: &str = "by";
+pub(crate) const TRASHED_AT: &str = "trashed_at";
+
+pub(crate) const DUE: &str = "due";
+pub(crate) const NUMBER: &str = "number";
+pub(crate) const DATE: &str = "date";
+pub(crate) const RHYTHM_DATE: &str = "rhythm_date";
+pub(crate) const TIME: &str = "time";
+pub(crate) const TIME_ZONE: &str = "time_zone";
+pub(crate) const START: &str = "start";
+pub(crate) const EVERY: &str = "every";
+pub(crate) const RHYTHM: &str = "rhythm";
+pub(crate) const WEEKDAYS: &str = "weekdays";
+
+/// Starts the key of a task.
+pub(crate) const TASK: &str = "task:";
 /// Starts the key of a cared-for person.
 pub(crate) const PERSON: &str = "person:";
 pub(crate) const FAMILY_KEY_UPDATE_OF: &str = "family_key_update:";

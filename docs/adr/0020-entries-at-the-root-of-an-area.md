@@ -1,0 +1,31 @@
+# 0020 – Every entry has a key of its own at the root of its area
+
+- Status: accepted
+- Date: 2026-12-25
+
+## Context
+
+Tasks, cared-for persons and later events and lists live in the Automerge document of an area. Devices are offline for days and create entries at the same time. If two devices both create a collection under the same key, for example `tasks`, Automerge keeps only one of the two maps, and everything in the other one is gone. Creating all collections when a household is founded does not help: households that exist already have none, and every new kind of entry would bring the problem back.
+
+Tasks also come back. If completing a task created the next one, two devices completing it at the same time would create two.
+
+## Decision
+
+- Every entry has a key of its own at the root of the document: `task:<id>`, `person:<id>`. There are no collections of entries.
+- A map inside an entry, such as `persons` or `completions`, is created together with the entry.
+- Writing touches only the values that differ. A value that this app cannot read stays as it is until somebody sets a new one.
+- Values that only make sense together, such as day, time and rhythm of a due date, are replaced as a whole. If anything in it is unknown, the task is shown without a date.
+- Private or shared follows from the area a task is in, not from a field. Which private area is the own one says the keyring, never the family document.
+- A device only records **that** an occurrence of a task was done, under `<number>:<device>`, with the date it had. Which one is next is calculated from that. The next occurrence is never stored.
+- The occurrence with the highest number that was done counts, even if earlier ones are missing. Without this rule, undoing one device's completion would hide what another device did after it.
+
+## Alternatives
+
+- **Fixed document parts from the start** (an initial change that every device shares). Works only for kinds known at the start.
+- **One document for each entry.** Every one would need its own key, file and sync.
+
+## Consequences
+
+- Listing one kind of entry reads all keys of the document.
+- Two devices that complete the same occurrence come to the same next one in whatever order they sync.
+- Completions are not cleaned up. A daily task gathers about 365 a year.
