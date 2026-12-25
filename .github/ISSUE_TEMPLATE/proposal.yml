@@ -1,0 +1,35 @@
+name: Improvement proposal
+description: Suggest a refactoring or another improvement to existing code, tests or documentation
+labels: ["proposal"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        A proposal is not scheduled work. The maintainer decides whether, when and how to act on it (see [CONTRIBUTING.md](https://github.com/mentalibra/mentalibra/blob/main/CONTRIBUTING.md#proposals-from-outside)).
+        Please do not include real personal or family data.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What is hard to understand, change or use today? Link the file and line if you can.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: A sketch is enough. Please say whether it has been compiled or tested.
+    validations:
+      required: true
+  - type: textarea
+    id: unchanged
+    attributes:
+      label: What must stay the same?
+      description: Behavior that the change must not affect.
+    validations:
+      required: true
+  - type: textarea
+    id: overlap
+    attributes:
+      label: Overlap with open pull requests
+      description: Link pull requests that touch the same place, if you know of any.

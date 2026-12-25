@@ -10,6 +10,12 @@ The project language is **English**: code, comments, commit messages, issues, pu
 2. Create a branch from `main` and implement the change with tests.
 3. Open a pull request. CI automatically checks formatting, lint, types, tests, mutation tests for changed Rust code, dependencies, and test builds for Windows and Android.
 
+## Proposals from outside
+
+Suggestions for refactorings and other improvements to existing code are welcome as an issue with the "Improvement proposal" template. For new features, use "Idea or feature request".
+
+A proposal gets the label `proposal` and no milestone, so it is not scheduled work. Please don't start building it yet, and don't let an AI assistant start on it either. The maintainer looks at open proposals at the end of a milestone and accepts them, postpones them or closes them with a short reason. An accepted proposal loses the label, gets acceptance criteria and a milestone, and then goes through the same steps as any other issue.
+
 ## Code principles
 
 How the code should look, including naming, structure and tests, is described in the [coding guidelines](docs/coding-guidelines.md). The most important points:
