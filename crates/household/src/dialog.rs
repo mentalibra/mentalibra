@@ -10,6 +10,24 @@ pub struct HouseholdSummary {
     pub member_names: Vec<String>,
 }
 
+/// Everybody in the household as the household page shows them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct HouseholdMembersSummary {
+    pub household_name: String,
+    pub members: Vec<MemberSummary>,
+}
+
+/// A member of the household.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MemberSummary {
+    /// Hexadecimal.
+    pub member_id: String,
+    pub name: String,
+    /// Whoever uses this device.
+    pub is_me: bool,
+    pub device_count: usize,
+}
+
 /// One device of the household as the device page shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DeviceSummary {

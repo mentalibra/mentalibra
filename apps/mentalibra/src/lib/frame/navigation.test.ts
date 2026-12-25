@@ -8,6 +8,7 @@ const framed: Record<FramedPageName, true> = {
   calendar: true,
   lists: true,
   more: true,
+  household: true,
   private: true,
   vault: true,
   pairing: true,

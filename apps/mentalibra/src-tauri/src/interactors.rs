@@ -5,6 +5,7 @@ use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use mentalibra_household::{
     area_access_interactors::AreaAccessInteractors,
     dialog::SyncNoticeSummary,
+    household_interactors::HouseholdInteractors,
     pairing_interactors::PairingInteractors,
     private_interactors::PrivateInteractors,
     recovery_interactors::RecoveryInteractors,
@@ -31,7 +32,8 @@ pub struct Interactors {
     pub private: PrivateInteractors,
     pub vault: VaultInteractors,
     pub pairing: PairingInteractors,
-    household: &'static SyncedHousehold,
+    pub household: HouseholdInteractors,
+    synced: &'static SyncedHousehold,
 }
 
 impl Interactors {
@@ -76,28 +78,29 @@ impl Interactors {
             private: PrivateInteractors::new(&folder, keystore.clone(), session.clone()),
             vault: VaultInteractors::new(&folder, keystore, session),
             pairing,
-            household,
+            household: HouseholdInteractors::new(household.session.clone()),
+            synced: household,
         }
     }
 
     /// Looks for a household at the start of the app.
     pub fn start(&mut self) -> StartOutcome {
-        self.household.start(&mut self.setup)
+        self.synced.start(&mut self.setup)
     }
 
     /// Once this device has a household: the others reach it from now on.
     pub fn start_syncing(&self) {
-        self.household.start_syncing();
+        self.synced.start_syncing();
     }
 
     /// What keeps the devices from staying in sync right now.
     pub fn list_sync_notices(&self) -> Vec<SyncNoticeSummary> {
-        self.household.list_notices()
+        self.synced.list_notices()
     }
 
     /// After unlocking there is more to sync than before.
     pub fn sync_after_unlocking(&self) {
-        self.household.sync_queue.add(SyncTrigger::Started);
+        self.synced.sync_queue.add(SyncTrigger::Started);
     }
 }
 
@@ -117,7 +120,7 @@ impl SharedInteractors {
             .unwrap_or_else(PoisonError::into_inner);
         let interactors = interactors.get_or_insert_with(|| Interactors::new(app));
         self.area_access
-            .get_or_init(|| AreaAccessInteractors::new(interactors.household.session.clone()));
+            .get_or_init(|| AreaAccessInteractors::new(interactors.synced.session.clone()));
         interaction(interactors)
     }
 

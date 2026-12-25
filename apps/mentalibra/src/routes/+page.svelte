@@ -6,6 +6,7 @@
   import { pageBefore, type FramedPageName } from "#lib/frame/navigation.ts";
   import { current } from "#lib/household/current-page.svelte.ts";
   import { pageAfterStart, startApp } from "#lib/household/setup.ts";
+  import HouseholdPage from "#lib/household/HouseholdPage.svelte";
   import { joinRequest } from "#lib/household/join-request.svelte.ts";
   import JoinPage from "#lib/household/JoinPage.svelte";
   import { onJoinRequest } from "#lib/household/pairing.ts";
@@ -136,6 +137,11 @@
       <EmptyPage title="listsTitle" />
     {:else if page.name === "more"}
       <MorePage onopen={openFramed} />
+    {:else if page.name === "household"}
+      <HouseholdPage
+        household={page.household}
+        ondevices={() => openFramed("pairing")}
+      />
     {:else if page.name === "private"}
       <PrivatePage />
     {:else if page.name === "vault"}

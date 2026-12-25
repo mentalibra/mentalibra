@@ -11,6 +11,7 @@
 
   const locale = pickLocale(navigator.language);
   const entries: [FramedPageName, MessageKey][] = [
+    ["household", "householdTitle"],
     ["pairing", "devicesTitle"],
     ["private", "privateTitle"],
     ["vault", "vaultTitle"],
