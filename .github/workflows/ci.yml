@@ -66,35 +66,67 @@ jobs:
       - name: npm advisories (runtime dependencies only)
         run: pnpm audit --prod --audit-level high
 
-  mutants:
-    name: Mutation tests (changed Rust code)
+  mutants-part:
+    name: Mutation tests, part ${{ matrix.part }}
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # "--shard" below must name the same number of parts.
+        part: [0, 1, 2, 3, 4, 5, 6, 7]
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+      - name: Find changed Rust code
+        id: diff
+        run: |
+          git diff "origin/${{ github.base_ref }}...HEAD" -- 'crates/**/*.rs' > pr.diff
+          if [ -s pr.diff ]; then echo "changed=true" >> "$GITHUB_OUTPUT"; else echo "No Rust code changed in crates/."; fi
       - uses: ./.github/actions/setup
+        if: steps.diff.outputs.changed == 'true'
         with:
           linux-deps: "true"
           cache-key: mutants
       - uses: taiki-e/install-action@v2
+        if: steps.diff.outputs.changed == 'true'
         with:
-          tool: cargo-mutants
+          tool: cargo-mutants,cargo-nextest
       - run: pnpm build
+        if: steps.diff.outputs.changed == 'true'
       - name: Test mutants in the diff
+        if: steps.diff.outputs.changed == 'true'
+        # nextest stops at the first failing test, cargo test runs all the others too.
+        # Without --cap-lints, RUSTFLAGS above turns every unused variable into
+        # an error. Most mutants then never build and are not tested at all.
+        # The memory limit (KiB, per process) stops mutants that allocate forever.
+        # Without it they take down the whole runner, and the results are lost.
         run: |
-          git diff "origin/${{ github.base_ref }}...HEAD" -- 'crates/**/*.rs' > pr.diff
-          if [ ! -s pr.diff ]; then echo "No Rust code changed in crates/."; exit 0; fi
-          # Without --cap-lints, RUSTFLAGS above turns every unused variable into
-          # an error. Most mutants then never build and are not tested at all.
-          cargo mutants --in-diff pr.diff --no-shuffle -vV --cap-lints=true
+          ulimit -v 3000000
+          cargo mutants --in-diff pr.diff --no-shuffle -vV --cap-lints=true \
+            --test-tool=nextest --shard ${{ matrix.part }}/8 --sharding=round-robin
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: mutants-out
+          name: mutants-out-${{ matrix.part }}
           path: mutants.out
           if-no-files-found: ignore
+
+  # The ruleset of main requires this check by name. It must run even when a part
+  # failed: a skipped check would count as passed.
+  mutants:
+    name: Mutation tests (changed Rust code)
+    needs: mutants-part
+    if: always() && github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every part must have passed
+        env:
+          RESULT: ${{ needs.mutants-part.result }}
+        run: |
+          echo "Result of all parts: $RESULT"
+          [ "$RESULT" = "success" ]
 
   build-windows:
     name: Test build Windows
