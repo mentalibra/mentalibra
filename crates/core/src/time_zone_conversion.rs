@@ -1,7 +1,7 @@
 //! Between the wall clock of a place and points in time.
 
 use jiff::{
-    civil::Date,
+    civil::{Date, DateTime},
     tz::{TimeZone, TimeZoneDatabase},
 };
 
@@ -38,18 +38,21 @@ impl TimeZoneConversion {
         due: &DueTime,
         time_zone: &str,
     ) -> Result<LocalDue, TimeZoneProblem> {
-        let at = to_jiff_timestamp(Self::to_timestamp(date, due)?)?;
-        let local = find_time_zone(time_zone)?.to_datetime(at);
+        let local = Self::to_datetime(Self::to_timestamp(date, due)?, time_zone)?;
         Ok(LocalDue {
             date: local.date(),
             time: Some(local.time()),
         })
     }
 
+    /// What calendar and clock show there at this point in time.
+    pub fn to_datetime(at: Timestamp, time_zone: &str) -> Result<DateTime, TimeZoneProblem> {
+        Ok(find_time_zone(time_zone)?.to_datetime(to_jiff_timestamp(at)?))
+    }
+
     /// Which day it is there at this point in time.
     pub fn to_date(at: Timestamp, time_zone: &str) -> Result<Date, TimeZoneProblem> {
-        let time_zone = find_time_zone(time_zone)?;
-        Ok(time_zone.to_datetime(to_jiff_timestamp(at)?).date())
+        Ok(Self::to_datetime(at, time_zone)?.date())
     }
 }
 

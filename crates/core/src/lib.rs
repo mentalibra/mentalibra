@@ -10,6 +10,7 @@ mod area_schema;
 pub mod busy_block_document_mapper;
 pub mod busy_block_factory;
 pub mod busy_blocks;
+pub mod calendar_entries;
 pub mod completion_factory;
 pub mod completion_rules;
 pub mod device_log;
@@ -51,6 +52,7 @@ pub mod local_time;
 pub mod log_identifiers;
 #[cfg(test)]
 mod log_test_data;
+mod occurrence_times;
 pub mod person;
 pub mod person_document_mapper;
 pub mod person_factory;

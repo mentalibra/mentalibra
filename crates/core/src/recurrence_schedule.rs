@@ -1,10 +1,13 @@
 //! The dates of a recurring task.
 
+use std::iter;
+
 use jiff::{
     Span,
     civil::{Date, Weekday},
 };
 
+use crate::event::DateRange;
 use crate::task::{Completion, CurrentDue, Recurrence, RecurrenceProblem, Rhythm, TaskDue};
 
 const DAYS_PER_WEEK: i64 = 7;
@@ -32,6 +35,17 @@ impl RecurrenceSchedule {
         check_weekdays(&recurrence.rhythm)?;
         let earliest = choose_earliest_date(recurrence, due_date, completed_on)?;
         find_date_from(recurrence, earliest)
+    }
+
+    /// Every date of the rhythm on these days, in order. None without a
+    /// weekday or after the calendar ends.
+    pub fn list_between(recurrence: &Recurrence, days: DateRange) -> Vec<Date> {
+        let find = |earliest| {
+            let date = find_date_from(recurrence, earliest).ok()?;
+            (date <= days.last_day).then_some(date)
+        };
+        let first = find(days.first_day.max(recurrence.start));
+        iter::successors(first, |date| find(add_days(*date, 1)?)).collect()
     }
 
     /// The occurrence that comes after the last one that was done. The
@@ -423,5 +437,65 @@ mod tests {
             dates(&every(2, Rhythm::Years, start)),
             [start, date(2028, 11, 15), date(2030, 11, 15)]
         );
+    }
+
+    #[test]
+    fn the_dates_between_two_days_are_those_found_one_after_the_other() {
+        let start = date(2024, 1, 31);
+        let weeks = Rhythm::Weeks {
+            weekdays: vec![Weekday::Friday, Weekday::Monday],
+        };
+        for rhythm in [Rhythm::Days, weeks, Rhythm::Months, Rhythm::Years] {
+            for every in [1, 2, 5] {
+                let recurrence = Recurrence {
+                    start,
+                    every: NonZeroU16::new(every).unwrap(),
+                    rhythm: rhythm.clone(),
+                };
+                let first = RecurrenceSchedule::find_first(&recurrence).ok();
+                let all: Vec<_> = iter::successors(first, |date| {
+                    RecurrenceSchedule::find_next(&recurrence, *date, *date).ok()
+                })
+                .take_while(|found| *found <= date(2030, 1, 1))
+                .collect();
+                for (from, to) in [
+                    (date(2023, 1, 1), date(2024, 1, 30)),
+                    (date(2023, 1, 1), date(2024, 2, 9)),
+                    (start, start),
+                    (date(2024, 2, 2), date(2024, 3, 11)),
+                    (date(2027, 12, 27), date(2028, 2, 6)),
+                    (date(2024, 2, 9), date(2024, 2, 8)),
+                ] {
+                    let days = DateRange {
+                        first_day: from,
+                        last_day: to,
+                    };
+                    let mut expected = all.clone();
+                    expected.retain(|date| (from..=to).contains(date));
+                    assert_eq!(
+                        RecurrenceSchedule::list_between(&recurrence, days),
+                        expected
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_dates_end_with_the_calendar_and_need_a_weekday() {
+        let list = |rhythm| {
+            let recurrence = Recurrence {
+                start: Date::MAX.yesterday().unwrap(),
+                every: NonZeroU16::MIN,
+                rhythm,
+            };
+            let days = DateRange {
+                first_day: Date::MIN,
+                last_day: Date::MAX,
+            };
+            RecurrenceSchedule::list_between(&recurrence, days).len()
+        };
+        assert_eq!(list(Rhythm::Days), 2);
+        assert_eq!(list(Rhythm::Weeks { weekdays: vec![] }), 0);
     }
 }

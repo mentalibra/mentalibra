@@ -6,6 +6,7 @@ use jiff::civil::{Date, Time};
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    event_draft::EventEntry,
     household::{BusyId, EventId, MemberId, Timestamp},
     task::Recurrence,
 };
@@ -72,6 +73,63 @@ pub struct BusyBlock {
     pub busy_id: BusyId,
     pub member_id: MemberId,
     pub time: BusyTime,
+}
+
+/// Days in a row, both ends included.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DateRange {
+    pub first_day: Date,
+    pub last_day: Date,
+}
+
+/// Something in the calendar, on the clock of this device.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CalendarEntry {
+    pub subject: CalendarSubject,
+    pub first_day: Date,
+    /// An event until midnight does not touch the next day.
+    pub last_day: Date,
+    /// Missing for whole days.
+    pub hours: Option<CalendarHours>,
+}
+
+/// From when to when, on the clock of this device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CalendarHours {
+    pub start: Time,
+    pub end: Time,
+}
+
+/// What a calendar entry is about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CalendarSubject {
+    Event(EventOccurrence),
+    Busy(MemberId),
+}
+
+/// An event on one of its days.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EventOccurrence {
+    pub entry: EventEntry,
+    /// This time, not the first one.
+    pub time: EventTime,
+    /// It comes back in a way this app cannot follow. Only the first time
+    /// shows.
+    pub has_unknown_days: bool,
+}
+
+/// That a member is busy, once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BusyOccurrence {
+    pub member_id: MemberId,
+    pub time: SingleBusyTime,
+}
+
+/// When somebody is busy once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SingleBusyTime {
+    Event(EventTime),
+    Span { from: Timestamp, until: Timestamp },
 }
 
 /// When somebody is busy. Only a rhythm needs the time zone, which could tell
