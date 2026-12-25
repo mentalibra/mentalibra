@@ -5,12 +5,12 @@ use std::{
     num::NonZeroU16,
 };
 
-use automerge::{AutoCommit, ObjId, ROOT, ReadDoc, transaction::Transactable};
+use automerge::{AutoCommit, ObjId, ROOT, ReadDoc};
 use jiff::civil::Weekday;
 
 use crate::{
     area_schema as schema,
-    document_fields::{child, map_in, new_map, number, put, scalar, text},
+    document_fields::{child, delete, map_in, new_map, number, put, scalar, text},
     household::{AreaDocument, DeviceId, MemberId, TaskId, Timestamp},
     task::{Completion, DueTime, Recurrence, Rhythm, Substitute, Task, TaskDue},
     task_draft::TaskEntry,
@@ -176,10 +176,6 @@ fn write_due(document: &mut AutoCommit, entry: &ObjId, due: Option<&TaskDue>) {
         (None, StoredDue::Readable(_)) => delete(document, entry, schema::DUE),
         (None, StoredDue::Missing | StoredDue::Unreadable) => {}
     }
-}
-
-fn delete(document: &mut AutoCommit, map: &ObjId, key: &str) {
-    document.delete(map, key).expect("the value was just read");
 }
 
 fn encode_due(due: &TaskDue) -> Vec<(&'static str, String)> {
