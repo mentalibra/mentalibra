@@ -111,10 +111,11 @@ impl HouseholdInteractors {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
+    use std::{collections::BTreeSet, fs};
 
     use automerge::{ROOT, ReadDoc};
     use jiff::civil::{Date, date};
+    use mentalibra_core::household::DeviceId;
 
     use super::*;
     use crate::{dialog::CaredForPersonSummary, setup_interactors::test_data::*};
@@ -262,5 +263,25 @@ mod tests {
             .collect();
         assert_eq!(shown, [("Alex", true, true), ("Mia", false, false)]);
         assert_eq!(names[1].person_id, cared_for(&interactors)[0].person_id);
+    }
+
+    #[test]
+    fn the_others_are_the_members_except_me() {
+        let (_device, session, interactors) = founded();
+        interactors
+            .add_cared_for_person(&person_draft("Mia", None))
+            .unwrap();
+        assert_eq!(interactors.persons.list_other_members(), BTreeSet::new());
+        let robin = MemberId::from_bytes([7; 16]);
+        let mut known = session.read_known_devices();
+        let mut device = known.access.devices[0].clone();
+        device.member_id = robin;
+        device.device_id = DeviceId::from_bytes([7; 16]);
+        known.access.devices.push(device);
+        session.install_known_devices(known);
+        assert_eq!(
+            interactors.persons.list_other_members(),
+            BTreeSet::from([robin])
+        );
     }
 }

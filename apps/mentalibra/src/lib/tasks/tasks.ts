@@ -77,6 +77,7 @@ export type TaskProblem =
   | "TitleMissing"
   | "TitleTooLong"
   | "AssignedToSomeoneElse"
+  | "DateUnreadable"
   | "NoWeekday"
   | "EveryOutOfRange"
   | "DateOutOfRange";

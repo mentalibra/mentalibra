@@ -78,6 +78,8 @@ pub enum TaskProblem {
     TitleTooLong,
     /// It would disappear for that person without a word.
     AssignedToSomeoneElse,
+    /// The family would get the task without its date.
+    DateUnreadable,
     /// A weekly rhythm without a weekday.
     NoWeekday,
     /// Every zero or far too many days, weeks, months or years.

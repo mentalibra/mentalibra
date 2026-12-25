@@ -33,6 +33,7 @@
     TitleMissing: "taskTitleMissing",
     TitleTooLong: "taskTitleTooLong",
     AssignedToSomeoneElse: "taskAssignedToSomeoneElse",
+    DateUnreadable: "taskDateUnreadable",
     NoWeekday: "taskNoWeekday",
     EveryOutOfRange: "taskEveryOutOfRange",
     DateOutOfRange: "taskDateOutOfRange",

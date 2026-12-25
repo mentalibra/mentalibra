@@ -16,6 +16,8 @@ Tasks also come back. If completing a task created the next one, two devices com
 - Writing touches only the values that differ. A value that this app cannot read stays as it is until somebody sets a new one.
 - Values that only make sense together, such as day, time and rhythm of a due date, are replaced as a whole. If anything in it is unknown, the task is shown without a date.
 - Private or shared follows from the area a task is in, not from a field. Which private area is the own one says the keyring, never the family document.
+- An entry that changes its area is written to the new one first and then removed from the old one. The private area says which copy replaces which, because no other member can change it. Any own device can finish such a move. If the private area has the entry, that copy counts until then.
+- An area keeps everything that ever was in it. So the family area only ever gets what the person saw and confirmed: not what the entry was before, and nothing this app does not know.
 - A device only records **that** an occurrence of a task was done, under `<number>:<device>`, with the date it had. Which one is next is calculated from that. The next occurrence is never stored.
 - The occurrence with the highest number that was done counts, even if earlier ones are missing. Without this rule, undoing one device's completion would hide what another device did after it.
 
@@ -28,4 +30,6 @@ Tasks also come back. If completing a task created the next one, two devices com
 
 - Listing one kind of entry reads all keys of the document.
 - Two devices that complete the same occurrence come to the same next one in whatever order they sync.
+- While both areas of a moved entry are on their way to another own device, the entry may be missing there for a moment.
+- What others change about an entry while somebody makes it private is lost.
 - Completions are not cleaned up. A daily task gathers about 365 a year.

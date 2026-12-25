@@ -109,8 +109,9 @@ impl HouseholdTasks {
     /// other area. `visibilities` are the areas it may be in, before and
     /// after.
     ///
-    /// If a move is cut short, both areas have the task. The next
-    /// [`Self::finish_moves`] removes the old copy.
+    /// All of a move is saved before anything else happens, even if the
+    /// private area is locked meanwhile. If saving fails in between, both
+    /// areas have the task until the next [`Self::finish_moves`].
     pub fn edit(
         &self,
         task_id: TaskId,
@@ -125,24 +126,25 @@ impl HouseholdTasks {
                 refused = EditTaskOutcome::PrivateAreaLocked;
                 return None;
             }
+            // What an earlier move left behind is not what the form showed.
+            let (areas, mut steps) = finish_moves(areas);
             let entry = TaskEntries::find(list_tasks(&areas), task_id)?;
             let visibility = entry.visibility;
             match change(entry) {
-                Ok(changed) => place(areas, visibility, &changed),
-                Err(EditProblem::OutOfDate) => None,
+                Ok(changed) => steps.extend(place(areas, visibility, &changed)?),
+                Err(EditProblem::OutOfDate) => return None,
                 Err(EditProblem::Invalid(problem)) => {
                     refused = EditTaskOutcome::Invalid(problem);
-                    None
+                    return None;
                 }
             }
+            Some(steps)
         })?;
-        if !is_saved {
-            return Ok(refused);
-        }
-        if needs_private_area {
-            self.finish_moves()?;
-        }
-        Ok(EditTaskOutcome::Saved)
+        Ok(if is_saved {
+            EditTaskOutcome::Saved
+        } else {
+            refused
+        })
     }
 
     /// Removes the old copies of tasks that are in both areas since they were
@@ -150,9 +152,8 @@ impl HouseholdTasks {
     /// open.
     pub fn finish_moves(&self) -> Result<(), SaveError> {
         self.area_changes.save_and_commit_all(|open| {
-            let areas = OpenAreas::from_list(AreaSelection::list(open))?;
-            let finished = TaskMove::finish(&areas.documents);
-            (!finished.is_empty()).then(|| areas.with_keys(finished))
+            let (_, steps) = finish_moves(AreaSelection::list(open));
+            (!steps.is_empty()).then_some(steps)
         })?;
         Ok(())
     }
@@ -248,23 +249,34 @@ fn has_private_area(areas: &[VisibleArea]) -> bool {
         .any(|visible| visible.visibility == Visibility::Private)
 }
 
+/// The areas without what earlier moves left behind, and what is to be saved
+/// for that. Without the private area nobody knows.
+fn finish_moves(mut areas: Vec<VisibleArea>) -> (Vec<VisibleArea>, Vec<KeyedArea>) {
+    let steps = OpenAreas::from_list(areas.clone())
+        .map(|open| open.with_keys(TaskMove::finish(&open.documents)))
+        .unwrap_or_default();
+    for step in &steps {
+        let same = |visible: &&mut VisibleArea| visible.area.key.area_id == step.key.area_id;
+        if let Some(visible) = areas.iter_mut().find(same) {
+            visible.area = step.clone();
+        }
+    }
+    (areas, steps)
+}
+
 /// The areas to save, in this order, so that the task ends up where it
-/// belongs. A moved one is in both until the move is finished.
+/// belongs.
 fn place(areas: Vec<VisibleArea>, from: Visibility, entry: &TaskEntry) -> Option<Vec<KeyedArea>> {
     if from == entry.visibility {
         let area = AreaSelection::choose(areas, from)?;
         return Some(vec![write_task(area, &entry.task)]);
     }
     let areas = OpenAreas::from_list(areas)?;
-    let documents = match entry.visibility {
-        Visibility::Private => vec![TaskMove::copy_to_private(&areas.documents, &entry.task)],
-        Visibility::Shared => {
-            let MovedAreas { family, private } =
-                TaskMove::copy_to_family(&areas.documents, &entry.task);
-            vec![private, family]
-        }
+    let steps = match entry.visibility {
+        Visibility::Private => TaskMove::to_private(&areas.documents, &entry.task),
+        Visibility::Shared => TaskMove::to_family(&areas.documents, &entry.task),
     };
-    Some(areas.with_keys(documents))
+    Some(areas.with_keys(steps))
 }
 
 /// Every task once.
@@ -580,6 +592,53 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_move_is_completed_even_if_the_private_area_is_locked_meanwhile() {
+        for (from, to) in [(SHARED, PRIVATE), (PRIVATE, SHARED)] {
+            let fixture = founded();
+            fixture.tasks.save(&entry(from, "Buy shoes")).unwrap();
+            let task_id = TaskId::from_bytes([7; 16]);
+            let outcome = fixture.tasks.edit(task_id, [from, to], |found| {
+                fixture.session.forget_private_area();
+                Ok(TaskEntry {
+                    visibility: to,
+                    ..found
+                })
+            });
+            assert_eq!(outcome.unwrap(), EditTaskOutcome::Saved);
+            let visible = usize::from(to == SHARED);
+            assert_eq!(fixture.tasks.list().len(), visible);
+            assert_eq!(fixture.after_restart(), [entry(to, "Buy shoes")]);
+        }
+    }
+
+    #[test]
+    fn trying_to_share_again_keeps_what_the_family_did_since() {
+        let fixture = founded();
+        fixture.tasks.save(&entry(PRIVATE, "Buy shoes")).unwrap();
+        // The task reaches the family, but the private copy stays.
+        let task_id = TaskId::from_bytes([7; 16]);
+        let share = || {
+            let areas = AreaSelection::list(fixture.session.read_open_household());
+            let entry = entry(SHARED, "Buy shoes");
+            let mut steps = place(areas, PRIVATE, &entry).unwrap();
+            steps.truncate(2);
+            Some(steps)
+        };
+        let changes = &fixture.tasks.area_changes;
+        changes.save_and_commit_all(|_| share()).unwrap();
+        // Somebody else changes it there.
+        let family = fixture.session.read_open_household().into_family_area();
+        let theirs = entry(SHARED, "Buy boots");
+        changes.commit(write_task(family, &theirs.task)).unwrap();
+        let outcome = fixture.tasks.edit(task_id, [PRIVATE, SHARED], |found| {
+            assert_eq!(found, theirs);
+            Ok(found)
+        });
+        assert_eq!(outcome.unwrap(), EditTaskOutcome::Saved);
+        assert_eq!(fixture.after_restart(), [theirs]);
     }
 
     #[test]

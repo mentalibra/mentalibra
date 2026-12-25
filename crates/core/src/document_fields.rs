@@ -17,6 +17,11 @@ pub(crate) fn put(
         .expect("a map takes any value");
 }
 
+/// Removes a value, if there is one.
+pub(crate) fn delete(document: &mut AutoCommit, map: &ObjId, key: &str) {
+    document.delete(map, key).expect("a map loses any key");
+}
+
 /// The map under `key`, created if it is missing.
 pub(crate) fn map_in(document: &mut AutoCommit, parent: &ObjId, key: &str) -> ObjId {
     child(document, parent, key).unwrap_or_else(|| new_map(document, parent, key))

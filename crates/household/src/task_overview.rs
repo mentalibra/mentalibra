@@ -7,15 +7,11 @@ use jiff::{
     civil::{Date, Weekday},
 };
 use mentalibra_core::{
-    household::MemberId,
-    local_time::LocalTime,
-    task_occurrence::{LocalDue, TaskOccurrence},
+    household::MemberId, local_time::LocalTime, task_occurrence::TaskOccurrence,
     visibility::Visibility,
 };
 
-use crate::dialog::{
-    CompletionSummary, DueInput, PersonName, TaskFilter, TaskGroup, TaskInput, TaskRow,
-};
+use crate::dialog::{CompletionSummary, PersonName, TaskFilter, TaskGroup, TaskRow};
 
 /// How many days "done" goes back. Older ones stay stored.
 const DONE_DAYS: i64 = 30;
@@ -128,7 +124,6 @@ fn matches(filter: TaskFilter, occurrence: &TaskOccurrence, own: Option<&str>) -
 fn create_row(occurrence: &TaskOccurrence, names: &Names<'_>, today: Date) -> TaskRow {
     let TaskOccurrence { entry, due, .. } = occurrence;
     let task = &entry.task;
-    let recurrence = task.due.as_ref().and_then(|due| due.recurrence.as_ref());
     let assignee = occurrence.assignee.and_then(|id| find_person(names, id));
     let persons = task.person_ids.iter();
     TaskRow {
@@ -140,18 +135,7 @@ fn create_row(occurrence: &TaskOccurrence, names: &Names<'_>, today: Date) -> Ta
         date: due.map(|due| due.date),
         time: due.and_then(|due| due.time),
         assignee: occurrence.assignee.map(|assignee| assignee.to_string()),
-        draft: TaskInput {
-            title: task.title.clone(),
-            visibility: entry.visibility,
-            // For good, not only this time.
-            assignee: task.assignee.map(|assignee| assignee.to_string()),
-            person_ids: task.person_ids.iter().map(ToString::to_string).collect(),
-            due: due.map(|LocalDue { date, time }| DueInput {
-                date,
-                time,
-                rhythm: recurrence.map(Into::into),
-            }),
-        },
+        draft: occurrence.into(),
         is_substituted: occurrence.is_substituted,
         is_recurring: is_recurring(occurrence),
         assignee_name: assignee
@@ -190,6 +174,7 @@ mod tests {
         household::{DeviceId, TaskId, Timestamp},
         task::{Completion, Recurrence, Rhythm, Task, TaskDue},
         task_draft::TaskEntry,
+        task_occurrence::LocalDue,
     };
 
     use super::*;

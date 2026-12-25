@@ -5,6 +5,7 @@ use mentalibra_core::{
     household::MemberId,
     task::{Recurrence, Rhythm},
     task_draft::{RhythmDraft, TaskDraft, TaskDueDraft},
+    task_occurrence::{LocalDue, TaskOccurrence},
 };
 
 use crate::dialog::{DueInput, RhythmInput, RhythmUnit, TaskInput};
@@ -20,6 +21,27 @@ impl From<TaskInput> for TaskDraft {
             assignee: input.assignee.and_then(|id| MemberId::parse(&id)),
             person_ids: person_ids.filter_map(|id| MemberId::parse(id)).collect(),
             due: input.due.map(Into::into),
+        }
+    }
+}
+
+/// What the form begins with. Whoever takes care of it only this time is left
+/// out.
+impl From<&TaskOccurrence> for TaskInput {
+    fn from(occurrence: &TaskOccurrence) -> Self {
+        let TaskOccurrence { entry, due, .. } = occurrence;
+        let task = &entry.task;
+        let recurrence = task.due.as_ref().and_then(|due| due.recurrence.as_ref());
+        Self {
+            title: task.title.clone(),
+            visibility: entry.visibility,
+            assignee: task.assignee.map(|assignee| assignee.to_string()),
+            person_ids: task.person_ids.iter().map(ToString::to_string).collect(),
+            due: due.map(|LocalDue { date, time }| DueInput {
+                date,
+                time,
+                rhythm: recurrence.map(Into::into),
+            }),
         }
     }
 }

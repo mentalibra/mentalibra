@@ -202,6 +202,8 @@ export const messages = {
     taskPersons: "Who is it for? (optional)",
     editTask: "Edit “{title}”",
     editTaskTitle: "Edit task",
+    taskDateUnreadable:
+      "This app cannot read the date, so the family would not get it. Please update the app, or choose a new date.",
     taskAssignedToSomeoneElse:
       "Somebody else takes care of this task. Take it on first, then you can make it private.",
     taskOutdated:
@@ -645,6 +647,8 @@ export const messages = {
     taskPersons: "Für wen ist es? (freiwillig)",
     editTask: "„{title}“ bearbeiten",
     editTaskTitle: "Aufgabe bearbeiten",
+    taskDateUnreadable:
+      "Diese App kann das Datum nicht lesen, die Familie bekäme die Aufgabe ohne Datum. Bitte aktualisiere die App oder wähle ein neues Datum.",
     taskAssignedToSomeoneElse:
       "Um diese Aufgabe kümmert sich jemand anderes. Übernimm sie erst, dann kannst du sie privat machen.",
     taskOutdated:

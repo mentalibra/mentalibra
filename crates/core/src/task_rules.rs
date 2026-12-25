@@ -1,5 +1,7 @@
 //! Rules for tasks.
 
+use std::collections::BTreeSet;
+
 use crate::{
     household::MemberId,
     task::Rhythm,
@@ -31,24 +33,44 @@ impl TaskRules {
         }
     }
 
-    /// What is in the way of an edit by `me`, if anything is.
+    /// What is in the way of an edit, if anything is. `current` is what the
+    /// form would show now, `others` are the members except me.
+    ///
+    /// Whoever changes the date or shares a task must have seen what it is by
+    /// now: otherwise the one change would undo another, and the other one
+    /// would show the family something that was never meant for it.
     pub fn check_edit(
         occurrence: &TaskOccurrence,
         edit: &TaskEdit,
-        me: MemberId,
+        current: &TaskDraft,
+        others: &BTreeSet<MemberId>,
     ) -> Result<(), EditProblem> {
-        Self::check(&edit.after).map_err(EditProblem::Invalid)?;
-        let TaskOccurrence { entry, .. } = occurrence;
-        // It may be there already if this is tried a second time.
-        let expected = [edit.before.visibility, edit.after.visibility];
-        let is_date_lost = edit.before.due != edit.after.due
-            && (occurrence.number != edit.number || occurrence.is_done);
-        if !expected.contains(&entry.visibility) || is_date_lost {
+        let TaskEdit {
+            number,
+            before,
+            after,
+        } = edit;
+        Self::check(after).map_err(EditProblem::Invalid)?;
+        let entry = &occurrence.entry;
+        // Half of it may be saved already if this is tried a second time.
+        let is_expected = [before.visibility, after.visibility].contains(&entry.visibility);
+        let is_same_date = [&before.due, &after.due].contains(&&current.due)
+            && occurrence.number == *number
+            && !occurrence.is_done;
+        let is_shared_now =
+            entry.visibility == Visibility::Private && after.visibility == Visibility::Shared;
+        if !is_expected
+            || (before.due != after.due && !is_same_date)
+            || (is_shared_now && before != current)
+        {
             return Err(EditProblem::OutOfDate);
         }
-        let becomes_private = edit.after.visibility == Visibility::Private;
+        if is_shared_now && entry.has_unreadable_due && after.due.is_none() {
+            return Err(EditProblem::Invalid(TaskProblem::DateUnreadable));
+        }
+        let becomes_private = after.visibility == Visibility::Private;
         let assignees = [occurrence.assignee, entry.task.assignee];
-        if becomes_private && assignees.iter().flatten().any(|&assignee| assignee != me) {
+        if becomes_private && assignees.iter().flatten().any(|id| others.contains(id)) {
             return Err(EditProblem::Invalid(TaskProblem::AssignedToSomeoneElse));
         }
         Ok(())
@@ -140,18 +162,29 @@ mod tests {
         }
     }
 
+    /// The edit of a form that shows `shown`, while `current` is what it
+    /// would show now.
+    fn check_shown(
+        occurrence: &TaskOccurrence,
+        edit: &TaskEdit,
+        current: &TaskDraft,
+    ) -> Result<(), EditProblem> {
+        TaskRules::check_edit(occurrence, edit, current, &BTreeSet::from([ROBIN]))
+    }
+
     #[test]
     fn a_task_is_edited_only_as_the_form_showed_it() {
         let outdated = Err(EditProblem::OutOfDate);
         let check = |is_in, is_done, edit: &TaskEdit| {
-            TaskRules::check_edit(&occurrence(is_in, is_done), edit, ME)
+            check_shown(&occurrence(is_in, is_done), edit, &edit.before)
         };
         for has_new_due in [true, false] {
             for (before, after) in [(SHARED, SHARED), (SHARED, PRIVATE), (PRIVATE, SHARED)] {
                 let edit = edit(before, after, has_new_due);
                 assert_eq!(check(before, false, &edit), Ok(()));
                 // Tried again after half of it was saved.
-                assert_eq!(check(after, false, &edit), Ok(()));
+                let saved = occurrence(after, false);
+                assert_eq!(check_shown(&saved, &edit, &edit.after), Ok(()));
             }
             let edit = edit(SHARED, SHARED, has_new_due);
             assert_eq!(check(PRIVATE, false, &edit), outdated);
@@ -168,11 +201,59 @@ mod tests {
     }
 
     #[test]
+    fn a_new_date_does_not_undo_the_one_of_somebody_else() {
+        let with_new_date = edit(SHARED, SHARED, true);
+        let mut current = with_new_date.after.clone();
+        current.due.as_mut().unwrap().date = date(2026, 12, 31);
+        let check = |edit| check_shown(&occurrence(SHARED, false), edit, &current);
+        assert_eq!(check(&with_new_date), Err(EditProblem::OutOfDate));
+        // Whoever left the date alone changes nothing about it.
+        assert_eq!(check(&edit(SHARED, SHARED, false)), Ok(()));
+    }
+
+    #[test]
+    fn a_task_is_shared_only_as_the_form_showed_it() {
+        let changed = TaskDraft {
+            title: "Buy a present".into(),
+            ..edit(PRIVATE, SHARED, false).before
+        };
+        for (is_in, to, expected) in [
+            (PRIVATE, SHARED, Err(EditProblem::OutOfDate)),
+            (PRIVATE, PRIVATE, Ok(())),
+            // It is shared already, by a first try for example.
+            (SHARED, SHARED, Ok(())),
+        ] {
+            let edit = edit(PRIVATE, to, false);
+            let occurrence = occurrence(is_in, false);
+            assert_eq!(check_shown(&occurrence, &edit, &changed), expected);
+        }
+    }
+
+    #[test]
+    fn a_date_this_app_cannot_read_is_not_lost_by_sharing() {
+        let refused = Err(EditProblem::Invalid(TaskProblem::DateUnreadable));
+        for (is_in, to, has_new_due, expected) in [
+            (PRIVATE, SHARED, false, refused),
+            (PRIVATE, SHARED, true, Ok(())),
+            (PRIVATE, PRIVATE, false, Ok(())),
+            (SHARED, SHARED, false, Ok(())),
+        ] {
+            let edit = edit(is_in, to, has_new_due);
+            let mut occurrence = occurrence(is_in, false);
+            occurrence.entry.has_unreadable_due = true;
+            assert_eq!(check_shown(&occurrence, &edit, &edit.before), expected);
+        }
+    }
+
+    #[test]
     fn a_task_of_somebody_else_cannot_become_private() {
+        // No member, or not any more.
+        let stranger = MemberId::from_bytes([9; 16]);
         let refused = Err(EditProblem::Invalid(TaskProblem::AssignedToSomeoneElse));
         for (usually, this_time, expected) in [
             (None, None, Ok(())),
             (Some(ME), Some(ME), Ok(())),
+            (Some(stranger), Some(stranger), Ok(())),
             (Some(ROBIN), Some(ROBIN), refused),
             (Some(ME), Some(ROBIN), refused),
             (Some(ROBIN), Some(ME), refused),
@@ -180,7 +261,10 @@ mod tests {
             let mut occurrence = occurrence(SHARED, false);
             occurrence.entry.task.assignee = usually;
             occurrence.assignee = this_time;
-            let check = |to| TaskRules::check_edit(&occurrence, &edit(SHARED, to, false), ME);
+            let check = |to| {
+                let edit = edit(SHARED, to, false);
+                check_shown(&occurrence, &edit, &edit.before)
+            };
             assert_eq!(check(PRIVATE), expected);
             assert_eq!(check(SHARED), Ok(()));
         }

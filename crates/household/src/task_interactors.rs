@@ -131,10 +131,12 @@ impl TaskInteractors {
         };
         let local_time = ClockProvider::read_local_time();
         let me = self.persons.find_own();
+        let others = self.persons.list_other_members();
         let visibilities = [edit.before.visibility, edit.after.visibility];
         self.tasks.edit(task_id, visibilities, |entry| {
             let occurrence = TaskOccurrences::find(entry, &local_time);
-            TaskRules::check_edit(&occurrence, &edit, me)?;
+            let current = TaskInput::from(&occurrence).into();
+            TaskRules::check_edit(&occurrence, &edit, &current, &others)?;
             TaskUpdate::apply(&occurrence, &edit, me, &local_time)
                 .map_err(|problem| EditProblem::Invalid(problem.into()))
         })
@@ -343,6 +345,41 @@ mod tests {
         let summary = interactors.show_tasks(TaskFilter::All);
         assert_eq!(summary.rows, []);
         assert!(!summary.is_private_area_open);
+    }
+
+    #[test]
+    fn a_form_that_is_out_of_date_shares_nothing() {
+        let (_device, _session, interactors) = founded();
+        interactors
+            .create_task(input("Buy shoes", Visibility::Private))
+            .unwrap();
+        let row = || interactors.show_tasks(TaskFilter::All).rows.remove(0);
+        let shown = row();
+        let edit = |before: &TaskInput, title: &str, visibility| {
+            let input = TaskEditInput {
+                key: OccurrenceKey {
+                    is_private: true,
+                    ..key(&shown.task_id, 1)
+                },
+                before: before.clone(),
+                after: TaskInput {
+                    visibility,
+                    title: title.into(),
+                    ..before.clone()
+                },
+            };
+            interactors.edit_task(input).unwrap()
+        };
+        // Meanwhile it becomes a secret, on another own device for example.
+        let outcome = edit(&shown.draft, "Buy a present", Visibility::Private);
+        assert_eq!(outcome, EditTaskOutcome::Saved);
+        let outcome = edit(&shown.draft, "Buy shoes", Visibility::Shared);
+        assert_eq!(outcome, EditTaskOutcome::Missing);
+        assert!(row().is_private);
+        // With the present form it works.
+        let outcome = edit(&row().draft, "Go to town", Visibility::Shared);
+        assert_eq!(outcome, EditTaskOutcome::Saved);
+        assert!(!row().is_private);
     }
 
     #[test]

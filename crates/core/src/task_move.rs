@@ -1,17 +1,19 @@
 //! Moving a task between the family area and the own private one.
 
-use automerge::{ObjId, ROOT, ReadDoc, transaction::Transactable};
+use std::collections::BTreeSet;
+
+use automerge::{ObjId, ROOT, ReadDoc};
 
 use crate::{
     area_schema as schema,
-    document_fields::{child, copy_map, put, text},
+    document_fields::{child, copy_map, delete, put, text, values},
     household::AreaDocument,
     task::Task,
     task_document_mapper::TaskDocumentMapper,
 };
 
-/// Moves tasks in two steps, because the two areas are two files: first both
-/// have the task, then the old one goes.
+/// Moves tasks in several steps, because the two areas are two files: first
+/// both have the task, then the old one goes.
 ///
 /// What is still to be removed is written into the private area, which no
 /// other member can change. So any own device can finish a move that was cut
@@ -26,86 +28,128 @@ pub struct MovedAreas {
     pub private: AreaDocument,
 }
 
+impl MovedAreas {
+    /// Puts a changed area in place of the old one.
+    fn replace(&mut self, area: AreaDocument) {
+        if area.area_id == self.family.area_id {
+            self.family = area;
+        } else {
+            self.private = area;
+        }
+    }
+}
+
 impl TaskMove {
-    /// Copies the task into the private area, with everything that is stored
-    /// about it, and brings it up to date there. Until the move is finished
-    /// the family still has it.
+    /// Moves the task into the private area, with everything that is stored
+    /// about it, and brings it up to date there. Returns what is to be saved,
+    /// in this order.
     ///
     /// # Panics
     /// If the family area does not have the task.
-    pub fn copy_to_private(areas: &MovedAreas, task: &Task) -> AreaDocument {
+    pub fn to_private(areas: &MovedAreas, task: &Task) -> Vec<AreaDocument> {
         let field = schema::task_key(task.task_id);
         let old = child(&areas.family.document, &ROOT, &field).expect("the task was just read");
         let mut private = areas.private.clone();
-        let new = copy_entry(&areas.family, &old, &mut private, &field);
+        let new = copy_map(&areas.family.document, &old, &mut private.document, &field);
+        // Marks in the family area could come from anybody.
+        remove_values(&mut private, &new, &[schema::MOVED_TO]);
         put(&mut private.document, &new, schema::MOVED_FROM, name(&old));
-        TaskDocumentMapper::write(private, task)
+        finish_after(areas, vec![TaskDocumentMapper::write(private, task)])
     }
 
-    /// The same the other way round. The private area has to be saved first:
-    /// it says where the task went.
+    /// The same the other way round. The family gets only what this app knows
+    /// and showed, neither what the task was before nor what a newer app
+    /// wrote: its area keeps everything that ever was in it.
+    ///
+    /// The private area is saved first: it says where the task went.
     ///
     /// # Panics
     /// If the private area does not have the task.
-    pub fn copy_to_family(areas: &MovedAreas, task: &Task) -> MovedAreas {
+    pub fn to_family(areas: &MovedAreas, task: &Task) -> Vec<AreaDocument> {
         let MovedAreas {
             mut family,
             mut private,
         } = areas.clone();
         let field = schema::task_key(task.task_id);
+        remove_values(&mut family, &ROOT, &[&field]);
+        let family = TaskDocumentMapper::write(family, task);
+        let new = child(&family.document, &ROOT, &field).expect("the task was just written");
         let old = child(&private.document, &ROOT, &field).expect("the task was just read");
-        let new = copy_entry(&private, &old, &mut family, &field);
         put(&mut private.document, &old, schema::MOVED_TO, name(&new));
-        MovedAreas {
-            family: TaskDocumentMapper::write(family, task),
-            private,
-        }
+        finish_after(areas, vec![private, family])
     }
 
     /// The areas without the old copies whose new ones have arrived. Leaves
     /// out an area that stays as it is.
     pub fn finish(areas: &MovedAreas) -> Vec<AreaDocument> {
         let MovedAreas { family, private } = areas;
-        let (mut from_family, mut from_private) = (Vec::new(), Vec::new());
+        let mut finished = areas.clone();
+        let (mut has_new_family, mut has_new_private) = (false, false);
         let tasks = private.document.keys(ROOT);
         for field in tasks.filter(|field| field.starts_with(schema::TASK)) {
-            let hidden = child(&private.document, &ROOT, &field);
             let shared = child(&family.document, &ROOT, &field);
-            let Some((hidden, shared)) = hidden.zip(shared) else {
-                continue;
+            // Another member may have made the new copy unreadable.
+            let has_arrived = shared
+                .is_some_and(|shared| text(&family.document, &shared, schema::TITLE).is_some());
+            let shared = names_in(family, &field);
+            let is_marked = |hidden: &ObjId, mark| {
+                values(&private.document, hidden, mark)
+                    .filter_map(|(name, _)| name.into_string().ok())
+                    .any(|name| shared.contains(&name))
             };
-            let is_marked = |mark| text(&private.document, &hidden, mark) == Some(name(&shared));
-            if is_marked(schema::MOVED_TO) {
-                from_private.push(field);
-            } else if is_marked(schema::MOVED_FROM) {
-                from_family.push(field);
+            // Two own devices may have moved it at the same time. Then there
+            // is one copy of each.
+            let (old, current): (Vec<_>, Vec<_>) = values(&private.document, &ROOT, &field)
+                .filter(|(value, _)| value.is_object())
+                .map(|(_, hidden)| hidden)
+                .partition(|hidden| has_arrived && is_marked(hidden, schema::MOVED_TO));
+            if !old.is_empty() {
+                has_new_private = true;
+                match current.first() {
+                    Some(current) => {
+                        let document = &mut finished.private.document;
+                        copy_map(&private.document, current, document, &field);
+                    }
+                    None => remove_values(&mut finished.private, &ROOT, &[&field]),
+                }
+            }
+            if current
+                .iter()
+                .any(|hidden| is_marked(hidden, schema::MOVED_FROM))
+            {
+                has_new_family = true;
+                remove_values(&mut finished.family, &ROOT, &[&field]);
             }
         }
-        [(family, from_family), (private, from_private)]
-            .into_iter()
-            .filter(|(_, fields)| !fields.is_empty())
-            .map(|(area, fields)| remove(area.clone(), &fields))
-            .collect()
+        let private = has_new_private.then_some(finished.private);
+        let family = has_new_family.then_some(finished.family);
+        private.into_iter().chain(family).collect()
     }
 }
 
-fn remove(mut area: AreaDocument, fields: &[String]) -> AreaDocument {
-    for field in fields {
-        area.document
-            .delete(&ROOT, field)
-            .expect("a map loses any key");
+/// The steps, and those that remove the old copy after them.
+fn finish_after(areas: &MovedAreas, mut steps: Vec<AreaDocument>) -> Vec<AreaDocument> {
+    let mut areas = areas.clone();
+    for area in &steps {
+        areas.replace(area.clone());
     }
-    area
+    steps.extend(TaskMove::finish(&areas));
+    steps
 }
 
-/// Leaves out the marks of an earlier move: they are nobody else's business,
-/// and those in the family area could come from anybody.
-fn copy_entry(from: &AreaDocument, old: &ObjId, to: &mut AreaDocument, field: &str) -> ObjId {
-    let new = copy_map(&from.document, old, &mut to.document, field);
-    for mark in [schema::MOVED_FROM, schema::MOVED_TO] {
-        to.document.delete(&new, mark).expect("a map loses any key");
+/// Also if there are none.
+fn remove_values(area: &mut AreaDocument, map: &ObjId, keys: &[&str]) {
+    for key in keys {
+        delete(&mut area.document, map, key);
     }
-    new
+}
+
+/// The names of all maps under the key, also of those that lost against
+/// another one.
+fn names_in(area: &AreaDocument, field: &str) -> BTreeSet<String> {
+    values(&area.document, &ROOT, field)
+        .map(|(_, map)| name(&map))
+        .collect()
 }
 
 /// Every map of a document has a name that no other one ever gets, the same
@@ -116,7 +160,7 @@ fn name(map: &ObjId) -> String {
 
 #[cfg(test)]
 mod tests {
-    use automerge::{AutoCommit, ObjType};
+    use automerge::{AutoCommit, ObjType, transaction::Transactable};
     use jiff::civil::date;
 
     use super::*;
@@ -165,17 +209,64 @@ mod tests {
         child(&area.document, &ROOT, KEY).unwrap()
     }
 
-    fn finish(areas: MovedAreas) -> MovedAreas {
-        let mut finished = areas.clone();
-        for area in TaskMove::finish(&areas) {
-            if area.area_id == areas.family.area_id {
-                finished.family = area;
-            } else {
-                finished.private = area;
-            }
+    /// The areas after all steps were saved.
+    fn after(areas: &MovedAreas, steps: Vec<AreaDocument>) -> MovedAreas {
+        let mut areas = areas.clone();
+        for area in steps {
+            areas.replace(area);
         }
+        areas
+    }
+
+    fn finish(areas: &MovedAreas) -> MovedAreas {
+        let finished = after(areas, TaskMove::finish(areas));
         assert!(TaskMove::finish(&finished).is_empty());
         finished
+    }
+
+    fn to_private(areas: &MovedAreas, task: &Task) -> MovedAreas {
+        after(areas, TaskMove::to_private(areas, task))
+    }
+
+    fn to_family(areas: &MovedAreas, task: &Task) -> MovedAreas {
+        after(areas, TaskMove::to_family(areas, task))
+    }
+
+    /// The same areas on another own device.
+    fn fork(areas: &mut MovedAreas) -> MovedAreas {
+        let fork = |area: &mut AreaDocument| AreaDocument {
+            area_id: area.area_id,
+            document: area.document.fork(),
+        };
+        MovedAreas {
+            family: fork(&mut areas.family),
+            private: fork(&mut areas.private),
+        }
+    }
+
+    /// Both devices know everything the other one did.
+    fn sync(one: &mut MovedAreas, other: &mut MovedAreas) {
+        receive_private(one, other);
+        receive_private(other, one);
+        receive_family(one, other);
+        receive_family(other, one);
+    }
+
+    fn receive_private(to: &mut MovedAreas, from: &mut MovedAreas) {
+        let (to, from) = (&mut to.private.document, &mut from.private.document);
+        to.merge(from).unwrap();
+    }
+
+    fn receive_family(to: &mut MovedAreas, from: &mut MovedAreas) {
+        let (to, from) = (&mut to.family.document, &mut from.family.document);
+        to.merge(from).unwrap();
+    }
+
+    fn titled(title: &str) -> Task {
+        Task {
+            title: title.into(),
+            ..task()
+        }
     }
 
     #[test]
@@ -188,51 +279,108 @@ mod tests {
         let steps = document.put_object(&old, "steps", ObjType::List).unwrap();
         document.insert(&steps, 0, "first").unwrap();
 
-        let changed = Task {
-            title: "Changed".into(),
-            ..task()
-        };
-        areas.private = TaskMove::copy_to_private(&areas, &changed);
-        assert_eq!(list(&areas.family), [task()]);
-        let areas = finish(areas);
-        assert_eq!(list(&areas.family), []);
-        assert_eq!(list(&areas.private), std::slice::from_ref(&changed));
-
-        let areas = TaskMove::copy_to_family(&areas, &task());
-        assert_eq!(list(&areas.private), [changed]);
-        let areas = finish(areas);
-        assert_eq!(list(&areas.private), []);
-        assert_eq!(list(&areas.family), [task()]);
-        let new = entry(&areas.family);
-        let document = &areas.family.document;
+        let changed = titled("Changed");
+        let steps = TaskMove::to_private(&areas, &changed);
+        assert_eq!(steps.len(), 2);
+        // First both have it, so that it is never gone.
+        assert_eq!(list(&steps[0]), std::slice::from_ref(&changed));
+        assert_eq!(list(&steps[1]), []);
+        let areas = after(&areas, steps);
+        let new = entry(&areas.private);
+        let document = &areas.private.document;
         assert_eq!(text(document, &new, "color").as_deref(), Some("green"));
         let (_, steps) = document.get(&new, "steps").unwrap().unwrap();
         assert_eq!(document.get(&steps, 0).unwrap().unwrap().0, "first".into());
-        for mark in [schema::MOVED_FROM, schema::MOVED_TO] {
-            assert_eq!(text(document, &new, mark), None);
+
+        let steps = TaskMove::to_family(&areas, &task());
+        assert_eq!(steps.len(), 3);
+        assert_eq!(list(&steps[0]), [changed]);
+        assert_eq!(list(&steps[1]), [task()]);
+        assert_eq!(list(&steps[2]), []);
+        assert!(TaskMove::finish(&after(&areas, steps)).is_empty());
+    }
+
+    #[test]
+    fn the_family_never_gets_what_the_task_was_before_or_what_nobody_saw() {
+        let mut areas = in_family();
+        areas = to_private(&areas, &titled("A secret present"));
+        let old = entry(&areas.private);
+        put(&mut areas.private.document, &old, "color", "secret green");
+        areas = to_family(&areas, &titled("Go to town"));
+        // Not even in what its area remembers of earlier times.
+        let changes = areas.family.document.get_changes(&[]);
+        let history = format!(
+            "{:?}",
+            changes
+                .iter()
+                .map(|change| change.decode())
+                .collect::<Vec<_>>()
+        );
+        assert!(history.contains("Go to town"));
+        for secret in ["ecret", "moved_"] {
+            assert!(!history.contains(secret), "{secret}");
         }
     }
 
     #[test]
     fn another_own_device_waits_for_the_new_copy_before_it_removes_the_old_one() {
-        let mut before = in_family();
-        before.private = TaskMove::copy_to_private(&before, &task());
-        let before = finish(before);
+        let before = to_private(&in_family(), &task());
         // It moves back. The private area arrives first, or the family area.
-        let moved = TaskMove::copy_to_family(&before, &task());
-        let early = MovedAreas {
-            family: before.family.clone(),
-            private: moved.private.clone(),
-        };
+        let steps = TaskMove::to_family(&before, &task());
+        let early = after(&before, steps[..1].to_vec());
         assert!(TaskMove::finish(&early).is_empty());
-        let other = MovedAreas {
-            family: moved.family.clone(),
-            private: before.private,
-        };
+        let other = after(&before, steps[1..2].to_vec());
         assert!(TaskMove::finish(&other).is_empty());
-        let finished = finish(moved);
+        let finished = finish(&after(&before, steps[..2].to_vec()));
         assert_eq!(list(&finished.family), [task()]);
         assert_eq!(list(&finished.private), []);
+    }
+
+    #[test]
+    fn a_task_moved_back_elsewhere_survives_the_late_end_of_the_first_move() {
+        // Which copy wins depends on the names of the devices.
+        for actors in [[1, 2], [2, 1]] {
+            let mut one = to_private(&in_family(), &task());
+            let mut other = fork(&mut one);
+            for (areas, actor) in [(&mut one, actors[0]), (&mut other, actors[1])] {
+                areas.private.document.set_actor(vec![actor].into());
+                areas.family.document.set_actor(vec![actor].into());
+            }
+            // One device shares it, but cannot remove its private copy.
+            one = after(&one, TaskMove::to_family(&one, &task())[..2].to_vec());
+            // The other one hears only of the family area and moves it back.
+            receive_family(&mut other, &mut one);
+            let shown = MovedAreas {
+                private: areas().private,
+                ..other.clone()
+            };
+            assert_eq!(list(&shown.family), [task()]);
+            other = to_private(&other, &titled("Moved back"));
+            assert_eq!(list(&other.family), []);
+            // That arrives without the removal from the family area.
+            receive_private(&mut one, &mut other);
+            one = finish(&one);
+            assert_eq!(list(&one.private), [titled("Moved back")]);
+            assert_eq!(list(&one.family), []);
+            sync(&mut one, &mut other);
+            for areas in [one, other] {
+                let areas = finish(&areas);
+                assert_eq!(list(&areas.private), [titled("Moved back")]);
+                assert_eq!(list(&areas.family), []);
+            }
+        }
+    }
+
+    #[test]
+    fn a_task_shared_on_two_devices_at_once_is_shared_once() {
+        let mut one = to_private(&in_family(), &task());
+        let mut other = fork(&mut one);
+        one = to_family(&one, &titled("One"));
+        other = to_family(&other, &titled("Other"));
+        sync(&mut one, &mut other);
+        assert_eq!(list(&one.private), []);
+        assert_eq!(list(&one.family), list(&other.family));
+        assert_eq!(list(&one.family).len(), 1);
     }
 
     #[test]
@@ -246,8 +394,7 @@ mod tests {
             schema::MOVED_TO,
             name(&shared),
         );
-        areas.private = TaskMove::copy_to_private(&areas, &task());
-        let areas = finish(areas);
+        let areas = to_private(&areas, &task());
         assert_eq!(list(&areas.family), []);
         assert_eq!(list(&areas.private), [task()]);
 
@@ -255,5 +402,32 @@ mod tests {
         let family = TaskDocumentMapper::write(areas.family, &task());
         let areas = MovedAreas { family, ..areas };
         assert!(TaskMove::finish(&areas).is_empty());
+    }
+
+    #[test]
+    fn a_member_who_breaks_the_new_copy_does_not_delete_the_private_one() {
+        let before = to_private(&in_family(), &task());
+        let mut moved = after(&before, TaskMove::to_family(&before, &task())[..2].to_vec());
+        let shared = entry(&moved.family);
+        put(&mut moved.family.document, &shared, schema::TITLE, 1);
+        assert!(TaskMove::finish(&moved).is_empty());
+        assert_eq!(list(&moved.private), [task()]);
+    }
+
+    #[test]
+    fn a_second_copy_from_another_member_is_no_way_to_keep_a_task_shared() {
+        for actor in [1, 200] {
+            let mut mine = areas();
+            let mut theirs = fork(&mut mine);
+            theirs.family.document.set_actor(vec![actor].into());
+            mine.family = TaskDocumentMapper::write(mine.family, &task());
+            mine = after(&mine, TaskMove::to_private(&mine, &task())[..1].to_vec());
+            // Whichever of the two wins hides the other one.
+            theirs.family = TaskDocumentMapper::write(theirs.family, &titled("Still here"));
+            receive_family(&mut mine, &mut theirs);
+            let finished = finish(&mine);
+            assert_eq!(list(&finished.private), [task()]);
+            assert_eq!(list(&finished.family), []);
+        }
     }
 }

@@ -127,10 +127,17 @@ fn change_due(
     local_time: &LocalTime,
 ) -> Result<TaskDue, RecurrenceProblem> {
     let old = occurrence.entry.task.due.as_ref();
-    let is_same_rhythm = before.is_some_and(|before| before.rhythm == after.rhythm);
-    match old.and_then(|old| Some((old, old.recurrence.as_ref()?))) {
-        Some((old, recurrence)) if is_same_rhythm => {
-            Ok(move_due(occurrence, old, recurrence, after, local_time))
+    let before = before.filter(|before| before.rhythm == after.rhythm);
+    match old.and_then(|old| Some((before?, old, old.recurrence.as_ref()?))) {
+        Some((before, old, recurrence)) => {
+            let has_new_time = before.time != after.time;
+            let mut due = move_due(occurrence, old, recurrence, after, local_time);
+            if !has_new_time {
+                // Between two places the hour can differ by the season. The
+                // following ones must not take that over.
+                due.time.clone_from(&old.time);
+            }
+            Ok(due)
         }
         _ => DueFactory::create(after, occurrence.number, local_time),
     }
@@ -419,6 +426,12 @@ mod tests {
         let time = due.time.unwrap();
         assert_eq!(time.time, at(21));
         assert_eq!(time.time_zone, "America/Los_Angeles");
+        // Between the two places the hour differs in these weeks only. The
+        // ones after that must not take it over.
+        let later = change(&entry, shown.clone(), Some(draft(date(2027, 3, 17), 5)));
+        let due = later.task.due.unwrap();
+        assert_eq!(due.date, date(2027, 3, 16));
+        assert_eq!(due.time.unwrap().time, at(20));
         // Without a time there is nothing to convert.
         let mut untimed = shown.clone();
         untimed.time = None;
