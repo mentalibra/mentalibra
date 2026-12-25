@@ -1,8 +1,9 @@
 <script lang="ts">
+  import { onBackButtonPress } from "@tauri-apps/api/app";
   import AppFrame from "#lib/frame/AppFrame.svelte";
   import EmptyPage from "#lib/frame/EmptyPage.svelte";
   import MorePage from "#lib/frame/MorePage.svelte";
-  import type { FramedPageName } from "#lib/frame/navigation.ts";
+  import { pageBefore, type FramedPageName } from "#lib/frame/navigation.ts";
   import { current } from "#lib/household/current-page.svelte.ts";
   import { pageAfterStart, startApp } from "#lib/household/setup.ts";
   import { joinRequest } from "#lib/household/join-request.svelte.ts";
@@ -27,6 +28,7 @@
   import { VAULT_IDLE_MILLIS } from "#lib/household/vault.ts";
 
   const page = $derived(current.page);
+  const canGoBack = $derived(pageBefore(page.name) !== null);
 
   /** Leaves the household as it is. Does nothing without one. */
   function openFramed(name: FramedPageName) {
@@ -34,6 +36,16 @@
       current.page = { name, household: current.page.household };
     }
   }
+
+  // The back button of Android. Without a listener it leaves the app.
+  $effect(() => {
+    if (!canGoBack) return;
+    const listening = onBackButtonPress(() => {
+      const before = pageBefore(current.page.name);
+      if (before) openFramed(before);
+    }).catch(() => null); // Only Android has one.
+    return () => void listening.then((listener) => listener?.unregister());
+  });
 
   // Both areas lock when the app is left, or after their own idle interval.
   $effect(() => {
