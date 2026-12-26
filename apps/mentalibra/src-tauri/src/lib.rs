@@ -1,13 +1,20 @@
 //! Entry point of the Mentalibra app (desktop and Android).
 
+use mentalibra_update::app_build_provider::AppBuildProvider;
 use serde::Serialize;
 
+use crate::update_system::BuiltApp;
+
 mod ai_spike;
+#[cfg(target_os = "android")]
+mod android_bridge;
 mod android_context;
 #[cfg(target_os = "android")]
 mod background_reminders;
 #[cfg(target_os = "android")]
 mod background_sync;
+#[cfg(target_os = "android")]
+mod background_updates;
 mod calendar;
 mod household;
 mod interactors;
@@ -23,26 +30,31 @@ mod sync;
 mod sync_spike;
 mod tasks;
 mod today;
+mod update_system;
+mod updates;
 mod vault;
 mod wake_spike;
 
 /// Basic information for the UI.
 #[derive(Debug, Serialize)]
 struct AppInfo {
-    version: &'static str,
+    version: String,
     core_version: &'static str,
 }
 
 #[tauri::command]
 fn app_info() -> AppInfo {
     AppInfo {
-        version: env!("CARGO_PKG_VERSION"),
+        version: BuiltApp.read_build().version,
         core_version: mentalibra_core::VERSION,
     }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Before anything reads a household, so that nothing is interrupted.
+    #[cfg(windows)]
+    update_system::finish_at_start();
     tauri::Builder::default()
         // Local notifications: AlarmManager on Android (no Google services),
         // toast notifications on Windows. Spike #3.
@@ -53,6 +65,14 @@ pub fn run() {
         .manage(scan_spike::ScanState::default())
         .manage(sync_spike::SpikeState::default())
         .manage(interactors::SharedInteractors::default())
+        .setup(|app| {
+            // Android starts this itself, see `UpdateWorker.kt`.
+            #[cfg(desktop)]
+            update_system::look_in_background(app.handle());
+            #[cfg(mobile)]
+            let _ = app;
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             app_info,
             ai_spike::ai_spike_info,
@@ -123,6 +143,10 @@ pub fn run() {
             tasks::restore_task,
             tasks::show_tasks,
             today::show_today,
+            updates::check_for_updates,
+            updates::install_update,
+            updates::save_update_preferences,
+            updates::show_update_status,
             vault::lock_vault,
             vault::open_vault,
             vault::set_up_vault,

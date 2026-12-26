@@ -29,8 +29,9 @@ object Reminders {
   private const val INEXACT = 1
   private const val NOT_ALLOWED = 2
 
+  /** The only channel that makes a sound. Rust names the others. */
   private const val REMINDERS = "reminders"
-  private const val MORNING_SUMMARY = "morning_summary"
+  private const val UPDATES = "updates"
 
   /** Longer than anybody thinks about a question. */
   private const val LONGEST_ANSWER_MINUTES = 5L
@@ -100,7 +101,7 @@ object Reminders {
   @JvmStatic
   fun show(
     context: Context,
-    isQuiet: Boolean,
+    channel: String,
     tag: String,
     channelName: String,
     lockScreenText: String,
@@ -108,7 +109,7 @@ object Reminders {
     lines: String,
   ): Boolean {
     val manager = context.getSystemService(NotificationManager::class.java)
-    val channel = createChannel(context, isQuiet, channelName)
+    createChannel(context, channel, channelName)
     val openApp = PendingIntent.getActivity(
       context,
       0,
@@ -139,7 +140,11 @@ object Reminders {
 
   @JvmStatic
   fun hideAll(context: Context) {
-    context.getSystemService(NotificationManager::class.java).cancelAll()
+    val manager = context.getSystemService(NotificationManager::class.java)
+    // An update is no reminder and stays.
+    manager.activeNotifications
+      .filter { it.notification.channelId != UPDATES }
+      .forEach { manager.cancel(it.tag, it.id) }
   }
 
   // Called from Android.
@@ -199,14 +204,14 @@ object Reminders {
   }
 
   /** Once it exists, only its name changes here. The rest is up to the user. */
-  private fun createChannel(context: Context, isQuiet: Boolean, name: String): String {
-    val id = if (isQuiet) MORNING_SUMMARY else REMINDERS
-    val importance =
-      if (isQuiet) NotificationManager.IMPORTANCE_LOW else NotificationManager.IMPORTANCE_HIGH
+  private fun createChannel(context: Context, id: String, name: String) {
+    val importance = when (id) {
+      REMINDERS -> NotificationManager.IMPORTANCE_HIGH
+      else -> NotificationManager.IMPORTANCE_LOW
+    }
     val channel = NotificationChannel(id, name, importance)
     channel.lockscreenVisibility = Notification.VISIBILITY_PRIVATE
     context.getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
-    return id
   }
 
   /** Returns whether it worked. */

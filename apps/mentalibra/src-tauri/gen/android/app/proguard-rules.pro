@@ -29,3 +29,6 @@
 -keep class org.mentalibra.app.Reminders {
     *;
 }
+-keep class org.mentalibra.app.Updates {
+    *;
+}

@@ -9,12 +9,10 @@ pub use android::AndroidReminders as ReminderSystem;
 /// Android keeps the alarm while the app is closed. See `Reminders.kt`.
 #[cfg(target_os = "android")]
 pub mod android {
-    use std::sync::OnceLock;
-
     use jni::{
-        JNIEnv, JavaVM,
+        JNIEnv,
         errors::Result,
-        objects::{GlobalRef, JClass, JObject, JString, JValue},
+        objects::{JObject, JString, JValue},
     };
     use mentalibra_core::{
         household::Timestamp,
@@ -24,17 +22,9 @@ pub mod android {
         alarm_provider::AlarmProvider, notification_provider::NotificationProvider,
     };
 
-    static BRIDGE: OnceLock<Bridge> = OnceLock::new();
+    use crate::android_bridge::AndroidBridge;
 
-    /// What a call to Android takes. It stays as long as the process runs,
-    /// unlike the context of Tauri, and threads of Rust would not find the
-    /// class by its name.
-    #[derive(Debug)]
-    struct Bridge {
-        vm: JavaVM,
-        context: GlobalRef,
-        class: GlobalRef,
-    }
+    static BRIDGE: AndroidBridge = AndroidBridge::new();
 
     /// Without this, nothing rings or shows. `reminders` is the Kotlin object.
     pub fn install_context(
@@ -42,14 +32,7 @@ pub mod android {
         reminders: &JObject<'_>,
         context: &JObject<'_>,
     ) -> Result<()> {
-        let bridge = Bridge {
-            vm: env.get_java_vm()?,
-            context: env.new_global_ref(context)?,
-            class: env.new_global_ref(env.get_object_class(reminders)?)?,
-        };
-        // The one from before is as good.
-        let _ = BRIDGE.set(bridge);
-        Ok(())
+        BRIDGE.connect(env, reminders, context)
     }
 
     #[derive(Debug, Default)]
@@ -61,7 +44,7 @@ pub mod android {
         }
 
         fn cancel(&self) {
-            call(|env, class, context| {
+            BRIDGE.call(|env, class, context| {
                 let context = JValue::Object(context);
                 env.call_static_method(
                     class,
@@ -88,9 +71,15 @@ pub mod android {
         }
 
         fn show(&self, content: &NotificationContent) -> bool {
-            let is_quiet = content.channel == NotificationChannel::MorningSummary;
-            let is_shown = call(|env, class, context| {
+            // The names are the ones in `Reminders.kt`.
+            let channel = match content.channel {
+                NotificationChannel::Reminders => "reminders",
+                NotificationChannel::MorningSummary => "morning_summary",
+                NotificationChannel::Updates => "updates",
+            };
+            let is_shown = BRIDGE.call(|env, class, context| {
                 let texts = [
+                    channel,
                     &content.tag,
                     content.channel_name,
                     content.lock_screen_text,
@@ -101,13 +90,14 @@ pub mod android {
                 for text in texts {
                     strings.push(env.new_string(text)?);
                 }
-                let mut values = vec![JValue::Object(context), JValue::from(is_quiet)];
+                let mut values = vec![JValue::Object(context)];
                 values.extend(strings.iter().map(|text| JValue::Object(text)));
                 env.call_static_method(
                     class,
                     "show",
-                    "(Landroid/content/Context;ZLjava/lang/String;Ljava/lang/String;\
-                     Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Z",
+                    "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;\
+                     Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;\
+                     Ljava/lang/String;)Z",
                     &values,
                 )?
                 .z()
@@ -116,7 +106,7 @@ pub mod android {
         }
 
         fn hide_all(&self) {
-            call(|env, class, context| {
+            BRIDGE.call(|env, class, context| {
                 let context = JValue::Object(context);
                 env.call_static_method(
                     class,
@@ -129,7 +119,7 @@ pub mod android {
         }
 
         fn read_language(&self) -> String {
-            let language = call(|env, class, _| {
+            let language = BRIDGE.call(|env, class, _| {
                 let language =
                     env.call_static_method(class, "readLanguage", "()Ljava/lang/String;", &[])?;
                 let language = JString::from(language.l()?);
@@ -140,7 +130,7 @@ pub mod android {
     }
 
     fn set_alarm(at: Timestamp, is_test: bool) {
-        call(|env, class, context| {
+        BRIDGE.call(|env, class, context| {
             env.call_static_method(
                 class,
                 "setAlarm",
@@ -157,7 +147,7 @@ pub mod android {
 
     /// The numbers are the ones in `Reminders.kt`.
     fn find_access(method: &str) -> NotificationAccess {
-        let access = call(|env, class, context| {
+        let access = BRIDGE.call(|env, class, context| {
             let context = JValue::Object(context);
             env.call_static_method(class, method, "(Landroid/content/Context;)I", &[context])?
                 .i()
@@ -167,27 +157,6 @@ pub mod android {
             Some(1) => NotificationAccess::Inexact,
             _ => NotificationAccess::NotAllowed,
         }
-    }
-
-    /// Calls the Kotlin class. If Android refuses, the reason is in its log.
-    fn call<T>(
-        run: impl FnOnce(&mut JNIEnv<'_>, &JClass<'_>, &JObject<'_>) -> Result<T>,
-    ) -> Option<T> {
-        let bridge = BRIDGE.get()?;
-        let mut env = bridge.vm.attach_current_thread().ok()?;
-        let result = env.with_local_frame(32, |env| {
-            run(
-                env,
-                <&JClass<'_>>::from(bridge.class.as_obj()),
-                bridge.context.as_obj(),
-            )
-        });
-        if result.is_err() {
-            // Otherwise the next call ends the app.
-            let _ = env.exception_describe();
-            let _ = env.exception_clear();
-        }
-        result.ok()
     }
 }
 
@@ -292,7 +261,7 @@ mod desktop {
             };
             let sound = match content.channel {
                 NotificationChannel::Reminders => Some(Sound::Reminder),
-                NotificationChannel::MorningSummary => None,
+                NotificationChannel::MorningSummary | NotificationChannel::Updates => None,
             };
             let shown = Toast::new(app_id)
                 .title(&content.title)
