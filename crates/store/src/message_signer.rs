@@ -16,7 +16,10 @@ use mentalibra_core::{
     wake_endpoint_codec::WakeEndpointCodec,
 };
 
-use crate::keys::{DeviceSecrets, Secret};
+use crate::{
+    backup::{BackupPartKind, SignedPart},
+    keys::{DeviceSecrets, Secret},
+};
 
 /// Each kind of message starts differently, so that a signature is worth
 /// nothing anywhere else.
@@ -25,6 +28,8 @@ const CONSENT_CONTEXT: &[u8] = b"mentalibra/join-consent/1";
 
 const KEY_UPDATE_CONTEXT: &[u8] = b"mentalibra/family-key/1";
 const WAKE_ENDPOINT_CONTEXT: &[u8] = b"mentalibra/wake-endpoint/1";
+const FAMILY_BACKUP_CONTEXT: &[u8] = b"mentalibra/family-backup/1";
+const PRIVATE_BACKUP_CONTEXT: &[u8] = b"mentalibra/private-backup/1";
 
 /// The entry is malformed, or a signature in it does not fit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -143,6 +148,17 @@ impl MessageSigner {
         is_signed_by(&public_keys.endpoint, CONSENT_CONTEXT, &bytes, consent)
     }
 
+    /// Signs a part of a backup that this device makes.
+    pub fn sign_part(kind: BackupPartKind, bytes: Vec<u8>, endpoint_secret: &Secret) -> SignedPart {
+        let signature = sign(part_context(kind), &bytes, endpoint_secret);
+        SignedPart { bytes, signature }
+    }
+
+    /// Whether the device with this endpoint key made the part.
+    pub fn verify_part(kind: BackupPartKind, part: &SignedPart, endpoint: &[u8; 32]) -> bool {
+        is_signed_by(endpoint, part_context(kind), &part.bytes, &part.signature)
+    }
+
     /// Checks every entry of a whole log. One that lacks an entry is refused:
     /// it could be the one that removed a device.
     pub fn verify_log(
@@ -164,6 +180,13 @@ impl MessageSigner {
         } else {
             Err(InvalidEntry)
         }
+    }
+}
+
+const fn part_context(kind: BackupPartKind) -> &'static [u8] {
+    match kind {
+        BackupPartKind::Family => FAMILY_BACKUP_CONTEXT,
+        BackupPartKind::Private => PRIVATE_BACKUP_CONTEXT,
     }
 }
 

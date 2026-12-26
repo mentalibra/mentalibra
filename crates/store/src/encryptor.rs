@@ -5,6 +5,8 @@ use zeroize::Zeroizing;
 
 use crate::{
     aead,
+    backup::{BackupKey, PartHeader, SealedPart},
+    backup_codec::BackupCodec,
     keys::{AreaKey, EncryptedArea, MasterKey, ProtectedBlob},
 };
 
@@ -13,6 +15,7 @@ const FORMAT: u8 = 1;
 
 const KEYRING_CONTEXT: &[u8] = b"mentalibra keyring 1";
 const AREA_CONTEXT: &[u8] = b"mentalibra area 1";
+const PART_CONTEXT: &[u8] = b"mentalibra backup part 1";
 
 /// Encrypts and decrypts bytes.
 #[derive(Debug)]
@@ -66,6 +69,27 @@ impl Encryptor {
         aead::open(&key.secret, &header, &area.nonce, &area.ciphertext)
             .ok_or(StoreProblem::AreaDamaged(key.area_id))
     }
+
+    /// Encrypts one part of a backup and binds it to its header.
+    pub fn encrypt_part(key: &BackupKey, header: PartHeader, bytes: &[u8]) -> SealedPart {
+        let (nonce, ciphertext) = aead::seal(&key.0, &part_header(&header), bytes);
+        SealedPart {
+            header,
+            nonce,
+            ciphertext,
+        }
+    }
+
+    /// Opens what [`Encryptor::encrypt_part`] encrypted. `None` if anything
+    /// in it was altered.
+    pub fn decrypt_part(key: &BackupKey, part: &SealedPart) -> Option<Zeroizing<Vec<u8>>> {
+        let header = part_header(&part.header);
+        aead::open(&key.0, &header, &part.nonce, &part.ciphertext)
+    }
+}
+
+fn part_header(header: &PartHeader) -> Vec<u8> {
+    [PART_CONTEXT, &BackupCodec::encode_header(header)].concat()
 }
 
 fn keyring_header(format: u8) -> Vec<u8> {

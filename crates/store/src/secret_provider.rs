@@ -10,6 +10,7 @@ use mentalibra_core::{
     number_comparison::ComparisonNonce,
 };
 
+use crate::backup::{BackupId, BackupKey};
 use crate::keys::{
     AreaKey, DeviceSecrets, HouseholdInvitationSecret, NewHouseholdKeys, PinParameters, Secret,
     VaultSecrets,
@@ -69,6 +70,16 @@ impl SecretProvider {
             version,
             ..draw_area_key(area_id)
         }
+    }
+
+    /// The key for one part of one backup.
+    pub fn draw_backup_key() -> BackupKey {
+        BackupKey(Secret::new(draw_bytes()))
+    }
+
+    /// Names a backup.
+    pub fn draw_backup_id() -> BackupId {
+        BackupId(draw_bytes())
     }
 
     /// The key of a private area that does not exist yet.

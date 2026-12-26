@@ -3,7 +3,7 @@
 use ed25519_dalek::SigningKey;
 use hkdf::Hkdf;
 use mentalibra_core::{
-    device_log::{HouseholdAccess, LogSheet},
+    device_log::{EntryId, HouseholdAccess, LogSheet},
     household::{AreaId, DeviceId, RecoveryCode, SheetId},
 };
 use sha2::Sha256;
@@ -12,6 +12,7 @@ use zeroize::Zeroizing;
 
 use crate::{
     aead::{self, NONCE_LENGTH},
+    backup::{BackupKey, BackupPartKind, PartHeader, WrappedBackupKey},
     keys::{
         AreaKey, DeviceKeys, Keyring, PinAttemptRecord, PinKey, PinParameters, PinWrappedKey,
         ProofKey, Secret, VaultSecrets, VaultWrap, WrappedKey,
@@ -23,6 +24,8 @@ const PIN_CONTEXT: &[u8] = b"mentalibra pin wrap 1";
 const VAULT_CONTEXT: &[u8] = b"mentalibra vault wrap 1";
 const DEVICE_CONTEXT: &[u8] = b"mentalibra device wrap 1";
 const RECOVERY_SEALING_CONTEXT: &[u8] = b"mentalibra recovery sealing 1";
+const BACKUP_CONTEXT: &[u8] = b"mentalibra backup key 1";
+const HOUSEHOLD_SEAL_CONTEXT: &[u8] = b"mentalibra household seal 1";
 const PROOF_CONTEXT: &[u8] = b"mentalibra recovery proof 1";
 
 /// The app PIN does not open the personal key.
@@ -149,7 +152,8 @@ impl KeyWrapper {
         if require_contribution && !shared.was_contributory() {
             return None;
         }
-        let wrapping_key = derive_wrapping_key(&shared, &ephemeral_public, &recipient);
+        let wrapping_key =
+            derive_wrapping_key(DEVICE_CONTEXT, &shared, &ephemeral_public, &recipient);
         let header = header(DEVICE_CONTEXT, key.area_id, key.version);
         let (nonce, ciphertext) = aead::seal(&wrapping_key, &header, key.secret.expose());
         Some(WrappedKey {
@@ -169,6 +173,7 @@ impl KeyWrapper {
         let sealing_secret = StaticSecret::from(*sealing_secret.expose());
         let ephemeral_public = PublicKey::from(wrapped.ephemeral_public);
         let wrapping_key = derive_wrapping_key(
+            DEVICE_CONTEXT,
             &sealing_secret.diffie_hellman(&ephemeral_public),
             &ephemeral_public,
             &PublicKey::from(&sealing_secret),
@@ -228,6 +233,73 @@ impl KeyWrapper {
         let sealing_secret = derive_sealing_secret(code, &sheet.salt);
         Self::unwrap_with_device(wrapped, &sealing_secret).map_err(|_| WrongCode)
     }
+
+    /// Wraps the key of a part of a backup for whoever holds the sheet. `None`
+    /// if the public key of the sheet would protect nothing.
+    pub fn wrap_backup_key(
+        key: &BackupKey,
+        kind: BackupPartKind,
+        sheet: &LogSheet,
+    ) -> Option<PartHeader> {
+        let recipient = PublicKey::from(sheet.sealing_public_key);
+        let ephemeral = StaticSecret::from(draw_bytes::<32>());
+        let ephemeral_public = PublicKey::from(&ephemeral);
+        let shared = ephemeral.diffie_hellman(&recipient);
+        if !shared.was_contributory() {
+            return None;
+        }
+        let wrapping_key =
+            derive_wrapping_key(BACKUP_CONTEXT, &shared, &ephemeral_public, &recipient);
+        let header = backup_header(kind, sheet.sheet_id);
+        let (nonce, ciphertext) = aead::seal(&wrapping_key, &header, key.0.expose());
+        Some(PartHeader {
+            kind,
+            sheet_id: sheet.sheet_id,
+            salt: sheet.salt,
+            wrapped_key: WrappedBackupKey {
+                ephemeral_public: ephemeral_public.to_bytes(),
+                nonce,
+                ciphertext,
+            },
+        })
+    }
+
+    /// Opens a key wrapped by [`KeyWrapper::wrap_backup_key`].
+    pub fn unwrap_backup_key(
+        code: &RecoveryCode,
+        header: &PartHeader,
+    ) -> Result<BackupKey, WrongCode> {
+        let sealing_secret = derive_sealing_secret(code, &header.salt);
+        let sealing_secret = StaticSecret::from(*sealing_secret.expose());
+        let wrapped = &header.wrapped_key;
+        let ephemeral_public = PublicKey::from(wrapped.ephemeral_public);
+        let wrapping_key = derive_wrapping_key(
+            BACKUP_CONTEXT,
+            &sealing_secret.diffie_hellman(&ephemeral_public),
+            &ephemeral_public,
+            &PublicKey::from(&sealing_secret),
+        );
+        let bound = backup_header(header.kind, header.sheet_id);
+        open_secret(&wrapping_key, &bound, &wrapped.nonce, &wrapped.ciphertext)
+            .map(BackupKey)
+            .ok_or(WrongCode)
+    }
+
+    /// Proves that whoever knows the code meant this household. Nobody else
+    /// can make or check it.
+    pub fn seal_household(code: &RecoveryCode, household_anchor: EntryId) -> [u8; 32] {
+        let context = [HOUSEHOLD_SEAL_CONTEXT, &household_anchor.0].concat();
+        *derive_from_code(code, None, &context).expose()
+    }
+}
+
+/// Binds a wrapped backup key to its part and its sheet.
+fn backup_header(kind: BackupPartKind, sheet_id: SheetId) -> Vec<u8> {
+    let kind = match kind {
+        BackupPartKind::Family => 0,
+        BackupPartKind::Private => 1,
+    };
+    [BACKUP_CONTEXT, &[kind], &sheet_id.to_bytes()].concat()
 }
 
 fn wrap_with_pin(context: &[u8], pin_key: &PinKey, key: &AreaKey) -> PinWrappedKey {
@@ -282,16 +354,12 @@ fn derive_proof_public_key(code: &RecoveryCode) -> [u8; 32] {
 
 /// The key both sides compute, bound to the two public keys involved.
 fn derive_wrapping_key(
+    context: &[u8],
     shared: &SharedSecret,
     ephemeral_public: &PublicKey,
     recipient: &PublicKey,
 ) -> Secret {
-    let info = [
-        DEVICE_CONTEXT,
-        ephemeral_public.as_bytes(),
-        recipient.as_bytes(),
-    ]
-    .concat();
+    let info = [context, ephemeral_public.as_bytes(), recipient.as_bytes()].concat();
     let mut key = Zeroizing::new([0; 32]);
     Hkdf::<Sha256>::new(None, shared.as_bytes())
         .expand(&info, key.as_mut())
