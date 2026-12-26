@@ -6,6 +6,7 @@ import android.net.Network
 import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequest
 import androidx.work.PeriodicWorkRequest
 import androidx.work.WorkManager
 import java.util.concurrent.TimeUnit
@@ -50,6 +51,12 @@ object BackgroundSync {
     manager.enqueueUniquePeriodicWork("sync", ExistingPeriodicWorkPolicy.KEEP, request)
     manager.enqueueUniquePeriodicWork("reminders", ExistingPeriodicWorkPolicy.KEEP, check)
     manager.enqueueUniquePeriodicWork("updates", ExistingPeriodicWorkPolicy.KEEP, update)
+  }
+
+  /** Android has just replaced the app. Tells about it soon, also offline. */
+  fun announceUpdate(context: Context) {
+    val request = OneTimeWorkRequest.from(UpdateWorker::class.java)
+    WorkManager.getInstance(context).enqueue(request)
   }
 
   /** Only once the app has started: before that, Rust has nothing to check. */

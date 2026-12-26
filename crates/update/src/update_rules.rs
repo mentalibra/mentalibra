@@ -115,6 +115,23 @@ impl UpdateRules {
         }
     }
 
+    /// A release that waits for the next start and was not mentioned yet.
+    pub fn find_unannounced<'a>(build: &AppBuild, record: &'a UpdateRecord) -> Option<&'a Release> {
+        Self::find_release(build, record).filter(|release| {
+            record.is_ready
+                && record.preferences.is_automatic
+                && record.announced_version.as_ref() != Some(&release.version)
+        })
+    }
+
+    /// Whether this version was installed while nobody could see it. On
+    /// Windows somebody has just opened the app and sees the installer.
+    pub fn is_news(build: &AppBuild, record: &UpdateRecord) -> bool {
+        build.platform == Platform::Android
+            && record.is_unattended
+            && record.attempted_version.as_ref() == Some(&build.version)
+    }
+
     pub fn find_status(build: &AppBuild, record: &UpdateRecord, now: Timestamp) -> UpdateStatus {
         UpdateStatus {
             running_version: build.version.clone(),
@@ -251,6 +268,43 @@ mod tests {
         assert!(!is_due(&waiting(HOUR, false), Connection::Metered));
         assert!(!is_due(&waiting(HOUR, true), Connection::Unmetered));
         assert!(!is_due(&checked(HOUR), Connection::Unmetered));
+    }
+
+    #[test]
+    fn mentions_a_ready_release_once() {
+        let find = |record: &UpdateRecord| {
+            UpdateRules::find_unannounced(&running_build(), record).cloned()
+        };
+        assert_eq!(find(&ready(NEW)), Some(release(NEW)));
+        assert_eq!(find(&found(NEW)), None);
+        assert_eq!(find(&ready(RUNNING)), None);
+        let mut record = ready(NEW);
+        record.announced_version = Some(OLD.into());
+        assert_eq!(find(&record), Some(release(NEW)));
+        record.announced_version = Some(NEW.into());
+        assert_eq!(find(&record), None);
+        let mut record = ready(NEW);
+        record.preferences.is_automatic = false;
+        assert_eq!(find(&record), None);
+    }
+
+    #[test]
+    fn mentions_what_was_installed_while_nobody_looked() {
+        let record = |version: &str, is_unattended| UpdateRecord {
+            attempted_version: Some(version.into()),
+            is_unattended,
+            ..fresh_record()
+        };
+        let on = |platform| AppBuild {
+            platform,
+            ..running_build()
+        };
+        let android = on(Platform::Android);
+        assert!(UpdateRules::is_news(&android, &record(RUNNING, true)));
+        assert!(!UpdateRules::is_news(&android, &record(RUNNING, false)));
+        assert!(!UpdateRules::is_news(&android, &record(NEW, true)));
+        let windows = on(Platform::Windows);
+        assert!(!UpdateRules::is_news(&windows, &record(RUNNING, true)));
     }
 
     fn age(offered: &Release) -> ReleaseAge {

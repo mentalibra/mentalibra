@@ -111,6 +111,7 @@ impl AppUpdates {
         // The app may end before the installer returns, so this comes first.
         let attempt = self.files.change_record(|record| {
             record.attempted_version = Some(release.version);
+            record.is_unattended = !may_ask;
             record.is_installing = true;
             record.problem = None;
         });

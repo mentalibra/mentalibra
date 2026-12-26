@@ -241,8 +241,10 @@ mod desktop {
             .spawn(move || {
                 thread::sleep(FIRST_PAUSE);
                 loop {
-                    if super::shared_updates(&app).look_for_update() == LookOutcome::Ready {
+                    let updates = super::shared_updates(&app);
+                    if updates.look_for_update() == LookOutcome::Ready {
                         announce_update();
+                        updates.announce_update();
                     }
                     thread::sleep(PAUSE);
                 }

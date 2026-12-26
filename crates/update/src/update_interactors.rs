@@ -17,8 +17,8 @@ use crate::{
     installer_provider::InstallerProvider,
     release::{AppBuild, Release},
     update::{
-        FinishOutcome, InstallOutcome, InstallWay, LookOutcome, UpdatePreferences, UpdateProblem,
-        UpdateProgress, UpdateStatus,
+        FinishOutcome, InstallOutcome, InstallWay, LookOutcome, UpdateNews, UpdatePreferences,
+        UpdateProblem, UpdateProgress, UpdateStatus,
     },
     update_notice_factory::UpdateNoticeFactory,
     update_rules::UpdateRules,
@@ -99,6 +99,18 @@ impl UpdateInteractors {
         self.look_at(ClockProvider::read_clock())
     }
 
+    /// Tells once about an update that the next start will install.
+    pub fn announce_update(&self) -> FinishOutcome {
+        let Some(_busy) = self.try_to_start() else {
+            return FinishOutcome::Nothing;
+        };
+        let record = self.updates.files.read_record();
+        match UpdateRules::find_unannounced(&self.build.read_build(), &record) {
+            Some(release) => self.announce(release, UpdateNews::ReadyForNextStart),
+            None => FinishOutcome::Nothing,
+        }
+    }
+
     /// Installs what is ready, or tells about it. To be called while nobody
     /// uses the app.
     pub fn finish_update(&self) -> FinishOutcome {
@@ -106,6 +118,7 @@ impl UpdateInteractors {
             return FinishOutcome::Nothing;
         };
         let build = self.build.read_build();
+        self.announce_installed(&build);
         self.updates.note_failed_installation(&build);
         self.updates.clean_up(&build);
         let record = self.updates.files.read_record();
@@ -114,20 +127,21 @@ impl UpdateInteractors {
                 match self.updates.install(&build, &*self.installer, false) {
                     InstallOutcome::Installing => FinishOutcome::Installing,
                     InstallOutcome::Asking => FinishOutcome::Asked,
-                    InstallOutcome::NotAllowed | InstallOutcome::NeedsAnswer => self.ask(&release),
+                    InstallOutcome::NotAllowed | InstallOutcome::NeedsAnswer => {
+                        self.announce(&release, UpdateNews::Waiting)
+                    }
                     InstallOutcome::OpenTwice => FinishOutcome::Nothing,
                     InstallOutcome::Failed(problem) => FinishOutcome::Failed(problem),
                 }
             }
-            InstallWay::Ask(release) => self.ask(&release),
+            InstallWay::Ask(release) => self.announce(&release, UpdateNews::Waiting),
             InstallWay::Nothing => FinishOutcome::Nothing,
         }
     }
 
     /// Only a notification that was seen counts.
-    fn ask(&self, release: &Release) -> FinishOutcome {
-        let notice = UpdateNoticeFactory::create(&self.notifications.read_language());
-        if !self.notifications.show(&notice) {
+    fn announce(&self, release: &Release, news: UpdateNews) -> FinishOutcome {
+        if !self.show(news) {
             return FinishOutcome::Nothing;
         }
         let version = release.version.clone();
@@ -136,6 +150,25 @@ impl UpdateInteractors {
             .files
             .change_record(|record| record.announced_version = Some(version));
         FinishOutcome::Asked
+    }
+
+    /// Tells once that this version came while nobody looked.
+    fn announce_installed(&self, build: &AppBuild) {
+        let files = &self.updates.files;
+        if !UpdateRules::is_news(build, &files.read_record()) {
+            return;
+        }
+        let noted = files.change_record(|record| record.is_unattended = false);
+        // Better never than every hour.
+        if noted.is_ok() {
+            self.show(UpdateNews::Installed);
+        }
+    }
+
+    fn show(&self, news: UpdateNews) -> bool {
+        let language = self.notifications.read_language();
+        let notice = UpdateNoticeFactory::create(news, &language);
+        self.notifications.show(&notice)
     }
 
     /// Downloads whatever is missing.
@@ -272,6 +305,19 @@ mod tests {
             self.interactors.show_update_status().progress
         }
 
+        /// The lines of all notifications.
+        fn shown(&self) -> Vec<String> {
+            let shown = self.device.shown.lock().unwrap();
+            shown.iter().map(|notice| notice.lines.concat()).collect()
+        }
+
+        fn run_version(&mut self, version: &str) {
+            self.interactors.build = Arc::new(TestBuild(AppBuild {
+                version: version.into(),
+                ..running_build()
+            }));
+        }
+
         fn installed(&self) -> Vec<(Vec<u8>, bool)> {
             let installed = self.device.installed.lock().unwrap();
             installed
@@ -405,6 +451,57 @@ mod tests {
             UpdateProgress::Failed(UpdateProblem::NotInstalled)
         );
         assert_eq!(fixture.installed().len(), 1);
+    }
+
+    #[test]
+    fn announces_what_the_next_start_installs() {
+        let fixture = Fixture::new();
+        fixture.publish(NEW);
+        assert_eq!(
+            fixture.interactors.announce_update(),
+            FinishOutcome::Nothing
+        );
+        fixture.interactors.look_for_update();
+        assert_eq!(fixture.interactors.announce_update(), FinishOutcome::Asked);
+        assert_eq!(
+            fixture.interactors.announce_update(),
+            FinishOutcome::Nothing
+        );
+        assert_eq!(
+            fixture.shown(),
+            ["Sie wird beim nächsten Start der App installiert."]
+        );
+        // The announcement does not keep the next start from installing it.
+        assert_eq!(
+            fixture.interactors.finish_update(),
+            FinishOutcome::Installing
+        );
+    }
+
+    #[test]
+    fn tells_once_that_it_was_updated_while_nobody_looked() {
+        let mut fixture = Fixture::new();
+        fixture.publish(NEW);
+        fixture.interactors.look_for_update();
+        fixture.interactors.finish_update();
+        assert!(fixture.shown().is_empty());
+        fixture.run_version(NEW);
+        // This comes first in the background and forgets the release.
+        fixture.interactors.look_at(at(i64::MAX));
+        fixture.interactors.finish_update();
+        fixture.interactors.finish_update();
+        assert_eq!(fixture.shown(), ["Die neue Version ist einsatzbereit."]);
+    }
+
+    #[test]
+    fn says_nothing_to_whoever_has_installed_it() {
+        let mut fixture = Fixture::new();
+        fixture.publish(NEW);
+        fixture.interactors.look_for_update();
+        fixture.interactors.install_update();
+        fixture.run_version(NEW);
+        fixture.interactors.finish_update();
+        assert!(fixture.shown().is_empty());
     }
 
     /// Whoever says no has not run into a problem.
@@ -565,7 +662,10 @@ mod tests {
         assert_eq!(fixture.interactors.finish_update(), FinishOutcome::Nothing);
         let shown = fixture.device.shown.lock().unwrap();
         assert_eq!(shown.len(), 2);
-        assert_eq!(shown[1], UpdateNoticeFactory::create("de"));
+        assert_eq!(
+            shown[1],
+            UpdateNoticeFactory::create(UpdateNews::Waiting, "de")
+        );
         assert_eq!(fixture.installed(), []);
     }
 

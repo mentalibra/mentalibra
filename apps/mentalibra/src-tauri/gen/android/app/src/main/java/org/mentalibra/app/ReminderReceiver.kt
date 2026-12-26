@@ -24,6 +24,7 @@ class ReminderReceiver : BroadcastReceiver() {
           else -> {
             // After an update there may be other jobs than before.
             BackgroundSync.schedule(app)
+            if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) BackgroundSync.announceUpdate(app)
             Reminders.plan(app)
           }
         }

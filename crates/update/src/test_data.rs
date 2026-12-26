@@ -84,6 +84,7 @@ pub fn fresh_record() -> UpdateRecord {
         is_ready: false,
         announced_version: None,
         attempted_version: None,
+        is_unattended: false,
         is_installing: false,
         problem: None,
     }

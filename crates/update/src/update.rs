@@ -41,6 +41,8 @@ pub struct UpdateRecord {
     pub announced_version: Option<String>,
     /// An installation that fails must not start again and again by itself.
     pub attempted_version: Option<String>,
+    /// Nobody was there when `attempted_version` was installed.
+    pub is_unattended: bool,
     /// The system has taken over. If this app still runs later, it did not
     /// work.
     pub is_installing: bool,
@@ -106,6 +108,17 @@ pub enum InstallOutcome {
     /// Another window of the app would be ended in the middle of its work.
     OpenTwice,
     Failed(UpdateProblem),
+}
+
+/// What there is to say about an update.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateNews {
+    /// Somebody has to install it.
+    Waiting,
+    /// The next start of the app installs it.
+    ReadyForNextStart,
+    /// It runs already.
+    Installed,
 }
 
 /// What a run in the background has come to.
