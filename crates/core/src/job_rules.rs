@@ -562,7 +562,7 @@ mod tests {
         clock_error: i64,
         is_on: bool,
         working: Option<(DueJob, JobClaim)>,
-        status_count: usize,
+        change_count: usize,
     }
 
     impl TestDevice {
@@ -581,6 +581,8 @@ mod tests {
             };
             self.area = change(area);
             self.area.document.commit();
+            self.change_count += 1;
+            assert!(self.change_count < 150, "nothing changes every minute");
         }
 
         /// Takes the job if it is this device's turn.
@@ -591,8 +593,6 @@ mod tests {
             let stored = JobDocumentMapper::list_statuses(&self.area);
             if JobRules::is_outdated(&status, &stored, FAMILY) {
                 self.change(|area| JobDocumentMapper::write_status(area, &status));
-                self.status_count += 1;
-                assert!(self.status_count < 20, "not every minute");
             }
             let due = JobRules::select_due(
                 JobDocumentMapper::list(&self.area),
@@ -649,7 +649,7 @@ mod tests {
                 clock_error: 0,
                 is_on: true,
                 working: None,
-                status_count: 0,
+                change_count: 0,
             })
             .collect()
     }
@@ -756,6 +756,9 @@ mod tests {
     #[test]
     fn a_night_with_four_devices_has_no_long_gap() {
         let mut home = devices(&[COMPUTER, COMPUTER, PHONE, PHONE]);
+        // Otherwise it is up to chance which computer begins.
+        home[0].request(NOON);
+        sync_all(&mut home);
         let (longest, finished) = run_night(&mut home, |home, minute| {
             // In the middle of a run, never to come back.
             if minute == 120 {
