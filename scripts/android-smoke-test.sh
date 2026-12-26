@@ -65,18 +65,22 @@ wait_for_marker() {
   return 1
 }
 
+close_app() {
+  adb shell input keyevent KEYCODE_HOME
+  sleep 5
+  adb shell am kill "$pkg"
+  for _ in $(seq 20); do
+    if ! adb shell pidof "$pkg" > /dev/null; then return 0; fi
+    sleep 1
+  done
+  fail "The app could not be closed."
+}
+
 wait_for_marker 60 || fail "The first sync did not run while the app was open."
 
 adb root
 adb wait-for-device
-adb shell input keyevent KEYCODE_HOME
-sleep 5
-adb shell am kill "$pkg"
-for _ in $(seq 20); do
-  if ! adb shell pidof "$pkg" > /dev/null; then break; fi
-  sleep 1
-done
-if adb shell pidof "$pkg" > /dev/null; then fail "The app could not be closed."; fi
+close_app
 
 # Android runs the job at most every 15 minutes, so move the clock.
 adb logcat -c
@@ -100,3 +104,24 @@ fi
 grep -q "mentalibra:start-screen-rendered" "$out/background-logcat.txt" \
   || fail "The start screen did not render after a sync in the background."
 echo "The regular sync runs while the app is closed."
+
+# A reminder must also come while the app is closed (ADR 0015). The receiver
+# belongs to the app alone, so only root may play the alarm here.
+marker="mentalibra:alarm-rang shown=true"
+adb shell pm grant "$pkg" android.permission.POST_NOTIFICATIONS || true
+close_app
+adb logcat -c
+adb shell am broadcast --include-stopped-packages \
+  -a "$pkg.TEST_REMINDER" -n "$pkg/.ReminderReceiver"
+wait_for_marker 60 || fail "The alarm did not ring while the app was closed."
+adb shell dumpsys notification --noredact > "$out/notifications.txt"
+grep -q "NotificationRecord.*pkg=$pkg" "$out/notifications.txt" \
+  || fail "The reminder rang but shows no notification."
+# Without a household nothing is due, and the app must get along with that.
+marker="mentalibra:alarm-rang shown=false"
+adb shell am broadcast -a "$pkg.REMIND" -n "$pkg/.ReminderReceiver"
+wait_for_marker 60 || fail "The alarm did not ring without a household."
+if grep -q "FATAL EXCEPTION" "$out/background-logcat.txt"; then
+  fail "The app crashed when the alarm rang."
+fi
+echo "Reminders come while the app is closed."

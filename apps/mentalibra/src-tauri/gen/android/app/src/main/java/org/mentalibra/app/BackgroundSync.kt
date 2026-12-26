@@ -19,6 +19,9 @@ object BackgroundSync {
   /** The shortest pause that Android allows. */
   private const val PAUSE_MINUTES = 15L
 
+  /** In case Android has lost the alarm. Needs no network. */
+  private const val CHECK_HOURS = 1L
+
   private var hasContext = false
   private var hasActivity = false
   private var isWatching = false
@@ -32,8 +35,12 @@ object BackgroundSync {
       .Builder(SyncWorker::class.java, PAUSE_MINUTES, TimeUnit.MINUTES)
       .setConstraints(online)
       .build()
-    WorkManager.getInstance(context)
-      .enqueueUniquePeriodicWork("sync", ExistingPeriodicWorkPolicy.KEEP, request)
+    val check = PeriodicWorkRequest
+      .Builder(ReminderWorker::class.java, CHECK_HOURS, TimeUnit.HOURS)
+      .build()
+    val manager = WorkManager.getInstance(context)
+    manager.enqueueUniquePeriodicWork("sync", ExistingPeriodicWorkPolicy.KEEP, request)
+    manager.enqueueUniquePeriodicWork("reminders", ExistingPeriodicWorkPolicy.KEEP, check)
   }
 
   /** Only once the app has started: before that, Rust has nothing to check. */
@@ -49,9 +56,27 @@ object BackgroundSync {
 
   /** Returns whether this device has a household. */
   fun run(context: Context): Boolean {
-    System.loadLibrary("mentalibra_app_lib")
-    prepareContext(context.applicationContext)
+    prepare(context)
     return syncOnce(context.dataDir.absolutePath)
+  }
+
+  /** Call before anything in Rust, unless the app is open anyway. */
+  fun prepare(context: Context) {
+    Reminders.prepare(context)
+    prepareContext(context.applicationContext)
+  }
+
+  /**
+   * Tauri installs its own context and refuses to replace another one. In
+   * between there is none, so everything that takes a moment only waits. A
+   * sync takes too long for that.
+   */
+  @Synchronized
+  fun startActivity(context: Context, start: () -> Unit) {
+    makeRoomForActivity()
+    start()
+    Reminders.prepare(context)
+    resumeWork()
   }
 
   @Synchronized
@@ -61,9 +86,7 @@ object BackgroundSync {
     hasContext = true
   }
 
-  /** Call before Tauri starts: it installs its own context. */
-  @Synchronized
-  fun makeRoomForActivity() {
+  private fun makeRoomForActivity() {
     hasActivity = true
     if (hasContext) releaseContext()
     hasContext = false
@@ -71,6 +94,7 @@ object BackgroundSync {
 
   private external fun installContext(context: Context)
   private external fun releaseContext()
+  private external fun resumeWork()
   private external fun syncOnce(dataFolder: String): Boolean
   private external fun checkNetwork()
 }

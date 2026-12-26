@@ -20,6 +20,10 @@ export function mayLeave(leaving: Leaving): boolean {
   return true;
 }
 
+/** Whether nothing typed is lost if the page changes without a question. */
+export const hasNothingToLose = (leaving: Leaving): boolean =>
+  !leaving.form?.hasChanges();
+
 /** Whether "back" may change the page now. It closes an open form first. */
 export function mayGoBack(leaving: Leaving): boolean {
   const form = leaving.form;

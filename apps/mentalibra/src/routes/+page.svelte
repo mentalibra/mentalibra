@@ -2,7 +2,7 @@
   import { onBackButtonPress } from "@tauri-apps/api/app";
   import CalendarPage from "#lib/calendar/CalendarPage.svelte";
   import AppFrame from "#lib/frame/AppFrame.svelte";
-  import { mayGoBack, mayLeave } from "#lib/frame/leaving.ts";
+  import { hasNothingToLose, mayGoBack, mayLeave } from "#lib/frame/leaving.ts";
   import MorePage from "#lib/frame/MorePage.svelte";
   import { pageBefore, type FramedPageName } from "#lib/frame/navigation.ts";
   import { leaving } from "#lib/frame/open-form.svelte.ts";
@@ -30,6 +30,8 @@
   import { VAULT_IDLE_MILLIS } from "#lib/household/vault.ts";
   import ListsPage from "#lib/lists/ListsPage.svelte";
   import type { ListKey } from "#lib/lists/lists.ts";
+  import { onReminderOpened } from "#lib/settings/settings.ts";
+  import SettingsPage from "#lib/settings/SettingsPage.svelte";
   import type { TaskFilter } from "#lib/tasks/tasks.ts";
   import TasksPage from "#lib/tasks/TasksPage.svelte";
   import TodayPage from "#lib/today/TodayPage.svelte";
@@ -111,6 +113,14 @@
     return () => void listening.then((stop) => stop());
   });
 
+  // While the app is locked, it opens there anyway.
+  $effect(() => {
+    const listening = onReminderOpened(() => {
+      if (hasNothingToLose(leaving)) openFramed("today");
+    });
+    return () => void listening.then((stop) => stop());
+  });
+
   // Another device brought changes, or this one fetched them.
   $effect(() => {
     const listening = onSynced((household) => {
@@ -167,6 +177,8 @@
       />
     {:else if page.name === "more"}
       <MorePage onopen={openFramed} />
+    {:else if page.name === "settings"}
+      <SettingsPage />
     {:else if page.name === "household"}
       <HouseholdPage
         household={page.household}

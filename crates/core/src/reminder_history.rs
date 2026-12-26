@@ -1,0 +1,235 @@
+//! What this device has already reminded of.
+
+use std::collections::HashMap;
+
+use crate::{
+    household::Timestamp,
+    planned_reminders::PlannedReminder,
+    reminder::{DeviceReminders, ReminderKey},
+};
+
+const HOUR: i64 = 60 * 60_000;
+
+/// An entry may arrive from another device after its time, although this one
+/// has reminded of something else since. It still counts for this long.
+const LATEST_ARRIVAL: i64 = HOUR;
+
+/// What was not shown may be allowed again soon. It stays due for a day.
+const LONGEST_REFUSAL: i64 = 24 * HOUR;
+
+/// Quiet hours move a reminder by up to a day, and somebody may set back the
+/// clock by another one.
+const LONGEST_MEMORY: i64 = 72 * HOUR;
+
+/// Tells what is new from what was shown.
+#[derive(Debug)]
+pub struct ReminderHistory;
+
+impl ReminderHistory {
+    /// For a device that knows nothing yet. Nothing before `now` counts as
+    /// missed: it would come as a surprise.
+    pub const fn begin(now: Timestamp) -> DeviceReminders {
+        DeviceReminders {
+            is_silent: false,
+            starts_at: now,
+            last_check_at: now,
+            shown: Vec::new(),
+            private_times: Vec::new(),
+        }
+    }
+
+    /// After somebody has chosen other reminders, also nothing before `now`
+    /// counts as missed.
+    pub fn restart(mut device: DeviceReminders, now: Timestamp) -> DeviceReminders {
+        device.starts_at = now;
+        device.last_check_at = now;
+        device
+    }
+
+    /// If the clock was set back since, reminders would stay out until then.
+    pub fn adjust(mut device: DeviceReminders, now: Timestamp) -> DeviceReminders {
+        device.starts_at = device.starts_at.min(now);
+        device.last_check_at = device.last_check_at.min(now);
+        device
+    }
+
+    /// Remembers that everything there was has been shown.
+    pub fn add(device: DeviceReminders, shown: &[ReminderKey], now: Timestamp) -> DeviceReminders {
+        remember(device, shown, now)
+    }
+
+    /// Remembers what was shown while the phone refused the rest.
+    pub fn add_some(
+        device: DeviceReminders,
+        shown: &[ReminderKey],
+        now: Timestamp,
+    ) -> DeviceReminders {
+        let last_check_at = device.last_check_at.max(before(now, LONGEST_REFUSAL));
+        remember(device, shown, last_check_at)
+    }
+
+    /// Leaves out what was shown. Private entries at the same time cannot be
+    /// told apart, so they are counted.
+    pub(crate) fn list_new(
+        device: &DeviceReminders,
+        planned: Vec<PlannedReminder>,
+    ) -> Vec<PlannedReminder> {
+        let start = before(device.last_check_at, LATEST_ARRIVAL).max(device.starts_at);
+        let mut shown: HashMap<ReminderKey, usize> = HashMap::new();
+        for key in &device.shown {
+            *shown.entry(*key).or_default() += 1;
+        }
+        let is_new = |planned: &PlannedReminder| match shown.get_mut(&planned.key) {
+            Some(count) if *count > 0 => {
+                *count -= 1;
+                false
+            }
+            _ => planned.at > start,
+        };
+        planned.into_iter().filter(is_new).collect()
+    }
+
+    /// Whether the morning summary with this key, planned for `at`, was not
+    /// shown yet.
+    pub(crate) fn is_new_summary(
+        device: &DeviceReminders,
+        key: &ReminderKey,
+        at: Timestamp,
+    ) -> bool {
+        at > device.starts_at && !device.shown.contains(key)
+    }
+}
+
+fn remember(
+    mut device: DeviceReminders,
+    shown: &[ReminderKey],
+    last_check_at: Timestamp,
+) -> DeviceReminders {
+    device.last_check_at = last_check_at;
+    device.shown.extend(shown);
+    let forgotten = before(last_check_at, LONGEST_MEMORY);
+    device.shown.retain(|key| key.begins > forgotten);
+    device
+}
+
+fn before(at: Timestamp, millis: i64) -> Timestamp {
+    Timestamp {
+        unix_millis: at.unix_millis.saturating_sub(millis),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::reminder::{ReminderItemKind, ReminderSubject};
+
+    const fn at(hours: i64) -> Timestamp {
+        Timestamp {
+            unix_millis: hours * HOUR,
+        }
+    }
+
+    const fn key(hours: i64, subject: ReminderSubject) -> ReminderKey {
+        ReminderKey {
+            begins: at(hours),
+            subject,
+        }
+    }
+
+    const fn private(hours: i64) -> ReminderKey {
+        key(hours, ReminderSubject::PrivateTask)
+    }
+
+    fn list_new(device: &DeviceReminders, keys: &[ReminderKey]) -> Vec<ReminderKey> {
+        let planned = keys.iter().map(|key| PlannedReminder {
+            key: *key,
+            at: key.begins,
+            kind: ReminderItemKind::Task,
+            title: None,
+            ends: None,
+        });
+        let new = ReminderHistory::list_new(device, planned.collect());
+        new.into_iter().map(|planned| planned.key).collect()
+    }
+
+    #[test]
+    fn nothing_before_the_start_was_missed() {
+        let keys = [private(9), private(10), private(11)];
+        let device = ReminderHistory::begin(at(10));
+        assert_eq!(list_new(&device, &keys), [private(11)]);
+        let mut device = ReminderHistory::begin(at(1));
+        device.is_silent = true;
+        let device = ReminderHistory::restart(device, at(10));
+        assert_eq!(list_new(&device, &keys), [private(11)]);
+        assert_eq!((device.last_check_at, device.is_silent), (at(10), true));
+    }
+
+    #[test]
+    fn a_summary_comes_once() {
+        let summary = |hours| key(hours, ReminderSubject::MorningSummary);
+        let is_new = |device: &DeviceReminders, hours| {
+            ReminderHistory::is_new_summary(device, &summary(0), at(hours))
+        };
+        let device = ReminderHistory::begin(at(10));
+        assert!(!is_new(&device, 10));
+        assert!(is_new(&device, 11));
+        let device = ReminderHistory::add(device, &[summary(24), private(0)], at(13));
+        assert!(is_new(&device, 11));
+        // Also if it is to come at another time now.
+        let device = ReminderHistory::add(device, &[summary(0)], at(13));
+        assert!(!is_new(&device, 11));
+        assert!(!is_new(&device, 14));
+    }
+
+    #[test]
+    fn what_arrives_late_counts_for_an_hour() {
+        let [shown, other] = [[1; 16], [2; 16]].map(|id| key(10, ReminderSubject::Entry(id)));
+        let device = ReminderHistory::begin(at(1));
+        let mut device = ReminderHistory::add(device, &[shown], at(10));
+        device.last_check_at.unix_millis += HOUR - 1;
+        assert_eq!(list_new(&device, &[shown, other]), [other]);
+        device.last_check_at.unix_millis += 1;
+        assert_eq!(list_new(&device, &[shown, other]), []);
+    }
+
+    #[test]
+    fn what_was_refused_stays_due_for_a_day() {
+        let device = ReminderHistory::begin(at(1));
+        let device = ReminderHistory::add_some(device, &[private(11)], at(20));
+        assert_eq!(device.last_check_at, at(1));
+        assert_eq!(
+            list_new(&device, &[private(10), private(11)]),
+            [private(10)]
+        );
+        let device = ReminderHistory::add_some(device, &[], at(34));
+        assert_eq!(device.last_check_at, at(10));
+        assert_eq!(list_new(&device, &[private(10)]), [private(10)]);
+        let device = ReminderHistory::add_some(device, &[], at(35));
+        assert_eq!(list_new(&device, &[private(10)]), []);
+    }
+
+    #[test]
+    fn one_more_private_entry_at_the_same_time_is_new() {
+        let device = ReminderHistory::begin(at(1));
+        let device = ReminderHistory::add(device, &[private(10); 2], at(10));
+        assert_eq!(list_new(&device, &[private(10); 2]), []);
+        assert_eq!(list_new(&device, &[private(10); 3]), [private(10)]);
+    }
+
+    #[test]
+    fn a_clock_that_is_set_back_repeats_nothing() {
+        let device = ReminderHistory::begin(at(1));
+        let device = ReminderHistory::add(device, &[private(30)], at(30));
+        let device = ReminderHistory::add(device, &[private(53)], at(53));
+        let device = ReminderHistory::add(device, &[private(54)], at(101));
+        assert_eq!(device.shown, [private(30), private(53), private(54)]);
+        let device = ReminderHistory::add(device, &[], at(102));
+        assert_eq!(device.shown, [private(53), private(54)]);
+        let device = ReminderHistory::adjust(device, at(40));
+        assert_eq!((device.starts_at, device.last_check_at), (at(1), at(40)));
+        let keys = [private(45), private(53), private(54)];
+        assert_eq!(list_new(&device, &keys), [private(45)]);
+        let device = ReminderHistory::adjust(device, at(0));
+        assert_eq!((device.starts_at, device.last_check_at), (at(0), at(0)));
+    }
+}

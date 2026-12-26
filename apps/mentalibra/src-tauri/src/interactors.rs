@@ -12,6 +12,7 @@ use mentalibra_household::{
     private_interactors::PrivateInteractors,
     recovery_interactors::RecoveryInteractors,
     recovery_notice_interactors::RecoveryNoticeInteractors,
+    settings_interactors::SettingsInteractors,
     setup_interactors::{SetupInteractors, StartOutcome},
     sync_queue::SyncTrigger,
     task_interactors::TaskInteractors,
@@ -23,6 +24,7 @@ use mentalibra_sync::rendezvous_provider::RendezvousProvider;
 use tauri::{AppHandle, Manager};
 
 use crate::{
+    android_context::with_context,
     pairing::pairing_listeners,
     sync::{SyncedHousehold, announce_to_pages},
 };
@@ -41,6 +43,7 @@ pub struct Interactors {
     pub lists: ListInteractors,
     pub tasks: TaskInteractors,
     pub today: TodayInteractors,
+    pub settings: SettingsInteractors,
     synced: &'static SyncedHousehold,
 }
 
@@ -116,6 +119,15 @@ impl Interactors {
                 household.sync_queue.clone(),
                 household.notices.clone(),
             ),
+            settings: SettingsInteractors::new(
+                &folder,
+                household.session.clone(),
+                household.sync_queue.clone(),
+                household.notices.clone(),
+                household.reminder_store.clone(),
+                household.reminder_system.clone(),
+                household.reminder_system.clone(),
+            ),
             synced: household,
         }
     }
@@ -133,6 +145,11 @@ impl Interactors {
     /// What keeps the devices from staying in sync right now.
     pub fn list_sync_notices(&self) -> Vec<SyncNoticeSummary> {
         self.synced.list_notices()
+    }
+
+    /// Sets the alarm again.
+    pub fn plan_reminders(&self) {
+        with_context(|| self.synced.reminders.plan_reminders());
     }
 
     /// Removes what an earlier run left behind, once the private area is open.

@@ -4,6 +4,7 @@
   import Field from "#lib/household/Field.svelte";
   import PrivatePinForm from "#lib/household/PrivatePinForm.svelte";
   import { pickLocale, t, type MessageKey } from "#lib/i18n.ts";
+  import { askForReminders } from "#lib/settings/settings.ts";
   import AssigneeSelect from "./AssigneeSelect.svelte";
   import { firstDate, isPossibleEvery, rhythmText } from "./rhythm.ts";
   import RhythmFields from "./RhythmFields.svelte";
@@ -132,7 +133,10 @@
       else if (outcome.kind === "PrivateAreaLocked") needsPin = true;
       else if (outcome.kind === "Missing") failure = "taskOutdated";
       else if (outcome.kind === "TaskElsewhere") failure = "taskElsewhere";
-      else onsaved();
+      else {
+        if (after.due?.time) void askForReminders();
+        onsaved();
+      }
     } catch {
       failure = "taskNotSaved";
     } finally {

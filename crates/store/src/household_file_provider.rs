@@ -5,6 +5,7 @@
 //! <folder>/notices               format (1) nonce (24) ciphertext
 //! <folder>/devices               format (1) nonce (24) ciphertext
 //! <folder>/decisions             format (1) nonce (24) ciphertext
+//! <folder>/reminders             format (1) nonce (24) ciphertext
 //! <folder>/areas/<area id>.area  format (1) area id (16) key version (4)
 //!                                nonce (24) ciphertext
 //! ```
@@ -115,6 +116,32 @@ impl HouseholdFileProvider {
         self.read_blob("decisions")
     }
 
+    /// Replaces the file of what this device knows about reminders.
+    pub fn write_reminders_file(&self, blob: &ProtectedBlob) -> io::Result<()> {
+        self.write_blob("reminders", blob)
+    }
+
+    /// That file, or `None` if there is none or it is damaged. An error may
+    /// pass.
+    pub fn read_reminders_file(&self) -> io::Result<Option<ProtectedBlob>> {
+        match fs::read(self.folder.join("reminders")) {
+            Ok(bytes) => Ok(parse_blob(&bytes)),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Removes that file, and what a crash while writing has left. Both may
+    /// be gone already.
+    pub fn remove_reminders_file(&self) -> io::Result<()> {
+        let path = self.folder.join("reminders");
+        // Tries both before it tells of the first error.
+        let removed = [path.clone(), find_new_path(&path)].map(fs::remove_file);
+        let is_real = |error: &io::Error| error.kind() != ErrorKind::NotFound;
+        let error = removed.into_iter().filter_map(Result::err).find(is_real);
+        error.map_or(Ok(()), Err)
+    }
+
     fn write_blob(&self, name: &str, blob: &ProtectedBlob) -> io::Result<()> {
         let content = [&[blob.format][..], &blob.nonce, &blob.ciphertext];
         replace_file(&self.folder.join(name), &content.concat())
@@ -143,12 +170,16 @@ impl HouseholdFileProvider {
     }
 }
 
+fn find_new_path(path: &Path) -> PathBuf {
+    path.with_added_extension("new")
+}
+
 /// Writes a file next to `path` and renames it, so that a crash leaves either
 /// the old or the new content, never half of it.
 fn replace_file(path: &Path, content: &[u8]) -> io::Result<()> {
     let folder = path.parent().expect("every file here lies in a folder");
     fs::create_dir_all(folder)?;
-    let new_path = path.with_added_extension("new");
+    let new_path = find_new_path(path);
     let mut file = File::create(&new_path)?;
     file.write_all(content)?;
     file.sync_all()?;

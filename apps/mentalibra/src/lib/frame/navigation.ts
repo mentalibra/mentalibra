@@ -7,7 +7,14 @@ export const tabs = ["today", "tasks", "calendar", "lists"] as const;
 export type Tab = (typeof tabs)[number];
 
 export type FramedPageName =
-  Tab | "more" | "household" | "private" | "vault" | "pairing" | "newSheet";
+  | Tab
+  | "more"
+  | "settings"
+  | "household"
+  | "private"
+  | "vault"
+  | "pairing"
+  | "newSheet";
 
 /** From "today", back leaves the app. */
 const before: Record<FramedPageName, FramedPageName | null> = {
@@ -16,6 +23,7 @@ const before: Record<FramedPageName, FramedPageName | null> = {
   calendar: "today",
   lists: "today",
   more: "today",
+  settings: "more",
   household: "more",
   private: "more",
   vault: "more",

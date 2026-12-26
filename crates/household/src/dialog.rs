@@ -7,6 +7,7 @@ use mentalibra_core::{
     household::{CodeLine, Timestamp},
     list::{ListKind, Urgency},
     list_draft::ListProblem,
+    reminder::{NotificationAccess, ReminderPreferences, ReminderProblem},
     task_draft::AssignmentScope,
     visibility::Visibility,
 };
@@ -594,4 +595,36 @@ pub enum InputProblem {
     VaultLossNotConfirmed,
     PrivateAreaLocked,
     VaultAlreadyExists,
+}
+
+/// How whoever uses this device is reminded.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ReminderSettings {
+    /// On every device of this member.
+    pub preferences: ReminderPreferences,
+    /// This device does not remind.
+    pub is_silent: bool,
+    pub access: NotificationAccess,
+}
+
+/// The settings as they were typed.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ReminderSettingsEdit {
+    pub preferences: ReminderPreferences,
+    pub is_silent: bool,
+}
+
+/// What came of saving the settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", content = "value")]
+pub enum SaveSettingsOutcome {
+    Saved,
+    Invalid(ReminderProblem),
+}
+
+/// Whether a test reminder is going to come.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum TestReminderOutcome {
+    Scheduled,
+    NotAllowed,
 }

@@ -24,3 +24,8 @@
 -keep class org.mentalibra.app.BackgroundSync {
     native <methods>;
 }
+
+# Rust calls these methods by name.
+-keep class org.mentalibra.app.Reminders {
+    *;
+}
