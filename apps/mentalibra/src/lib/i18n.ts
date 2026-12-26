@@ -265,6 +265,29 @@ export const messages = {
     remindHere: "Remind on this device",
     remindHereHint:
       "Everything else applies to all your devices. On a computer, reminders come only while Mentalibra is running.",
+    updates: "Updates",
+    updateReady: "New version ready: {version}",
+    updateAvailable: "New version: {version}",
+    upToDate: "Mentalibra is up to date.",
+    updateNotSupported:
+      "This version does not update itself. It was not built as a release.",
+    updateNotReachable:
+      "The update could not be loaded. Please check your connection and try again later.",
+    updateNotGenuine:
+      "What was offered as an update does not come from the Mentalibra project. Nothing was installed.",
+    updateNotInstalled: "The update could not be installed.",
+    updateNotAllowed:
+      "Android first has to allow Mentalibra to install its own updates. Turn that on, come back and tap “Install” again.",
+    updateOpenTwice:
+      "Mentalibra is open twice. Close the other window and try again.",
+    installUpdate: "Install",
+    installingUpdate: "Installing …",
+    updateAutomatically: "Update automatically",
+    updateAutomaticallyHint:
+      "Loads new versions over Wi-Fi and installs them while Mentalibra is closed.",
+    checkForUpdates: "Check now",
+    checkingForUpdates: "Checking …",
+    lastUpdateCheck: "last checked",
     testReminderHint:
       "Shows whether reminders arrive here. You can turn the screen off.",
     sendTestReminder: "Remind me in a minute",
@@ -877,6 +900,29 @@ export const messages = {
     remindHere: "Auf diesem Gerät erinnern",
     remindHereHint:
       "Alles andere gilt für alle deine Geräte. Am Rechner kommen Erinnerungen nur, solange Mentalibra läuft.",
+    updates: "Aktualisierungen",
+    updateReady: "Neue Version bereit: {version}",
+    updateAvailable: "Neue Version: {version}",
+    upToDate: "Mentalibra ist aktuell.",
+    updateNotSupported:
+      "Diese Version aktualisiert sich nicht selbst. Sie ist keine veröffentlichte Version.",
+    updateNotReachable:
+      "Die Aktualisierung konnte nicht geladen werden. Bitte prüfe die Verbindung und versuche es später noch einmal.",
+    updateNotGenuine:
+      "Was als Aktualisierung angeboten wurde, stammt nicht vom Mentalibra-Projekt. Es wurde nichts installiert.",
+    updateNotInstalled: "Die Aktualisierung konnte nicht installiert werden.",
+    updateNotAllowed:
+      "Android muss Mentalibra zuerst erlauben, eigene Aktualisierungen zu installieren. Schalte das ein, komm zurück und tippe noch einmal auf „Installieren“.",
+    updateOpenTwice:
+      "Mentalibra ist zweimal geöffnet. Schließe das andere Fenster und versuche es noch einmal.",
+    installUpdate: "Installieren",
+    installingUpdate: "Wird installiert …",
+    updateAutomatically: "Automatisch aktualisieren",
+    updateAutomaticallyHint:
+      "Lädt neue Versionen im WLAN und installiert sie, während Mentalibra geschlossen ist.",
+    checkForUpdates: "Jetzt prüfen",
+    checkingForUpdates: "Wird geprüft …",
+    lastUpdateCheck: "zuletzt geprüft",
     testReminderHint:
       "Zeigt, ob Erinnerungen hier ankommen. Den Bildschirm kannst du ausschalten.",
     sendTestReminder: "In einer Minute erinnern",
