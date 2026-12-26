@@ -22,7 +22,7 @@ impl ICalendarCodec {
         loop {
             match parser.entry() {
                 Entry::ICalendar(calendar) => calendars.push(calendar),
-                Entry::Eof if !calendars.is_empty() => return Ok(calendars),
+                Entry::Eof => return Ok(calendars),
                 _ => return Err(ServerProblem::Unreadable),
             }
         }
@@ -70,6 +70,7 @@ mod tests {
             assert_eq!(decoded, Err(ServerProblem::Unreadable), "{file}");
         };
         broken("");
+        broken("END:VCALENDAR\r\n");
         broken("<html><body>Please sign in</body></html>");
         broken("BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Alex\r\nEND:VCARD\r\n");
         for end in ["END:VCALENDAR", "END:VEVENT", "SUMMARY"] {

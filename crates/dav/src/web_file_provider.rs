@@ -85,7 +85,6 @@ fn convert(error: &Error) -> ServerProblem {
     match error {
         Error::RequireHttpsOnly(_) | Error::Tls(_) | Error::Rustls(_) => ServerProblem::NotSecure,
         Error::Other(error) if error.is::<NotPublic>() => ServerProblem::AddressNotAllowed,
-        Error::BodyExceedsLimit(_) => ServerProblem::TooLarge,
         _ => ServerProblem::NotReachable,
     }
 }
@@ -234,6 +233,17 @@ mod tests {
         assert_eq!(load("/circle"), Err(ServerProblem::NotReachable));
         assert_eq!(load("/secret"), Err(ServerProblem::Refused(403)));
         assert_eq!(load("/other"), Err(ServerProblem::Refused(404)));
+    }
+
+    #[test]
+    fn only_what_the_check_refused_is_not_allowed() {
+        let problem = |error| convert(&Error::Other(error));
+        let refused = problem(Box::new(NotPublic));
+        assert_eq!(refused, ServerProblem::AddressNotAllowed);
+        assert_eq!(
+            problem("something else".into()),
+            ServerProblem::NotReachable
+        );
     }
 
     #[test]
