@@ -1,6 +1,8 @@
 //! What an invitation is for and how long it is valid.
 
-use mentalibra_core::{device_log::JoinOffer, household::Timestamp};
+use mentalibra_core::{
+    device_log::JoinOffer, household::Timestamp, number_comparison::ComparisonNonce,
+};
 use mentalibra_store::keys::HouseholdInvitationSecret;
 
 /// Who joins with the invitation.
@@ -16,6 +18,8 @@ pub enum HouseholdInvitationPurpose {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HouseholdInvitation {
     pub secret: HouseholdInvitationSecret,
+    /// The share of this device in the comparison number.
+    pub nonce: ComparisonNonce,
     pub purpose: HouseholdInvitationPurpose,
     /// What the new device hears and agrees to.
     pub offer: JoinOffer,
@@ -60,6 +64,7 @@ mod tests {
             EntryId([1; 32]),
             [2; 32],
             SecretProvider::draw_invitation_secret(),
+            SecretProvider::draw_comparison_nonce(),
             at(1_000),
         );
         let check = |now| HouseholdInvitationRules::check_invitation(&invitation, at(now));

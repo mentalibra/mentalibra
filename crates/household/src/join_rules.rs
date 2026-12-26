@@ -2,7 +2,7 @@
 
 use ed25519_dalek::{Signature, VerifyingKey};
 use mentalibra_core::{
-    device_log::{DeviceState, HouseholdAccess, JoinOffer, Ownership},
+    device_log::{DeviceState, HouseholdAccess, JoinOffer, LogChange, LogEntry, Ownership},
     household::{DeviceId, JoinRequest, RecoveryRequest, SheetId},
     log_identifiers::LogIdentifiers,
     recovery_request_codec::RecoveryRequestCodec,
@@ -10,7 +10,10 @@ use mentalibra_core::{
 use mentalibra_store::{key_wrapper::KeyWrapper, message_signer::MessageSigner};
 use serde::Serialize;
 
-use crate::{household_invitation_rules::HouseholdInvitationPurpose, waiting_request::WaitingJoin};
+use crate::{
+    household_invitation_rules::HouseholdInvitationPurpose,
+    open_household_invitations::WaitingJoin, pending_join_approval::ApprovedDevice,
+};
 
 /// The private area has to be opened first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,6 +22,10 @@ pub struct PrivateAreaLocked;
 /// The offer does not belong to an invitation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InvalidOffer;
+
+/// The approval is about something else than the offer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OtherOffer;
 
 /// What the person at the new device agrees to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -72,6 +79,25 @@ impl JoinRules {
             Ok(())
         } else {
             Err(InvalidRequest)
+        }
+    }
+
+    /// Whether the approval keeps to the offer this device agreed to: the same
+    /// household, let in by the same device and for the same person.
+    pub fn check_approval(approved: &ApprovedDevice, offer: &JoinOffer) -> Result<(), OtherOffer> {
+        let own_keys = approved.device_secrets.public_keys();
+        let log = &approved.known_devices.log;
+        let is_own_entry = |entry: &LogEntry| {
+            entry.author == offer.added_by
+                && matches!(&entry.change, LogChange::DeviceAdded { public_keys, ownership, .. }
+                    if *public_keys == own_keys && *ownership == offer.ownership)
+        };
+        if log.household_anchor == offer.household_anchor
+            && log.entries.values().any(|entry| is_own_entry(&entry.entry))
+        {
+            Ok(())
+        } else {
+            Err(OtherOffer)
         }
     }
 

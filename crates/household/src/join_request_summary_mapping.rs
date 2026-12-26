@@ -2,7 +2,7 @@
 
 use crate::{
     dialog::JoinRequestSummary, household_invitation_rules::HouseholdInvitationPurpose,
-    waiting_request::WaitingJoin,
+    open_household_invitations::WaitingJoin,
 };
 
 impl From<&WaitingJoin> for JoinRequestSummary {

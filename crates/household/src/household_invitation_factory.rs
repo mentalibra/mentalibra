@@ -3,6 +3,7 @@
 use mentalibra_core::{
     device_log::{EntryId, JoinOffer, Ownership},
     household::Timestamp,
+    number_comparison::ComparisonNonce,
 };
 use mentalibra_store::keys::HouseholdInvitationSecret;
 
@@ -35,10 +36,12 @@ impl HouseholdInvitationFactory {
         household_anchor: EntryId,
         added_by: [u8; 32],
         secret: HouseholdInvitationSecret,
+        nonce: ComparisonNonce,
         now: Timestamp,
     ) -> HouseholdInvitation {
         HouseholdInvitation {
             secret,
+            nonce,
             offer: JoinOffer {
                 household_anchor,
                 added_by,

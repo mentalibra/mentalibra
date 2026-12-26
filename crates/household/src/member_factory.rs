@@ -5,7 +5,9 @@ use mentalibra_core::{
     log_identifiers::LogIdentifiers,
 };
 
-use crate::{household_invitation_rules::HouseholdInvitationPurpose, waiting_request::WaitingJoin};
+use crate::{
+    household_invitation_rules::HouseholdInvitationPurpose, open_household_invitations::WaitingJoin,
+};
 
 #[derive(Debug)]
 pub struct MemberFactory;

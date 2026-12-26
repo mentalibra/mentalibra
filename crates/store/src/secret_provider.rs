@@ -7,6 +7,7 @@ use mentalibra_core::{
         AreaId, BusyId, EventId, FeedId, ItemId, ListId, MemberId, NewHouseholdIds, TaskId,
     },
     log_identifiers::LogIdentifiers,
+    number_comparison::ComparisonNonce,
 };
 
 use crate::keys::{
@@ -126,6 +127,11 @@ impl SecretProvider {
     /// The secret of a new invitation.
     pub fn draw_invitation_secret() -> HouseholdInvitationSecret {
         HouseholdInvitationSecret::new(draw_bytes().map(|byte| byte % 32))
+    }
+
+    /// The share of this device in a comparison number.
+    pub fn draw_comparison_nonce() -> ComparisonNonce {
+        ComparisonNonce(draw_bytes())
     }
 
     /// Random digits for a recovery code: 75 of them hold 249 bits.
