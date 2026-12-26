@@ -7,38 +7,52 @@ use std::{
 };
 
 use mentalibra_core::{
-    household::JobId,
+    household::{JobId, Timestamp},
     job::{Job, JobTrigger},
 };
 
 /// Shorter than the pause after a failure, which must not be missed.
 const SHORTEST_PAUSE: Duration = Duration::from_mins(10);
 
-/// Remembers when this device last did which job, whatever the clocks say.
+/// Remembers when this device last tried which job, whatever the clocks say.
 /// Two devices whose clocks are far apart both think that the other one is
 /// late, or that its plan makes no sense, and would take turns without end.
 #[derive(Debug, Default)]
 pub struct RecentRuns {
-    runs: Mutex<BTreeMap<JobId, Instant>>,
+    runs: Mutex<BTreeMap<JobId, RecentRun>>,
+}
+
+#[derive(Debug)]
+struct RecentRun {
+    began_at: Instant,
+    /// What it was planned for then.
+    planned_for: Timestamp,
 }
 
 impl RecentRuns {
-    pub fn add(&self, job_id: JobId, now: Instant) {
+    /// Whatever became of it.
+    pub fn add(&self, job: &Job, now: Instant) {
+        let run = RecentRun {
+            began_at: now,
+            planned_for: job.next_run_at,
+        };
         let mut runs = self.runs.lock().unwrap_or_else(PoisonError::into_inner);
-        runs.insert(job_id, now);
+        runs.insert(job.job_id, run);
     }
 
     /// Whether the job is up again too soon. Not if somebody waits for it, or
     /// has planned it anew because of a change.
     pub fn is_too_soon(&self, job: &Job, trigger: JobTrigger, now: Instant) -> bool {
-        let planned_at = job.last_run.as_ref().map(|run| run.next_run_at);
-        let is_changed = planned_at != Some(job.next_run_at);
-        if trigger == JobTrigger::Requested(job.job_id) || is_changed {
+        if trigger == JobTrigger::Requested(job.job_id) {
             return false;
         }
+        let planned_by_result = job.last_run.as_ref().map(|run| run.next_run_at);
         let runs = self.runs.lock().unwrap_or_else(PoisonError::into_inner);
-        let last = runs.get(&job.job_id);
-        last.is_some_and(|last| now.saturating_duration_since(*last) < SHORTEST_PAUSE)
+        runs.get(&job.job_id).is_some_and(|last| {
+            let is_known =
+                [Some(last.planned_for), planned_by_result].contains(&Some(job.next_run_at));
+            is_known && now.saturating_duration_since(last.began_at) < SHORTEST_PAUSE
+        })
     }
 }
 
@@ -80,7 +94,7 @@ mod tests {
         };
         let synced = JobTrigger::Synced;
         assert!(!is_too_soon(&job(1), synced, 0));
-        runs.add(job(1).job_id, start);
+        runs.add(&job(1), start);
         assert!(is_too_soon(&job(1), synced, 0));
         assert!(is_too_soon(
             &job(1),
@@ -96,5 +110,17 @@ mod tests {
             ..job(1)
         };
         assert!(!is_too_soon(&changed, synced, 0));
+        // Tried without a result: nothing says when it is due again.
+        let never_done = Job {
+            last_run: None,
+            ..job(3)
+        };
+        runs.add(&never_done, start);
+        assert!(is_too_soon(&never_done, synced, 9));
+        let changed = Job {
+            next_run_at: Timestamp { unix_millis: 1 },
+            ..never_done
+        };
+        assert!(!is_too_soon(&changed, synced, 9));
     }
 }

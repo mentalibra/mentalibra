@@ -26,6 +26,9 @@ use crate::{
     sync_notices::SyncNotices, sync_queue::SyncQueue,
 };
 
+/// Another device could add any number of jobs.
+const JOBS_PER_RUN: usize = 20;
+
 /// Does the work that nobody has to watch, and shows how it went.
 #[derive(Debug)]
 pub struct JobInteractors {
@@ -81,15 +84,15 @@ impl JobInteractors {
             return;
         };
         let mut has_results = false;
-        for due in self.jobs.list_due(trigger, &status, now) {
-            let started_at = Instant::now();
-            if self.recent_runs.is_too_soon(&due.job, trigger, started_at) {
-                continue;
-            }
-            if self.execution.run(&due) {
-                self.recent_runs.add(due.job.job_id, started_at);
-                has_results = true;
-            }
+        let looked_at = Instant::now();
+        let mut due_jobs = self.jobs.list_due(trigger, &status, now);
+        // Before the limit: jobs that rest must not keep the others waiting.
+        due_jobs.retain(|due| !self.recent_runs.is_too_soon(&due.job, trigger, looked_at));
+        for due in due_jobs.into_iter().take(JOBS_PER_RUN) {
+            // Also if it comes to nothing: a claim that is lost again and
+            // again must not keep this device busy.
+            self.recent_runs.add(&due.job, Instant::now());
+            has_results |= self.execution.run(&due);
         }
         if has_results {
             // Otherwise the others do it again once the claim has run out.
@@ -358,6 +361,36 @@ mod tests {
         let job_id = JobFactory::find_feed_job(feed_id);
         fixture.jobs.run_due_jobs(JobTrigger::Requested(job_id));
         assert_ne!(last_run(), Some(nonsense), "somebody waits for it");
+    }
+
+    #[test]
+    fn jobs_that_rest_do_not_keep_the_others_waiting() {
+        let home = TestHome::founded(loopback_peers(1).remove(0));
+        let files = Arc::new(MemoryFiles::default());
+        for number in 0..45 {
+            let name = number.to_string();
+            feeds(&home, files.clone())
+                .save_feed(feed(&name, &format!("{LINK}{number}")))
+                .unwrap();
+        }
+        let list = || {
+            let family = home.open_areas().0.document;
+            let mut jobs = JobDocumentMapper::list(&family);
+            jobs.sort_by_key(|entry| entry.job.next_run_at);
+            jobs
+        };
+        let count_done = || {
+            let jobs = list().into_iter();
+            jobs.filter(|entry| entry.job.last_run.is_some()).count()
+        };
+        let jobs = jobs(&home, files);
+        for entry in list().iter().take(20) {
+            jobs.recent_runs.add(&entry.job, Instant::now());
+        }
+        for expected in [20, 25, 25] {
+            jobs.run_due_jobs(JobTrigger::Scheduled);
+            assert_eq!(count_done(), expected);
+        }
     }
 
     #[test]

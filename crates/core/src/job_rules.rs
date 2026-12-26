@@ -32,8 +32,10 @@ const LONGEST_RETRY_PAUSE: i64 = 6 * HOUR;
 /// A device that said nothing for this long may be anywhere.
 const STATUS_LIFETIME: i64 = 36 * HOUR;
 const STATUS_RHYTHM: i64 = 24 * HOUR;
-/// Another device could add any number of jobs.
-const JOBS_PER_RUN: usize = 20;
+/// Another device can have written any interval. Outside of these, a job would
+/// never rest or never run again.
+const SHORTEST_INTERVAL: u32 = 15;
+const LONGEST_INTERVAL: u32 = 7 * 24 * 60;
 
 /// Decides about jobs, without a clock of its own.
 #[derive(Debug)]
@@ -41,7 +43,7 @@ pub struct JobRules;
 
 impl JobRules {
     /// The jobs this device should run now, the longest overdue first. Those
-    /// that others can add to come last, and only a limited number at once.
+    /// that others can add to come last.
     pub fn select_due(
         jobs: Vec<JobEntry>,
         statuses: &[StatusEntry],
@@ -60,7 +62,6 @@ impl JobRules {
             let is_shared = due.area_id == family_area;
             (Reverse(is_requested), is_shared, due.job.next_run_at)
         });
-        due.truncate(JOBS_PER_RUN);
         due
     }
 
@@ -72,10 +73,12 @@ impl JobRules {
     }
 
     /// Whether this claim is the one that counts. A device that took too long
-    /// has lost it, and so has one whose job was finished by another one.
+    /// has lost it, and so has one whose job was finished by another one or
+    /// planned anew.
     pub fn is_won(current: &Job, chosen: &Job, claim: &JobClaim, now: Timestamp) -> bool {
         current.claim.as_ref() == Some(claim)
             && current.last_run == chosen.last_run
+            && current.next_run_at == chosen.next_run_at
             && is_valid(claim, now)
     }
 
@@ -108,7 +111,7 @@ impl JobRules {
     /// How long until the next run, in milliseconds.
     pub(crate) fn find_pause(every_minutes: u32, failed_runs: u32) -> i64 {
         match failed_runs {
-            0 => i64::from(every_minutes) * MINUTE,
+            0 => i64::from(every_minutes.clamp(SHORTEST_INTERVAL, LONGEST_INTERVAL)) * MINUTE,
             // Five times doubled is already more than the longest.
             _ => (RETRY_PAUSE << (failed_runs - 1).min(5)).min(LONGEST_RETRY_PAUSE),
         }
@@ -451,7 +454,7 @@ mod tests {
         let own = status(1, COMPUTER, NOON);
         let select = |trigger| JobRules::select_due(jobs.clone(), &[], trigger, &own, FAMILY, NOON);
         let due = select(JobTrigger::Scheduled);
-        assert_eq!(due.len(), 20);
+        assert_eq!(due.len(), jobs.len());
         assert_eq!(due[0].area_id, OWN_AREA);
         assert_eq!(due[1].job.next_run_at, after_noon(-9_999));
         let due = select(JobTrigger::Requested(wanted));
@@ -488,6 +491,11 @@ mod tests {
         assert!(is_won(&claimed, moved(NOON, 10 * MINUTE - 1)));
         assert!(!is_won(&claimed, moved(NOON, 10 * MINUTE)));
         assert!(!is_won(&chosen, NOON), "it was released");
+        let planned_anew = Job {
+            next_run_at: after_noon(1),
+            ..claimed.clone()
+        };
+        assert!(!is_won(&planned_anew, NOON));
         for other in [claim(2, NOON), claim(1, moved(NOON, 1))] {
             let current = Job {
                 claim: Some(other),
@@ -550,6 +558,11 @@ mod tests {
     #[test]
     fn the_pause_doubles_up_to_six_hours() {
         assert_eq!(JobRules::find_pause(720, 0), 12 * HOUR);
+        let interval = |minutes| JobRules::find_pause(minutes, 0) / MINUTE;
+        assert_eq!(
+            [0, 15, 10_080, u32::MAX].map(interval),
+            [15, 15, 10_080, 10_080]
+        );
         let minutes = |failed| JobRules::find_pause(720, failed) / MINUTE;
         let expected = [15, 30, 60, 120, 240, 360, 360];
         assert_eq!([1, 2, 3, 4, 5, 6, u32::MAX].map(minutes), expected);
