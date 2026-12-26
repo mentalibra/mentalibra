@@ -2,7 +2,7 @@
 
 use mentalibra_core::{
     area_merge::AreaMerge,
-    household::{AreaDocument, DeviceId, StoreProblem},
+    household::{AreaDocument, AreaId, DeviceId, StoreProblem},
     received_area_rules::ReceivedAreaRules,
 };
 use mentalibra_store::{
@@ -14,7 +14,7 @@ use mentalibra_store::{
 use crate::{
     session::{OpenHousehold, Session},
     sync_notices::{SyncNotice, SyncNotices},
-    sync_queue::{SyncQueue, SyncTrigger},
+    sync_queue::SyncQueue,
 };
 
 /// Brings a change into the open household and saves it.
@@ -50,10 +50,11 @@ impl AreaChanges {
     /// # Panics
     /// If the area is not open.
     pub fn commit(&self, area: KeyedArea) -> Result<(), SaveError> {
+        let area_id = area.document.area_id;
         let saved = self
             .merge_and_save(area)
             .expect("only areas of the open household are changed");
-        self.sync_queue.add(SyncTrigger::Changed);
+        self.sync_queue.add_change(area_id);
         saved
     }
 
@@ -117,7 +118,7 @@ impl AreaChanges {
         &self,
         change: impl FnOnce(OpenHousehold) -> Option<Vec<KeyedArea>>,
     ) -> Result<bool, SaveError> {
-        self.save_all(change, || self.sync_queue.add(SyncTrigger::Changed))
+        self.save_all(change, |area_id| self.sync_queue.add_change(area_id))
     }
 
     /// The same for what the devices arrange among themselves. Nobody has to
@@ -126,13 +127,13 @@ impl AreaChanges {
         &self,
         change: impl FnOnce(OpenHousehold) -> Option<Vec<KeyedArea>>,
     ) -> Result<bool, SaveError> {
-        self.save_all(change, || {})
+        self.save_all(change, |_| {})
     }
 
     fn save_all(
         &self,
         change: impl FnOnce(OpenHousehold) -> Option<Vec<KeyedArea>>,
-        after_each: impl Fn(),
+        after_each: impl Fn(AreaId),
     ) -> Result<bool, SaveError> {
         let saving = self.session.wait_for_saving();
         let Some(household) = self.session.read_syncable_household() else {
@@ -143,9 +144,9 @@ impl AreaChanges {
         };
         for KeyedArea { document, key } in areas {
             let document = self.save(document, key)?;
-            self.session
-                .change_open_area(document.area_id, |_| document);
-            after_each();
+            let area_id = document.area_id;
+            self.session.change_open_area(area_id, |_| document);
+            after_each(area_id);
         }
         drop(saving);
         Ok(true)
@@ -272,6 +273,7 @@ mod tests {
     use mentalibra_store::household_file_provider::HouseholdFileProvider;
 
     use super::*;
+    use crate::sync_queue::SyncTrigger;
     use crate::{setup_interactors::test_data::*, sync_queue::SyncPauses};
 
     #[test]

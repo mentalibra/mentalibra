@@ -34,6 +34,8 @@
   import BackgroundPage from "#lib/settings/BackgroundPage.svelte";
   import { onReminderOpened } from "#lib/settings/settings.ts";
   import SettingsPage from "#lib/settings/SettingsPage.svelte";
+  import { pageAfterSetup } from "#lib/settings/wake.ts";
+  import WakePage from "#lib/settings/WakePage.svelte";
   import type { TaskFilter } from "#lib/tasks/tasks.ts";
   import TasksPage from "#lib/tasks/TasksPage.svelte";
   import TodayPage from "#lib/today/TodayPage.svelte";
@@ -53,6 +55,12 @@
     linked = {};
     if ("household" in current.page) {
       current.page = { name, household: current.page.household };
+    }
+  }
+
+  function leaveSetup() {
+    if ("household" in current.page) {
+      current.page = { name: "today", household: current.page.household };
     }
   }
 
@@ -152,7 +160,12 @@
 {:else if page.name === "storageProblem"}
   <StorageProblemPage problem={page.problem} />
 {:else if page.name === "recoverySheet"}
-  <RecoverySheetPage household={page.household} />
+  <RecoverySheetPage
+    onverified={async () =>
+      (current.page = await pageAfterSetup(page.household))}
+  />
+{:else if page.name === "wakeStep"}
+  <WakePage ondone={leaveSetup} />
 {:else if page.name !== "starting"}
   <AppFrame
     page={page.name}
@@ -188,6 +201,8 @@
       />
     {:else if page.name === "background"}
       <BackgroundPage household={page.household} />
+    {:else if page.name === "wake"}
+      <WakePage />
     {:else if page.name === "household"}
       <HouseholdPage
         household={page.household}
@@ -200,7 +215,7 @@
     {:else if page.name === "pairing"}
       <PairingPage />
     {:else if page.name === "newSheet"}
-      <RecoverySheetPage household={page.household} />
+      <RecoverySheetPage onverified={() => openFramed("today")} />
     {/if}
   </AppFrame>
 {/if}

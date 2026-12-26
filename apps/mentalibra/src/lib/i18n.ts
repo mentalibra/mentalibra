@@ -55,20 +55,6 @@ export const messages = {
     statusDue: "due – check the notification time",
     statusMissing: "missing – Android dropped it",
     reminderTitle: "Mentalibra test reminder",
-    wakeTest: "Wake test",
-    wakeTestIntro:
-      "Test for developers: wakes this phone through UnifiedPush (for example the ntfy app) with an empty signal. No household data is sent.",
-    receiveOnThisPhone: "Receive on this phone",
-    registerPush: "Register",
-    unregisterPush: "Unregister",
-    distributor: "Distributor",
-    endpoint: "Endpoint",
-    receivedSignals: "Received signals",
-    sendFromThisDevice: "Send from this device",
-    endpointOfPhone: "Endpoint of the phone",
-    sendSignal: "Send wake signal",
-    sentAt: "Sent at",
-    refresh: "Refresh",
     aiTest: "AI test",
     aiTestIntro:
       "Test for developers: measures local language models and German speech recognition on this device. Nothing leaves the device.",
@@ -281,6 +267,26 @@ export const messages = {
       "There is no calendar at this link that the app can read.",
     serverRefused:
       "The server does not hand out the calendar ({status}). Perhaps the link has changed.",
+    wakeTitle: "Faster updates",
+    wakeIntro:
+      "Mentalibra syncs about every 15 minutes. With the free app ntfy it takes seconds.",
+    wakePrivacy:
+      "ntfy only learns that there is something new, not what. Its server sees when this phone is woken, and from which internet address.",
+    wakeOff: "Off. This phone looks for news about every 15 minutes.",
+    wakeRegistering:
+      "Almost done: ntfy still has to answer. If this takes longer, open ntfy once.",
+    wakeOn: "On. News from your other devices arrive within seconds.",
+    wakeAppMissing:
+      "The app that woke this phone is gone. Until you choose another one, it looks for news about every 15 minutes.",
+    wakeAppGone: "This app is not installed any more.",
+    wakeNotShown: "This could not be read.",
+    wakeNotSaved: "This could not be saved. Please try again.",
+    wakeTurnOn: "Turn on with {app}",
+    wakeTurnOff: "Turn off",
+    ntfyAtFDroid: "ntfy at F-Droid",
+    ntfyAtGooglePlay: "ntfy at Google Play",
+    wakeLater: "Later",
+    wakeContinue: "Continue",
     backgroundTitle: "In the background",
     backgroundIntro:
       "Your devices share this work. A plugged-in computer goes first, and a phone steps in for it.",
@@ -742,20 +748,6 @@ export const messages = {
     statusDue: "fällig – Zeit der Benachrichtigung prüfen",
     statusMissing: "fehlt – von Android verworfen",
     reminderTitle: "Mentalibra-Testerinnerung",
-    wakeTest: "Weck-Test",
-    wakeTestIntro:
-      "Test für Entwickler: weckt dieses Handy über UnifiedPush (zum Beispiel die App ntfy) mit einem leeren Signal. Es werden keine Haushaltsdaten gesendet.",
-    receiveOnThisPhone: "Auf diesem Handy empfangen",
-    registerPush: "Registrieren",
-    unregisterPush: "Abmelden",
-    distributor: "Verteiler",
-    endpoint: "Endpunkt",
-    receivedSignals: "Empfangene Signale",
-    sendFromThisDevice: "Von diesem Gerät senden",
-    endpointOfPhone: "Endpunkt des Handys",
-    sendSignal: "Wecksignal senden",
-    sentAt: "Gesendet um",
-    refresh: "Aktualisieren",
     aiTest: "KI-Test",
     aiTestIntro:
       "Test für Entwickler: misst lokale Sprachmodelle und deutsche Spracherkennung auf diesem Gerät. Nichts verlässt das Gerät.",
@@ -977,6 +969,27 @@ export const messages = {
       "Unter diesem Link liegt kein Kalender, den die App lesen kann.",
     serverRefused:
       "Der Server gibt den Kalender nicht heraus ({status}). Vielleicht hat sich der Link geändert.",
+    wakeTitle: "Änderungen schneller sehen",
+    wakeIntro:
+      "Mentalibra gleicht etwa alle 15 Minuten ab. Mit der freien App ntfy geht es in Sekunden.",
+    wakePrivacy:
+      "ntfy erfährt nur, dass es etwas Neues gibt, nicht was. Der Server von ntfy sieht, wann dieses Handy geweckt wird und von welcher Internetadresse aus.",
+    wakeOff: "Aus. Dieses Handy schaut etwa alle 15 Minuten nach Neuem.",
+    wakeRegistering:
+      "Fast fertig: ntfy muss noch antworten. Dauert das länger, öffne ntfy einmal.",
+    wakeOn: "An. Neues von deinen anderen Geräten ist in Sekunden da.",
+    wakeAppMissing:
+      "Die App, die dieses Handy geweckt hat, ist nicht mehr da. Bis du eine andere wählst, schaut es etwa alle 15 Minuten nach Neuem.",
+    wakeAppGone: "Diese App ist nicht mehr installiert.",
+    wakeNotShown: "Das konnte nicht gelesen werden.",
+    wakeNotSaved:
+      "Das konnte nicht gespeichert werden. Bitte versuche es noch einmal.",
+    wakeTurnOn: "Mit {app} einschalten",
+    wakeTurnOff: "Ausschalten",
+    ntfyAtFDroid: "ntfy bei F-Droid",
+    ntfyAtGooglePlay: "ntfy bei Google Play",
+    wakeLater: "Später",
+    wakeContinue: "Weiter",
     backgroundTitle: "Im Hintergrund",
     backgroundIntro:
       "Deine Geräte teilen sich diese Arbeit. Ein Rechner am Strom geht vor, ein Handy springt für ihn ein.",

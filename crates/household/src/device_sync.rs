@@ -5,6 +5,7 @@ use std::sync::Arc;
 use mentalibra_core::{
     device_log::{DeviceLog, SignedEntry},
     device_log_order::DeviceLogOrder,
+    household::AreaId,
 };
 use mentalibra_sync::sync_peer_provider::{ExchangedAreas, SyncConnection, SyncPeerProvider};
 use tracing::warn;
@@ -49,47 +50,43 @@ impl DeviceSync {
     }
 
     /// Calls the other device. If it cannot be reached, nothing happens: the
-    /// next sync tries again.
-    pub fn run(&self, partner: &SyncPartner) {
-        if let Ok(connection) = self.peers.connect(&partner.endpoint_key) {
-            self.answer(connection);
-        }
+    /// next sync tries again. Returns the areas that it has now, too.
+    pub fn run(&self, partner: &SyncPartner) -> Vec<AreaId> {
+        let connection = self.peers.connect(&partner.endpoint_key).ok();
+        let synced = connection.and_then(|connection| self.answer(connection));
+        synced.unwrap_or_default()
     }
 
-    /// Syncs over this connection. Returns whether the other device belongs to
-    /// the household. A stranger gets nothing, not even entries.
+    /// Syncs over this connection. Returns the areas that the other device
+    /// has now, too. A stranger gets nothing, not even entries: `None`.
     ///
     /// The device logs come first. Areas follow only if everything the other
     /// device knows has arrived and is saved, and if it still may have them.
-    pub fn answer(&self, connection: SyncConnection) -> bool {
+    pub fn answer(&self, connection: SyncConnection) -> Option<Vec<AreaId>> {
         let endpoint_key = connection.endpoint_key;
         let known = self.session.read_known_devices();
         let this_device = self.session.read_locked_keyring().device_id;
-        if SyncRules::find_sync_partner(&known.access, this_device, &endpoint_key).is_none() {
-            return false;
-        }
+        SyncRules::find_sync_partner(&known.access, this_device, &endpoint_key)?;
         let received = self
             .peers
             .exchange_entries(&connection, list_entries(&known.log));
         if let Err(error) = self.device_log_changes.receive(received.entries) {
             warn!("the device log was not saved: {error}");
         }
-        if received.is_complete {
-            self.exchange_areas(connection);
-        }
+        let synced = if received.is_complete {
+            self.exchange_areas(connection)
+        } else {
+            None
+        };
         // The other device may have brought news about who belongs here.
         self.rotation.catch_up();
-        true
+        Some(synced.unwrap_or_default())
     }
 
-    fn exchange_areas(&self, connection: SyncConnection) {
+    fn exchange_areas(&self, connection: SyncConnection) -> Option<Vec<AreaId>> {
         let endpoint_key = connection.endpoint_key;
-        let Some(partner) = find_area_partner(&self.session, &endpoint_key) else {
-            return;
-        };
-        let Some(open) = self.session.read_syncable_household() else {
-            return;
-        };
+        let partner = find_area_partner(&self.session, &endpoint_key)?;
+        let open = self.session.read_syncable_household()?;
         let areas = SyncRules::select_shared_areas(&partner, open);
         let session = self.session.clone();
         let may_go_on =
@@ -97,11 +94,10 @@ impl DeviceSync {
         let exchanged = self
             .peers
             .exchange_areas(connection, areas, may_go_on.clone());
-        if let Ok(exchanged) = exchanged
-            && may_go_on()
-        {
-            self.save(&partner, exchanged);
-        }
+        let mut exchanged = exchanged.ok().filter(|_| may_go_on())?;
+        let synced = std::mem::take(&mut exchanged.synced);
+        self.save(&partner, exchanged);
+        Some(synced)
     }
 
     fn save(&self, partner: &SyncPartner, exchanged: ExchangedAreas) {

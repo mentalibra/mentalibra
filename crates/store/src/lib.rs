@@ -24,3 +24,4 @@ pub mod reminder_store;
 pub mod save_error;
 pub mod secret_provider;
 pub mod shown_notice_store;
+pub mod wake_number_store;

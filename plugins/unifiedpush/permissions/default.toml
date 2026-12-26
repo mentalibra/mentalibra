@@ -1,5 +1,0 @@
-"$schema" = "schemas/schema.json"
-
-[default]
-description = "Allows registering for UnifiedPush wake signals and reading their status."
-permissions = ["allow-register", "allow-status", "allow-unregister"]

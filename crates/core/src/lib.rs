@@ -104,6 +104,11 @@ pub mod task_rules;
 pub mod task_update;
 pub mod time_zone_conversion;
 pub mod visibility;
+pub mod wake_endpoint;
+pub mod wake_endpoint_codec;
+pub mod wake_endpoint_document_mapper;
+pub mod wake_endpoint_factory;
+pub mod wake_endpoint_rules;
 
 /// Core version as shown in the app.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

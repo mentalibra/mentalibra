@@ -114,6 +114,9 @@ dependencies {
     // Regular sync while the app is closed (ADR 0012). Apache-2.0, uses the
     // job scheduler of Android and no Google Play Services.
     implementation("androidx.work:work-runtime:2.11.2")
+    // Signals from other devices of the household through an app like ntfy
+    // (ADR 0012). Apache-2.0, as is Tink, which it brings along.
+    implementation("org.unifiedpush.android:connector:3.3.6")
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test.ext:junit:1.1.4")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.5.0")

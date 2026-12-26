@@ -12,7 +12,7 @@ use calcard::{
 };
 use jiff::{
     SignedDuration,
-    civil::{Date, DateTime},
+    civil::{Date, DateTime, Time},
     tz::TimeZone,
 };
 use mentalibra_core::{
@@ -279,13 +279,15 @@ impl<'a> Reader<'a> {
         let Some(hour) = value.hour else {
             return Some(Moment { date, clock: None });
         };
-        let local = date.at(
-            i8::try_from(hour).ok().filter(|hour| *hour < 24)?,
-            minute_in(value.minute)?,
-            // A leap second.
-            minute_in(value.second.map(|second| second.min(59)))?,
+        // A leap second.
+        let second = value.second.unwrap_or(0).min(59);
+        let clock = Time::new(
+            i8::try_from(hour).ok()?,
+            i8::try_from(value.minute.unwrap_or(0)).ok()?,
+            i8::try_from(second).ok()?,
             0,
         );
+        let local = date.to_datetime(clock.ok()?);
         let time_zone = if value.tz_hour.is_some() {
             find_offset(value)?
         } else {
@@ -308,11 +310,6 @@ impl<'a> Reader<'a> {
 fn find_offset(value: &PartialDateTime) -> Option<String> {
     let is_utc = value.tz_hour == Some(0) && matches!(value.tz_minute, None | Some(0));
     is_utc.then(|| "UTC".to_owned())
-}
-
-fn minute_in(value: Option<u8>) -> Option<i8> {
-    let value = i8::try_from(value.unwrap_or(0)).ok()?;
-    (value < 60).then_some(value)
 }
 
 /// The same moment on the clock of another place. Without a time zone the
@@ -349,6 +346,23 @@ mod tests {
 
     use super::*;
     use crate::i_calendar_codec::ICalendarCodec;
+
+    #[test]
+    fn only_utc_is_written_as_an_offset() {
+        for (tz_hour, tz_minute, expected) in [
+            (Some(0), Some(0), Some("UTC")),
+            (Some(0), None, Some("UTC")),
+            (Some(1), Some(0), None),
+            (Some(0), Some(30), None),
+        ] {
+            let value = PartialDateTime {
+                tz_hour,
+                tz_minute,
+                ..PartialDateTime::default()
+            };
+            assert_eq!(find_offset(&value).as_deref(), expected);
+        }
+    }
 
     const BERLIN: &str = "Europe/Berlin";
 

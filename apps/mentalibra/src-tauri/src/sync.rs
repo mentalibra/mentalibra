@@ -8,14 +8,17 @@ use std::{
     sync::{
         Arc, Mutex, OnceLock, PoisonError,
         atomic::{AtomicBool, Ordering},
-        mpsc,
+        mpsc::{self, Receiver, RecvTimeoutError, Sender},
     },
     thread,
     time::Duration,
 };
 
 use mentalibra_core::job::JobTrigger;
-use mentalibra_dav::web_file_provider::{HttpsFileProvider, WebFileProvider};
+use mentalibra_dav::{
+    wake_provider::HttpsWakeProvider,
+    web_file_provider::{HttpsFileProvider, WebFileProvider},
+};
 use mentalibra_household::{
     dialog::{DeviceSummary, HouseholdSummary, SyncNoticeSummary},
     job_interactors::JobInteractors,
@@ -28,6 +31,7 @@ use mentalibra_household::{
     sync_interactors::SyncInteractors,
     sync_notices::SyncNotices,
     sync_queue::{SyncPauses, SyncQueue, SyncRequests, SyncTrigger},
+    wake_interactors::WakeInteractors,
 };
 use mentalibra_store::{
     household_file_provider::HouseholdFileProvider, keystore_provider::KeystoreProvider,
@@ -42,7 +46,7 @@ use tauri::{AppHandle, Emitter, State};
 
 use crate::{
     android_context::with_context, device_system::DeviceSystem, interactors::SharedInteractors,
-    reminder_system::ReminderSystem,
+    reminder_system::ReminderSystem, wake_system::WakeSystem,
 };
 
 /// Long enough for several changes at once, short enough to be done before the
@@ -68,6 +72,7 @@ pub struct SyncedHousehold {
     pub reminder_system: Arc<ReminderSystem>,
     pub jobs: Arc<JobInteractors>,
     pub job_queue: JobQueue,
+    pub wake: Arc<WakeInteractors>,
     /// The calendars that others offer.
     pub files: Arc<dyn WebFileProvider>,
     sync: Arc<SyncInteractors>,
@@ -131,6 +136,16 @@ impl SyncedHousehold {
             Arc::new(DeviceSystem),
             files.clone(),
         ));
+        let wake = Arc::new(WakeInteractors::new(
+            folder,
+            keystore.clone(),
+            session.clone(),
+            sync_queue.clone(),
+            notices.clone(),
+            sync.wake_signals(),
+            Arc::new(WakeSystem),
+            Arc::new(HttpsWakeProvider::default()),
+        ));
         // Lets in devices that hold the recovery sheet, also while locked.
         let recovery = Arc::new(RecoveryInteractors::new(
             folder,
@@ -142,14 +157,17 @@ impl SyncedHousehold {
             PendingJoinApproval::default(),
             Arc::new(|_| {}),
         ));
+        let (synced, wake_requests) = mpsc::channel();
         sync_in_background(
             sync.clone(),
             recovery.clone(),
             reminders.clone(),
             job_queue.clone(),
+            synced.clone(),
             requests,
         );
-        work_in_background(jobs.clone(), job_requests);
+        work_in_background(jobs.clone(), synced, job_requests);
+        wake_in_background(wake.clone(), wake_requests);
         plan_in_background(reminders.clone(), plan_requests);
         #[cfg(not(target_os = "android"))]
         remind_in_background(reminders.clone(), reminder_system.clone());
@@ -162,6 +180,7 @@ impl SyncedHousehold {
             reminder_system,
             jobs,
             job_queue,
+            wake,
             files,
             sync,
             #[cfg(target_os = "android")]
@@ -186,6 +205,31 @@ impl SyncedHousehold {
         self.is_answering.store(true, Ordering::Relaxed);
         self.sync.start_answering();
         self.sync_queue.add(SyncTrigger::Started);
+        #[cfg(target_os = "android")]
+        self.renew_wake_registration();
+    }
+
+    /// Asks the push service for the address again. Does not wait for it.
+    #[cfg(target_os = "android")]
+    fn renew_wake_registration(&self) {
+        let wake = self.wake.clone();
+        thread::spawn(move || {
+            if let Err(error) = with_context(|| wake.renew_registration()) {
+                eprintln!("the address to be woken at was not saved: {error}");
+            }
+        });
+    }
+
+    /// The push service has a new address for this phone, or none any more.
+    #[cfg(target_os = "android")]
+    pub fn update_wake_endpoint(&self, url: Option<String>) {
+        if let Err(error) = with_context(|| self.wake.update_wake_endpoint(url)) {
+            // The next start of the app asks for it again.
+            eprintln!("the address to be woken at was not saved: {error}");
+        }
+        if let Some(app) = PAGES.get() {
+            let _ = app.emit("wake-endpoint-updated", ());
+        }
     }
 
     /// What keeps the devices from staying in sync right now.
@@ -217,6 +261,8 @@ impl SyncedHousehold {
         let synced = self.sync.sync_changes(SyncTrigger::Scheduled).is_some();
         // Android may stop the process right after this.
         self.jobs.run_due_jobs(JobTrigger::Scheduled);
+        // This may be the only time today that anybody hears of a change.
+        self.wake.wake_devices();
         // Also in case Android has lost the alarm.
         with_context(|| self.reminders.plan_reminders());
         // A device that waits with the recovery sheet also gets in from here.
@@ -269,6 +315,7 @@ fn sync_in_background(
     recovery: Arc<RecoveryInteractors>,
     reminders: Arc<ReminderInteractors>,
     job_queue: JobQueue,
+    synced: Sender<()>,
     requests: SyncRequests,
 ) {
     thread::Builder::new()
@@ -279,6 +326,7 @@ fn sync_in_background(
                     with_context(|| reminders.plan_reminders());
                     announce(&household);
                 }
+                let _ = synced.send(());
                 approve_in_background(recovery.clone());
                 // First hear what the others have done already.
                 job_queue.add(match trigger {
@@ -291,7 +339,7 @@ fn sync_in_background(
 }
 
 /// Does the jobs that are up to this device, for as long as the process runs.
-fn work_in_background(jobs: Arc<JobInteractors>, requests: JobRequests) {
+fn work_in_background(jobs: Arc<JobInteractors>, synced: Sender<()>, requests: JobRequests) {
     thread::Builder::new()
         .name("jobs".into())
         .spawn(move || {
@@ -299,9 +347,31 @@ fn work_in_background(jobs: Arc<JobInteractors>, requests: JobRequests) {
                 for trigger in triggers {
                     jobs.run_due_jobs(trigger);
                 }
+                let _ = synced.send(());
                 if let Some(app) = PAGES.get() {
                     let _ = app.emit("background-work-done", ());
                 }
+            }
+        })
+        .expect("the system can start a thread");
+}
+
+/// Wakes the phones that a sync could not reach, for as long as the process
+/// runs. A push service that takes long holds up nobody.
+fn wake_in_background(wake: Arc<WakeInteractors>, requests: Receiver<()>) {
+    thread::Builder::new()
+        .name("wake".into())
+        .spawn(move || {
+            let mut next_in = None;
+            loop {
+                let request = match next_in {
+                    Some(pause) => requests.recv_timeout(pause),
+                    None => requests.recv().map_err(|_| RecvTimeoutError::Disconnected),
+                };
+                if request == Err(RecvTimeoutError::Disconnected) {
+                    break;
+                }
+                next_in = wake.wake_devices();
             }
         })
         .expect("the system can start a thread");

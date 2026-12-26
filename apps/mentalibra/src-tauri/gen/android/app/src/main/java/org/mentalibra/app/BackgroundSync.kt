@@ -3,10 +3,13 @@ package org.mentalibra.app
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
+import android.os.Build
 import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequest
+import androidx.work.OutOfQuotaPolicy
 import androidx.work.PeriodicWorkRequest
 import androidx.work.WorkManager
 import java.util.concurrent.TimeUnit
@@ -59,6 +62,23 @@ object BackgroundSync {
     WorkManager.getInstance(context).enqueue(request)
   }
 
+  /** Another device has something new. */
+  fun syncSoon(context: Context, pauseMillis: Long) {
+    val online = Constraints.Builder()
+      .setRequiredNetworkType(NetworkType.CONNECTED)
+      .build()
+    val request = OneTimeWorkRequest.Builder(SyncWorker::class.java)
+      .setConstraints(online)
+      .setInitialDelay(pauseMillis, TimeUnit.MILLISECONDS)
+    // An older Android would want a notification for it.
+    if (pauseMillis == 0L && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+      request.setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+    }
+    // A sync that runs already may have missed the latest change.
+    WorkManager.getInstance(context)
+      .enqueueUniqueWork("woken", ExistingWorkPolicy.APPEND_OR_REPLACE, request.build())
+  }
+
   /** Only once the app has started: before that, Rust has nothing to check. */
   @Synchronized
   fun watchNetwork(context: Context) {
@@ -79,6 +99,7 @@ object BackgroundSync {
   /** Call before anything in Rust, unless the app is open anyway. */
   fun prepare(context: Context) {
     Reminders.prepare(context)
+    Wake.prepare(context)
     prepareContext(context.applicationContext)
   }
 
@@ -93,6 +114,7 @@ object BackgroundSync {
     start()
     Reminders.prepare(context)
     Updates.prepare(context)
+    Wake.prepare(context)
     resumeWork()
   }
 

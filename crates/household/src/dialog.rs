@@ -652,3 +652,45 @@ pub enum TestReminderOutcome {
     Scheduled,
     NotAllowed,
 }
+
+/// How the others may wake this phone.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "kind", content = "value")]
+pub enum WakeMethod {
+    /// Not at all: it looks by itself every now and then.
+    PeriodicOnly,
+    /// Through the app with this identifier.
+    Distributor(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum WakeMethodOutcome {
+    Chosen,
+    /// The app has been removed in the meantime.
+    NoDistributor,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum WakeState {
+    PeriodicOnly,
+    /// The push service has not sent an address yet.
+    Registering,
+    On,
+    /// Somebody has removed the chosen app.
+    DistributorMissing,
+}
+
+/// What the page about waking shows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WakeSettings {
+    pub state: WakeState,
+    pub distributors: Vec<DistributorSummary>,
+    pub chosen_distributor_id: Option<String>,
+}
+
+/// An app that passes signals on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DistributorSummary {
+    pub distributor_id: String,
+    pub name: String,
+}

@@ -53,6 +53,8 @@
 //!              last_run (JSON)
 //!   device_status:<device id>:<field>
 //!              has_mains_power, seen_at
+//!   wake_endpoint:<device id>
+//!              signature (64 bytes) and signed bytes
 //!
 //! background area, one per person, derived from the personal key
 //!   schema, area_id, kind
@@ -169,6 +171,8 @@ pub(crate) const TASK: &str = "task:";
 pub(crate) const PERSON: &str = "person:";
 /// Starts the key of the reminder preferences of a member.
 pub(crate) const REMINDERS: &str = "reminders:";
+/// Starts the key of where a phone can be woken.
+pub(crate) const WAKE_ENDPOINT: &str = "wake_endpoint:";
 pub(crate) const FAMILY_KEY_UPDATE_OF: &str = "family_key_update:";
 
 /// Where the task is, at the root of its area.

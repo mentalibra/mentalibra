@@ -3,6 +3,7 @@
   import PageFrame from "#lib/household/PageFrame.svelte";
   import SpikeLinks from "#lib/household/SpikeLinks.svelte";
   import { pickLocale, t, type MessageKey } from "#lib/i18n.ts";
+  import { showWakeSettings } from "#lib/settings/wake.ts";
   import type { FramedPageName } from "./navigation.ts";
 
   type AppInfo = { version: string; core_version: string };
@@ -10,7 +11,10 @@
   let { onopen }: { onopen: (page: FramedPageName) => void } = $props();
 
   const locale = pickLocale(navigator.language);
-  const entries: [FramedPageName, MessageKey][] = [
+  const wakeEntries: [FramedPageName, MessageKey][] = [["wake", "wakeTitle"]];
+  /** Nobody has to wake a computer. */
+  let canBeWoken = $state(false);
+  const entries = $derived<[FramedPageName, MessageKey][]>([
     ["household", "householdTitle"],
     ["pairing", "devicesTitle"],
     ["private", "privateTitle"],
@@ -18,14 +22,18 @@
     ["newSheet", "newSheet"],
     ["feeds", "feedsTitle"],
     ["background", "backgroundTitle"],
+    ...(canBeWoken ? wakeEntries : []),
     ["settings", "settingsTitle"],
-  ];
+  ]);
   let info = $state<AppInfo | null>(null);
 
   $effect(() => {
     invoke<AppInfo>("app_info")
       .then((result) => (info = result))
       .catch(() => (info = null));
+    showWakeSettings()
+      .then((settings) => (canBeWoken = settings !== null))
+      .catch(() => (canBeWoken = false));
   });
 </script>
 

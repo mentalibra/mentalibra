@@ -6,6 +6,7 @@
 //! <folder>/devices               format (1) nonce (24) ciphertext
 //! <folder>/decisions             format (1) nonce (24) ciphertext
 //! <folder>/reminders             format (1) nonce (24) ciphertext
+//! <folder>/wake                  format (1) nonce (24) ciphertext
 //! <folder>/areas/<area id>.area  format (1) area id (16) key version (4)
 //!                                nonce (24) ciphertext
 //! <folder>/areas/<area id>.area.damaged
@@ -150,6 +151,16 @@ impl HouseholdFileProvider {
         let is_real = |error: &io::Error| error.kind() != ErrorKind::NotFound;
         let error = removed.into_iter().filter_map(Result::err).find(is_real);
         error.map_or(Ok(()), Err)
+    }
+
+    /// Replaces the file of the numbers that wake endpoints had.
+    pub fn write_wake_numbers_file(&self, blob: &ProtectedBlob) -> io::Result<()> {
+        self.write_blob("wake", blob)
+    }
+
+    /// That file, if there is one and it can be parsed.
+    pub fn read_wake_numbers_file(&self) -> Option<ProtectedBlob> {
+        parse_blob(&fs::read(self.folder.join("wake")).ok()?)
     }
 
     fn write_blob(&self, name: &str, blob: &ProtectedBlob) -> io::Result<()> {

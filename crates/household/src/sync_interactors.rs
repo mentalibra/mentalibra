@@ -28,6 +28,7 @@ use crate::{
     session::Session,
     sync_notices::SyncNotices,
     sync_queue::{SyncQueue, SyncTrigger},
+    wake_signals::WakeSignals,
 };
 
 /// Called from another thread after another device has synced with this one.
@@ -42,6 +43,7 @@ pub struct SyncInteractors {
     rotation: FamilyKeyRotation,
     notices: SyncNotices,
     sync_queue: SyncQueue,
+    wake_signals: WakeSignals,
     on_synced: SyncListener,
 }
 
@@ -92,6 +94,7 @@ impl SyncInteractors {
             session,
             peers,
             sync_queue,
+            wake_signals: WakeSignals::default(),
             on_synced,
         }
     }
@@ -144,7 +147,17 @@ impl SyncInteractors {
 
     /// For whoever has to sync in the middle of something else.
     pub fn partner_sync(&self) -> PartnerSync {
-        PartnerSync::new(self.session.clone(), self.device_sync.clone())
+        PartnerSync::new(
+            self.session.clone(),
+            self.device_sync.clone(),
+            self.sync_queue.clone(),
+            self.wake_signals.clone(),
+        )
+    }
+
+    /// Which phones still have to be woken.
+    pub fn wake_signals(&self) -> WakeSignals {
+        self.wake_signals.clone()
     }
 
     /// What keeps the devices from staying in sync right now.
@@ -171,8 +184,8 @@ fn answer_sync(
     connection: SyncConnection,
 ) -> Option<HouseholdSummary> {
     session.read_syncable_household()?;
-    let is_known = device_sync.upgrade()?.answer(connection);
-    is_known.then(|| summarize(session)).flatten()
+    device_sync.upgrade()?.answer(connection)?;
+    summarize(session)
 }
 
 /// Whoever is not active any more loses the connection at once, also in the

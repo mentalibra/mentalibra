@@ -32,3 +32,6 @@
 -keep class org.mentalibra.app.Updates {
     *;
 }
+-keep class org.mentalibra.app.Wake {
+    *;
+}

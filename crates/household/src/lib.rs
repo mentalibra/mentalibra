@@ -69,7 +69,9 @@ pub mod pin_attempts;
 pub mod private_area;
 pub mod private_interactors;
 pub mod private_reminders;
+pub mod push_provider;
 pub mod qr_code;
+pub mod received_wake_signals;
 pub mod recovered_device;
 pub mod recovery_approval_rules;
 pub mod recovery_code_factory;
@@ -102,3 +104,8 @@ mod vault_rules;
 #[cfg(test)]
 mod vault_tests;
 pub mod waiting_request;
+pub mod wake_endpoints;
+pub mod wake_interactors;
+pub mod wake_rules;
+mod wake_settings_mapping;
+pub mod wake_signals;

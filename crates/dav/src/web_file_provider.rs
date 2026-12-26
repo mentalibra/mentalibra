@@ -3,18 +3,13 @@
 use std::{fmt, io::Read, net::IpAddr, time::Duration};
 
 use mentalibra_core::server_problem::ServerProblem;
-use ureq::{
-    Agent, Error,
-    config::Config,
-    http::Uri,
-    unversioned::{
-        resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver},
-        transport::{DefaultConnector, NextTimeout},
-    },
-};
+use ureq::{Agent, Error};
 use url::Url;
 
-use crate::server_address_rules::ServerAddressRules;
+use crate::{
+    server_address_rules::ServerAddressRules,
+    web_agent::{NotPublic, create_agent},
+};
 
 /// Much more than any calendar. An old phone must not run out of memory.
 const MAX_BYTES: u64 = 20 * 1024 * 1024;
@@ -40,21 +35,8 @@ impl Default for HttpsFileProvider {
 
 impl HttpsFileProvider {
     fn new(is_https_only: bool, may_call: fn(IpAddr) -> bool) -> Self {
-        let config = Config::builder()
-            .https_only(is_https_only)
-            .http_status_as_error(false)
-            .max_redirects(MAX_REDIRECTS)
-            .timeout_global(Some(TIMEOUT))
-            // A proxy would look the name up on its own.
-            .proxy(None)
-            .user_agent("Mentalibra")
-            .build();
-        let resolver = CheckingResolver {
-            inner: DefaultResolver::default(),
-            may_call,
-        };
         Self {
-            agent: Agent::with_parts(config, DefaultConnector::default(), resolver),
+            agent: create_agent(is_https_only, may_call, TIMEOUT, MAX_REDIRECTS),
         }
     }
 }
@@ -88,47 +70,6 @@ fn convert(error: &Error) -> ServerProblem {
         _ => ServerProblem::NotReachable,
     }
 }
-
-/// Looks names up and passes on only what may be called. The connection goes
-/// to the very address that was checked: a second look could give another one.
-/// Asked again for every redirect.
-#[derive(Debug)]
-struct CheckingResolver {
-    inner: DefaultResolver,
-    may_call: fn(IpAddr) -> bool,
-}
-
-impl Resolver for CheckingResolver {
-    fn resolve(
-        &self,
-        uri: &Uri,
-        config: &Config,
-        timeout: NextTimeout,
-    ) -> Result<ResolvedSocketAddrs, Error> {
-        let found = self.inner.resolve(uri, config, timeout)?;
-        let mut allowed = self.empty();
-        let may_call = |address: &&std::net::SocketAddr| (self.may_call)(address.ip());
-        for address in found.iter().filter(may_call) {
-            allowed.push(*address);
-        }
-        if allowed.is_empty() {
-            return Err(Error::Other(Box::new(NotPublic)));
-        }
-        Ok(allowed)
-    }
-}
-
-/// The name leads into a network that is not public.
-#[derive(Debug)]
-struct NotPublic;
-
-impl fmt::Display for NotPublic {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("not a public address")
-    }
-}
-
-impl std::error::Error for NotPublic {}
 
 /// Files that a test puts there.
 #[cfg(any(test, feature = "test-data"))]

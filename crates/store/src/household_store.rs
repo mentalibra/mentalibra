@@ -204,6 +204,18 @@ mod tests {
     }
 
     #[test]
+    fn a_damaged_area_makes_room_for_a_new_one() {
+        let device = Device::new(memory_keystore());
+        let keys = device.found_household().unwrap();
+        let area_id = keys.ids.family_area_id;
+        device.areas().set_aside(area_id).unwrap();
+        let key = device.unlock(PIN).unwrap();
+        let key = key.iter().find(|key| key.area_id == area_id).unwrap();
+        let loaded = device.areas().load_area(key);
+        assert_eq!(loaded.err(), Some(StoreProblem::AreaMissing(area_id)));
+    }
+
+    #[test]
     fn household_is_back_after_a_restart() {
         let device = Device::new(memory_keystore());
         let keys = device.found_household().unwrap();

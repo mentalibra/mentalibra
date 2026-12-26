@@ -1,6 +1,6 @@
 //! Gives the commands access to the interactors.
 
-use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use mentalibra_core::job::{BackgroundSummary, JobTrigger};
 use mentalibra_household::{
@@ -20,6 +20,7 @@ use mentalibra_household::{
     task_interactors::TaskInteractors,
     today_interactors::TodayInteractors,
     vault_interactors::VaultInteractors,
+    wake_interactors::WakeInteractors,
 };
 use mentalibra_store::keystore_provider::KeystoreProvider;
 use mentalibra_sync::rendezvous_provider::RendezvousProvider;
@@ -47,6 +48,7 @@ pub struct Interactors {
     pub tasks: TaskInteractors,
     pub today: TodayInteractors,
     pub settings: SettingsInteractors,
+    pub wake: Arc<WakeInteractors>,
     synced: &'static SyncedHousehold,
 }
 
@@ -138,6 +140,7 @@ impl Interactors {
                 household.reminder_system.clone(),
                 household.reminder_system.clone(),
             ),
+            wake: household.wake.clone(),
             synced: household,
         }
     }

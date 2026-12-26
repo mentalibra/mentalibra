@@ -16,6 +16,8 @@ mod background_reminders;
 mod background_sync;
 #[cfg(target_os = "android")]
 mod background_updates;
+#[cfg(target_os = "android")]
+mod background_wake;
 mod calendar;
 mod device_system;
 mod feeds;
@@ -36,7 +38,8 @@ mod today;
 mod update_system;
 mod updates;
 mod vault;
-mod wake_spike;
+mod wake;
+mod wake_system;
 
 /// Basic information for the UI.
 #[derive(Debug, Serialize)]
@@ -62,8 +65,6 @@ pub fn run() {
         // Local notifications: AlarmManager on Android (no Google services),
         // toast notifications on Windows. Spike #3.
         .plugin(tauri_plugin_notification::init())
-        // Wake-up via UnifiedPush on Android, no Google services. Spike #4.
-        .plugin(tauri_plugin_unifiedpush::init())
         .manage(ai_spike::AiState::default())
         .manage(scan_spike::ScanState::default())
         .manage(sync_spike::SpikeState::default())
@@ -160,7 +161,9 @@ pub fn run() {
             vault::open_vault,
             vault::set_up_vault,
             vault::vault_status,
-            wake_spike::wake_spike_send
+            wake::show_wake_settings,
+            wake::choose_wake_method,
+            wake::open_wake_app_store
         ])
         .run(tauri::generate_context!())
         .expect("failed to start the Mentalibra app");
