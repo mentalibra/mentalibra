@@ -35,6 +35,12 @@
 //!              { "value": ... } in JSON), created_at, person:<id>
 //!              In the private area also busy_id, former_busy:<id>,
 //!              moved_from, moved_to: the created_at in the family area
+//!              From another calendar: server_version (JSON), what that one
+//!              says, always replaced as a whole. It takes the place of
+//!              title, place, time and excluded:<day>
+//!   feed:<id>:<field>
+//!              name, url, person:<id>, is_reminding, was_empty. Of a removed
+//!              one only removed_at is left, for good
 //!
 //! family area
 //!   busy:<id>:<field>
@@ -53,7 +59,9 @@
 //! what one deleted can come back.
 //! ```
 
-use crate::household::{BusyId, DeviceId, EventId, ItemId, JobId, ListId, MemberId, TaskId};
+use crate::household::{
+    BusyId, DeviceId, EventId, FeedId, ItemId, JobId, ListId, MemberId, TaskId,
+};
 
 /// Version of this layout. Raise it only for changes older apps cannot read.
 pub(crate) const SCHEMA_VERSION: i64 = 0;
@@ -120,6 +128,14 @@ pub(crate) const EXCLUDED: &str = "excluded:";
 /// Starts the field of a block that an event does not have any more.
 pub(crate) const FORMER_BUSY: &str = "former_busy:";
 
+/// What another calendar says about an event.
+pub(crate) const SERVER_VERSION: &str = "server_version";
+
+pub(crate) const URL: &str = "url";
+pub(crate) const IS_REMINDING: &str = "is_reminding";
+pub(crate) const WAS_EMPTY: &str = "was_empty";
+pub(crate) const REMOVED_AT: &str = "removed_at";
+
 pub(crate) const NEEDS: &str = "needs";
 pub(crate) const EVERY_MINUTES: &str = "every_minutes";
 pub(crate) const NEXT_RUN_AT: &str = "next_run_at";
@@ -132,6 +148,8 @@ pub(crate) const SEEN_AT: &str = "seen_at";
 pub(crate) const EVENT: &str = "event:";
 /// Starts the keys of all busy blocks.
 pub(crate) const BUSY: &str = "busy:";
+/// Starts the keys of all feeds.
+pub(crate) const FEED: &str = "feed:";
 /// Starts the keys of all jobs.
 pub(crate) const JOB: &str = "job:";
 /// Starts the keys of what the devices can do.
@@ -172,6 +190,11 @@ pub(crate) fn event_prefix(event_id: EventId) -> String {
 /// area.
 pub(crate) fn busy_prefix(busy_id: BusyId) -> String {
     format!("{BUSY}{busy_id}:")
+}
+
+/// Starts the keys of everything about the feed, at the root of its area.
+pub(crate) fn feed_prefix(feed_id: FeedId) -> String {
+    format!("{FEED}{feed_id}:")
 }
 
 /// Starts the keys of everything about the job, at the root of its area.

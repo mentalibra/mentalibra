@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     event::CalendarEntry,
-    household::{MemberId, Timestamp},
+    household::{FeedId, MemberId, Timestamp},
     task_occurrence::TaskOccurrence,
 };
 
@@ -94,6 +94,8 @@ pub struct ReminderSources {
     pub member_ids: BTreeSet<MemberId>,
     pub occurrences: Vec<TaskOccurrence>,
     pub entries: Vec<CalendarEntry>,
+    /// The feeds that remind like events of our own.
+    pub reminding_feeds: BTreeSet<FeedId>,
     pub preferences: ReminderPreferences,
     pub device: DeviceReminders,
 }
@@ -222,6 +224,7 @@ pub(crate) mod test_data {
             member_ids: BTreeSet::from([ME, PARTNER]),
             occurrences: Vec::new(),
             entries: Vec::new(),
+            reminding_feeds: BTreeSet::new(),
             preferences: ReminderPreferences {
                 morning_summary_at: None,
                 quiet_from: clock(0, 0),

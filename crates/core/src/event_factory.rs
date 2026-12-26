@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use crate::{
-    event::Event,
+    event::{Event, EventSource},
     event_draft::{EventDraft, EventEntry, EventProblem, EventVisibility},
     event_schedule_factory::EventScheduleFactory,
     household::{BusyId, EventId},
@@ -27,6 +27,7 @@ impl EventFactory {
         Ok(EventEntry {
             event: Event {
                 event_id,
+                source: EventSource::Mentalibra,
                 title: draft.title,
                 place: draft.place,
                 time,

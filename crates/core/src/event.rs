@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     event_draft::EventEntry,
-    household::{BusyId, EventId, MemberId, Timestamp},
+    household::{BusyId, EventId, FeedId, MemberId, Timestamp},
     task::Recurrence,
 };
 
@@ -16,6 +16,7 @@ use crate::{
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Event {
     pub event_id: EventId,
+    pub source: EventSource,
     pub title: String,
     pub place: Option<String>,
     /// The first time, if it comes back.
@@ -31,6 +32,25 @@ pub struct Event {
     pub created_at: Timestamp,
     /// Set while the event is in the trash.
     pub trashed_at: Option<Timestamp>,
+}
+
+/// Where an event comes from. Only those of Mentalibra can be changed here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EventSource {
+    Mentalibra,
+    Feed(FeedId),
+    /// Written by a newer app.
+    Unknown,
+}
+
+/// What another calendar says about an event.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EventContent {
+    pub title: String,
+    pub place: Option<String>,
+    pub time: EventTime,
+    pub recurrence: Option<EventRecurrence>,
+    pub excluded_days: BTreeSet<Date>,
 }
 
 /// From when to when.
@@ -200,6 +220,7 @@ pub(crate) mod test_data {
     pub fn full_event() -> Event {
         Event {
             event_id: EventId::from_bytes([1; 16]),
+            source: EventSource::Mentalibra,
             title: "Gymnastics".into(),
             place: Some("Gym".into()),
             time: afternoon(DAY),
