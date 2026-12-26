@@ -14,6 +14,8 @@ const framed: Record<FramedPageName, true> = {
   vault: true,
   pairing: true,
   newSheet: true,
+  feeds: true,
+  background: true,
 };
 const framedNames = Object.keys(framed) as FramedPageName[];
 

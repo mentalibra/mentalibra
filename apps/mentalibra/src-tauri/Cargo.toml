@@ -20,6 +20,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 mentalibra-core.workspace = true
+mentalibra-dav.workspace = true
 mentalibra-household.workspace = true
 mentalibra-store.workspace = true
 mentalibra-sync.workspace = true
@@ -52,6 +53,7 @@ sys-locale = "0.3"
 [target.'cfg(windows)'.dependencies]
 # The version that the notification plugin of Tauri uses.
 tauri-winrt-notification = "0.8"
+windows-sys = { version = "0.61", features = ["Win32_System_Power"] }
 
 [features]
 spike-llm = ["dep:llama-cpp-2"]

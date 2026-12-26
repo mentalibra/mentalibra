@@ -14,8 +14,12 @@ use std::{
     time::Duration,
 };
 
+use mentalibra_core::job::JobTrigger;
+use mentalibra_dav::web_file_provider::{HttpsFileProvider, WebFileProvider};
 use mentalibra_household::{
     dialog::{DeviceSummary, HouseholdSummary, SyncNoticeSummary},
+    job_interactors::JobInteractors,
+    job_queue::{JobQueue, JobRequests},
     pending_join_approval::PendingJoinApproval,
     recovery_interactors::RecoveryInteractors,
     reminder_interactors::ReminderInteractors,
@@ -37,7 +41,8 @@ use tauri::Manager;
 use tauri::{AppHandle, Emitter, State};
 
 use crate::{
-    android_context::with_context, interactors::SharedInteractors, reminder_system::ReminderSystem,
+    android_context::with_context, device_system::DeviceSystem, interactors::SharedInteractors,
+    reminder_system::ReminderSystem,
 };
 
 /// Long enough for several changes at once, short enough to be done before the
@@ -61,6 +66,10 @@ pub struct SyncedHousehold {
     pub reminders: Arc<ReminderInteractors>,
     pub reminder_store: ReminderStore,
     pub reminder_system: Arc<ReminderSystem>,
+    pub jobs: Arc<JobInteractors>,
+    pub job_queue: JobQueue,
+    /// The calendars that others offer.
+    pub files: Arc<dyn WebFileProvider>,
     sync: Arc<SyncInteractors>,
     /// Android's one-time sync lets recovering devices in by itself.
     #[cfg(target_os = "android")]
@@ -96,7 +105,9 @@ impl SyncedHousehold {
             reminder_system.clone(),
             reminder_system.clone(),
         ));
+        let (job_queue, job_requests) = JobQueue::new();
         let after_sync = reminders.clone();
+        let after_answer = job_queue.clone();
         let sync = Arc::new(SyncInteractors::new(
             folder,
             keystore.clone(),
@@ -107,7 +118,18 @@ impl SyncedHousehold {
             Arc::new(move |household| {
                 with_context(|| after_sync.plan_reminders());
                 announce(&household);
+                after_answer.add(JobTrigger::Synced);
             }),
+        ));
+        let files: Arc<dyn WebFileProvider> = Arc::new(HttpsFileProvider::default());
+        let jobs = Arc::new(JobInteractors::new(
+            folder,
+            session.clone(),
+            sync_queue.clone(),
+            notices.clone(),
+            sync.partner_sync(),
+            Arc::new(DeviceSystem),
+            files.clone(),
         ));
         // Lets in devices that hold the recovery sheet, also while locked.
         let recovery = Arc::new(RecoveryInteractors::new(
@@ -120,7 +142,14 @@ impl SyncedHousehold {
             PendingJoinApproval::default(),
             Arc::new(|_| {}),
         ));
-        sync_in_background(sync.clone(), recovery.clone(), reminders.clone(), requests);
+        sync_in_background(
+            sync.clone(),
+            recovery.clone(),
+            reminders.clone(),
+            job_queue.clone(),
+            requests,
+        );
+        work_in_background(jobs.clone(), job_requests);
         plan_in_background(reminders.clone(), plan_requests);
         #[cfg(not(target_os = "android"))]
         remind_in_background(reminders.clone(), reminder_system.clone());
@@ -131,6 +160,9 @@ impl SyncedHousehold {
             reminders,
             reminder_store,
             reminder_system,
+            jobs,
+            job_queue,
+            files,
             sync,
             #[cfg(target_os = "android")]
             recovery,
@@ -183,6 +215,8 @@ impl SyncedHousehold {
         }
         self.sync.check_network();
         let synced = self.sync.sync_changes(SyncTrigger::Scheduled).is_some();
+        // Android may stop the process right after this.
+        self.jobs.run_due_jobs(JobTrigger::Scheduled);
         // Also in case Android has lost the alarm.
         with_context(|| self.reminders.plan_reminders());
         // A device that waits with the recovery sheet also gets in from here.
@@ -234,6 +268,7 @@ fn sync_in_background(
     sync: Arc<SyncInteractors>,
     recovery: Arc<RecoveryInteractors>,
     reminders: Arc<ReminderInteractors>,
+    job_queue: JobQueue,
     requests: SyncRequests,
 ) {
     thread::Builder::new()
@@ -245,6 +280,28 @@ fn sync_in_background(
                     announce(&household);
                 }
                 approve_in_background(recovery.clone());
+                // First hear what the others have done already.
+                job_queue.add(match trigger {
+                    SyncTrigger::Started => JobTrigger::Started,
+                    _ => JobTrigger::Synced,
+                });
+            }
+        })
+        .expect("the system can start a thread");
+}
+
+/// Does the jobs that are up to this device, for as long as the process runs.
+fn work_in_background(jobs: Arc<JobInteractors>, requests: JobRequests) {
+    thread::Builder::new()
+        .name("jobs".into())
+        .spawn(move || {
+            while let Some(triggers) = requests.wait_for_next() {
+                for trigger in triggers {
+                    jobs.run_due_jobs(trigger);
+                }
+                if let Some(app) = PAGES.get() {
+                    let _ = app.emit("background-work-done", ());
+                }
             }
         })
         .expect("the system can start a thread");

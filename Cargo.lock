@@ -3413,6 +3413,7 @@ dependencies = [
  "memory-stats",
  "mentalibra-ai",
  "mentalibra-core",
+ "mentalibra-dav",
  "mentalibra-household",
  "mentalibra-scan",
  "mentalibra-store",
@@ -3430,6 +3431,7 @@ dependencies = [
  "tokio",
  "ureq",
  "whisper-rs",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

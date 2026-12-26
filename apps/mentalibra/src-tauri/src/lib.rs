@@ -9,6 +9,7 @@ mod ai_spike;
 #[cfg(target_os = "android")]
 mod android_bridge;
 mod android_context;
+mod background;
 #[cfg(target_os = "android")]
 mod background_reminders;
 #[cfg(target_os = "android")]
@@ -16,6 +17,8 @@ mod background_sync;
 #[cfg(target_os = "android")]
 mod background_updates;
 mod calendar;
+mod device_system;
+mod feeds;
 mod household;
 mod interactors;
 mod lists;
@@ -79,6 +82,12 @@ pub fn run() {
             ai_spike::ai_spike_download,
             ai_spike::ai_spike_llm,
             ai_spike::ai_spike_stt,
+            background::request_job,
+            background::show_background_work,
+            feeds::preview_feed,
+            feeds::remove_feed,
+            feeds::save_feed,
+            feeds::show_feeds,
             household::add_cared_for_person,
             household::edit_cared_for_person,
             household::show_household,

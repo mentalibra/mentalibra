@@ -22,8 +22,13 @@ use mentalibra_store::{
 use serde::Serialize;
 
 use crate::{
-    area_changes::AreaChanges, clock_provider::ClockProvider, dialog::FeedSummary,
-    household_feeds::HouseholdFeeds, session::Session, sync_notices::SyncNotices,
+    area_changes::AreaChanges,
+    clock_provider::ClockProvider,
+    dialog::{FeedSummary, FeedsSummary},
+    household_feeds::HouseholdFeeds,
+    household_persons::HouseholdPersons,
+    session::Session,
+    sync_notices::SyncNotices,
     sync_queue::SyncQueue,
 };
 
@@ -58,6 +63,7 @@ pub enum RemoveFeedOutcome {
 pub struct FeedInteractors {
     session: Session,
     feeds: HouseholdFeeds,
+    persons: HouseholdPersons,
     file: FeedFile,
 }
 
@@ -73,21 +79,23 @@ impl FeedInteractors {
         let areas = AreaStore::new(HouseholdFileProvider::new(folder));
         let area_changes = AreaChanges::new(session.clone(), areas, sync_queue, notices);
         Self {
-            feeds: HouseholdFeeds::new(session.clone(), area_changes),
+            feeds: HouseholdFeeds::new(session.clone(), area_changes.clone()),
+            persons: HouseholdPersons::new(session.clone(), area_changes),
             file: FeedFile::new(files),
             session,
         }
     }
 
-    /// By name.
-    ///
     /// # Panics
     /// If the household is locked.
-    pub fn show_feeds(&self) -> Vec<FeedSummary> {
+    pub fn show_feeds(&self) -> FeedsSummary {
         let family = self.session.read_open_household().into_family_area();
         let mut feeds = FeedDocumentMapper::list(&family.document);
         feeds.sort_by_cached_key(|feed| feed.name.to_lowercase());
-        feeds.into_iter().map(FeedSummary::from).collect()
+        FeedsSummary {
+            feeds: feeds.into_iter().map(FeedSummary::from).collect(),
+            persons: self.persons.list_names(),
+        }
     }
 
     /// Loads the calendar once, so that a wrong link shows at once. Takes up
@@ -295,7 +303,7 @@ mod tests {
             let outcome = feeds.preview_feed(address);
             assert_eq!(outcome, PreviewFeedOutcome::Problem(problem));
         }
-        assert_eq!(feeds.show_feeds(), []);
+        assert_eq!(feeds.show_feeds().feeds, []);
     }
 
     #[test]
@@ -311,7 +319,7 @@ mod tests {
         feeds
             .save_feed(feed("Holidays", "webcal://school.example/a"))
             .unwrap();
-        let shown = feeds.show_feeds();
+        let shown = feeds.show_feeds().feeds;
         assert_eq!(shown[1].name, "Holidays");
         let expected = FeedSummary {
             feed_id: shown[0].feed_id.clone(),
@@ -349,7 +357,7 @@ mod tests {
             let outcome = feeds.save_feed(draft).unwrap();
             assert_eq!(outcome, SaveFeedOutcome::Invalid(problem));
         }
-        assert_eq!(feeds.show_feeds().len(), 1);
+        assert_eq!(feeds.show_feeds().feeds.len(), 1);
     }
 
     #[test]
@@ -359,7 +367,7 @@ mod tests {
         feeds.save_feed(feed("Club", LINK)).unwrap();
         let jobs = jobs(&home, files.clone());
         jobs.run_due_jobs(JobTrigger::Synced);
-        let feed_id = FeedId::parse(&feeds.show_feeds()[0].feed_id);
+        let feed_id = FeedId::parse(&feeds.show_feeds().feeds[0].feed_id);
         let me = calendar(&home).show_calendar(crate::dialog::CalendarPeriod {
             view: crate::dialog::CalendarView::Week,
             date: None,
@@ -391,14 +399,14 @@ mod tests {
         let jobs = jobs(&home, files.clone());
         jobs.run_due_jobs(JobTrigger::Synced);
         assert_eq!(list_titles(&home), ["Match", "Training"]);
-        let feed_id = feeds.show_feeds()[0].feed_id.clone();
+        let feed_id = feeds.show_feeds().feeds[0].feed_id.clone();
         assert_eq!(
             feeds.remove_feed(&feed_id).unwrap(),
             RemoveFeedOutcome::Removed
         );
         assert_eq!(list_titles(&home), Vec::<String>::new());
         assert_eq!(calendar(&home).show_deleted_events(), []);
-        assert_eq!(feeds.show_feeds(), []);
+        assert_eq!(feeds.show_feeds().feeds, []);
         assert_eq!(jobs.show_background_work().rows, []);
 
         for missing in [feed_id.as_str(), "nothing"] {

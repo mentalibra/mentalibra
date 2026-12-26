@@ -7,7 +7,9 @@ import {
   newEvent,
   periodName,
   turnPage,
+  noticesOf,
   type CalendarDay,
+  type CalendarRow,
   type EventTime,
 } from "./calendar";
 
@@ -120,5 +122,20 @@ describe("moveEnd", () => {
     }
     expect(moveEnd(end, start, at("2028-01-01", "10:00"))).toBe(start);
     expect(moveEnd(start, end, at("9999-12-31", "23:00"))).toBe(end);
+  });
+});
+
+describe("noticesOf", () => {
+  const row = (title: string, is_notice: boolean) =>
+    ({
+      start: null,
+      end: null,
+      is_notice,
+      subject: { kind: "Event", value: { draft: { title } } },
+    }) as CalendarRow;
+
+  it("names only what is not worth a row", () => {
+    const rows = [row("Holidays", true), row("Doctor", false), row("", true)];
+    expect(noticesOf("en", rows)).toEqual(["Holidays", "untitled"]);
   });
 });

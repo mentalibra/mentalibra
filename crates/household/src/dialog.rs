@@ -321,6 +321,15 @@ pub struct EventSummary {
     pub feed_name: Option<String>,
 }
 
+/// What the page about subscribed calendars shows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FeedsSummary {
+    /// By name.
+    pub feeds: Vec<FeedSummary>,
+    /// Whom the events can be about.
+    pub persons: Vec<PersonName>,
+}
+
 /// A calendar that is subscribed to, as the page shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FeedSummary {

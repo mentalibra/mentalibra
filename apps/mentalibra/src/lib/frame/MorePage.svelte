@@ -16,6 +16,8 @@
     ["private", "privateTitle"],
     ["vault", "vaultTitle"],
     ["newSheet", "newSheet"],
+    ["feeds", "feedsTitle"],
+    ["background", "backgroundTitle"],
     ["settings", "settingsTitle"],
   ];
   let info = $state<AppInfo | null>(null);

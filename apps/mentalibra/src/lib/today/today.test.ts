@@ -14,6 +14,7 @@ const task = (title: string, is_private = false) =>
 const event = (event_id: string, is_private = false): CalendarRow => ({
   start: null,
   end: null,
+  is_notice: false,
   subject: {
     kind: "Event",
     value: { key: { event_id, is_private } } as EventSummary,
@@ -23,6 +24,7 @@ const event = (event_id: string, is_private = false): CalendarRow => ({
 const busy: CalendarRow = {
   start: null,
   end: null,
+  is_notice: false,
   subject: { kind: "Busy", value: { name: "Robin", is_me: false } },
 };
 

@@ -46,12 +46,16 @@ export type EventSummary = {
   has_unknown_days: boolean;
   can_edit: boolean;
   person_names: string[];
+  /** The subscribed calendar it comes from. */
+  feed_name: string | null;
 };
 
 export type CalendarRow = {
   /** On the clock of this device, if it starts on this day. */
   start: string | null;
   end: string | null;
+  /** Good to know, but nothing to do, like holidays. */
+  is_notice: boolean;
   subject:
     | { kind: "Event"; value: EventSummary }
     | { kind: "Busy"; value: { name: string | null; is_me: boolean } };
@@ -204,6 +208,18 @@ export function hoursThere(
   const hours = { start: time.start_time, end: time.end_time };
   return `${hoursText(locale, hours)} (${placeOf(time.time_zone)})`;
 }
+
+/** What to call it. Other calendars have events without a title. */
+export const titleOf = (locale: Locale, { draft }: EventSummary) =>
+  draft.title || t(locale, "untitledEvent");
+
+/** The names of holidays and the like, which are not worth a row. */
+export const noticesOf = (locale: Locale, rows: CalendarRow[]): string[] =>
+  rows.flatMap(({ is_notice, subject }) =>
+    is_notice && subject.kind === "Event"
+      ? [titleOf(locale, subject.value)]
+      : [],
+  );
 
 /** When it is on this day, here and, if that differs, where it takes place. */
 export function hoursOf(

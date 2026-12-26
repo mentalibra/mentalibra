@@ -274,7 +274,7 @@ mod tests {
     impl WebFileProvider for SlowFiles {
         fn load(&self, url: &url::Url) -> Result<Vec<u8>, ServerProblem> {
             let file = self.files.load(url);
-            let feed_id = self.feeds.show_feeds()[0].feed_id.clone();
+            let feed_id = self.feeds.show_feeds().feeds[0].feed_id.clone();
             match self.meanwhile.lock().unwrap().take() {
                 Some(Some(name)) => {
                     let mut draft = feed(name, LINK);
@@ -355,7 +355,7 @@ mod tests {
         assert_eq!(list_titles(&phone), ["Training"]);
 
         // Removed here, while the other one has just found something new.
-        let feed_id = on_phone.show_feeds()[0].feed_id.clone();
+        let feed_id = on_phone.show_feeds().feeds[0].feed_id.clone();
         on_phone.remove_feed(&feed_id).unwrap();
         let requested = JobTrigger::Requested(find_job_id(&laptop));
         laptop.jobs_without_partners(files.clone(), requested);

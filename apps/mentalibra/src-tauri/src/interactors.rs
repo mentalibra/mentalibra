@@ -2,10 +2,12 @@
 
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
+use mentalibra_core::job::{BackgroundSummary, JobTrigger};
 use mentalibra_household::{
     area_access_interactors::AreaAccessInteractors,
     calendar_interactors::CalendarInteractors,
     dialog::SyncNoticeSummary,
+    feed_interactors::FeedInteractors,
     household_interactors::HouseholdInteractors,
     list_interactors::ListInteractors,
     pairing_interactors::PairingInteractors,
@@ -40,6 +42,7 @@ pub struct Interactors {
     pub pairing: PairingInteractors,
     pub household: HouseholdInteractors,
     pub calendar: CalendarInteractors,
+    pub feeds: FeedInteractors,
     pub lists: ListInteractors,
     pub tasks: TaskInteractors,
     pub today: TodayInteractors,
@@ -101,6 +104,13 @@ impl Interactors {
                 household.sync_queue.clone(),
                 household.notices.clone(),
             ),
+            feeds: FeedInteractors::new(
+                &folder,
+                household.session.clone(),
+                household.sync_queue.clone(),
+                household.notices.clone(),
+                household.files.clone(),
+            ),
             lists: ListInteractors::new(
                 &folder,
                 household.session.clone(),
@@ -145,6 +155,16 @@ impl Interactors {
     /// What keeps the devices from staying in sync right now.
     pub fn list_sync_notices(&self) -> Vec<SyncNoticeSummary> {
         self.synced.list_notices()
+    }
+
+    /// What this device and the others do in the background.
+    pub fn show_background_work(&self) -> BackgroundSummary {
+        self.synced.jobs.show_background_work()
+    }
+
+    /// Never waits.
+    pub fn request_job(&self, trigger: JobTrigger) {
+        self.synced.job_queue.add(trigger);
     }
 
     /// Sets the alarm again.

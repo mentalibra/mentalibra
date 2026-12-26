@@ -12,10 +12,12 @@
     formatDay,
     hoursOf,
     newEvent,
+    noticesOf,
     periodName,
     restoreEvent,
     showCalendar,
     showDeletedEvents,
+    titleOf,
     turnPage,
     type CalendarDay,
     type CalendarRow,
@@ -72,8 +74,8 @@
     subject.kind === "Busy" ||
     !subject.value.key.is_private;
 
-  const withTitle = (key: MessageKey, { draft }: EventSummary) =>
-    t(locale, key).replace("{title}", () => draft.title);
+  const withTitle = (key: MessageKey, event: EventSummary) =>
+    t(locale, key).replace("{title}", () => titleOf(locale, event));
 
   async function load() {
     const wanted = { view, date };
@@ -298,6 +300,7 @@
     {:else}
       {#each days as day (day.date)}
         {#if day.rows.length > 0 || day.date === calendar.today || day.date === date}
+          {@const notices = noticesOf(locale, day.rows)}
           <section class:past={isPast(day)}>
             <h3 aria-current={day.date === calendar.today ? "date" : undefined}>
               {formatDay(locale, day.date, {
@@ -309,8 +312,11 @@
                 <span>{t(locale, "groupToday")}</span>
               {/if}
             </h3>
+            {#if notices.length > 0}
+              <p class="notices">{notices.join(" · ")}</p>
+            {/if}
             <ul>
-              {#each day.rows as row, index (index)}
+              {#each day.rows.filter((row) => !row.is_notice) as row, index (index)}
                 <li>
                   {#if row.subject.kind === "Event"}
                     {@const event = row.subject.value}
@@ -325,7 +331,9 @@
                           }
                         : undefined}
                     >
-                      {@render deleteButton(event)}
+                      {#if event.feed_name === null}
+                        {@render deleteButton(event)}
+                      {/if}
                     </EventView>
                   {:else}
                     {@const { name, is_me } = row.subject.value}
@@ -333,7 +341,9 @@
                   {/if}
                 </li>
               {:else}
-                <li class="nothing">{t(locale, "noEvents")}</li>
+                {#if notices.length === 0}
+                  <li class="nothing">{t(locale, "noEvents")}</li>
+                {/if}
               {/each}
             </ul>
           </section>
@@ -424,6 +434,13 @@
 
   section li {
     border-bottom: 1px solid var(--line);
+  }
+
+  .notices {
+    margin: 0;
+    font-size: 0.9em;
+    opacity: 0.85;
+    overflow-wrap: anywhere;
   }
 
   .nothing {

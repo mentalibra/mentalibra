@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onBackButtonPress } from "@tauri-apps/api/app";
+  import FeedsPage from "#lib/accounts/FeedsPage.svelte";
   import CalendarPage from "#lib/calendar/CalendarPage.svelte";
   import AppFrame from "#lib/frame/AppFrame.svelte";
   import { hasNothingToLose, mayGoBack, mayLeave } from "#lib/frame/leaving.ts";
@@ -30,6 +31,7 @@
   import { VAULT_IDLE_MILLIS } from "#lib/household/vault.ts";
   import ListsPage from "#lib/lists/ListsPage.svelte";
   import type { ListKey } from "#lib/lists/lists.ts";
+  import BackgroundPage from "#lib/settings/BackgroundPage.svelte";
   import { onReminderOpened } from "#lib/settings/settings.ts";
   import SettingsPage from "#lib/settings/SettingsPage.svelte";
   import type { TaskFilter } from "#lib/tasks/tasks.ts";
@@ -179,6 +181,13 @@
       <MorePage onopen={openFramed} />
     {:else if page.name === "settings"}
       <SettingsPage />
+    {:else if page.name === "feeds"}
+      <FeedsPage
+        household={page.household}
+        onbackground={() => openFramed("background")}
+      />
+    {:else if page.name === "background"}
+      <BackgroundPage household={page.household} />
     {:else if page.name === "household"}
       <HouseholdPage
         household={page.household}
