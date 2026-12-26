@@ -92,6 +92,14 @@ impl SessionState {
         self.open_vault = None;
     }
 
+    fn documents(&mut self) -> &mut [AreaDocument] {
+        match &mut self.household {
+            State::Open(open) => &mut open.documents,
+            State::Locked(locked) => &mut locked.documents,
+            State::Empty => &mut [],
+        }
+    }
+
     fn is_private_area_open(&self) -> bool {
         let State::Open(open) = &self.household else {
             return false;
@@ -165,10 +173,18 @@ impl Session {
         known_devices.expect("the device log is loaded together with the keyring")
     }
 
-    /// Opens the household.
-    pub fn open_session(&self, household: OpenHousehold) {
+    /// Opens the household. A background area that is held already stays.
+    pub fn open_session(&self, mut household: OpenHousehold) {
         let mut state = self.state();
         state.forget_vault();
+        if let Some(keys) = &household.keyring.background {
+            let area_id = keys.area_key.area_id;
+            let mut held = state.documents().iter_mut();
+            if let Some(area) = held.find(|area| area.area_id == area_id) {
+                household.area_keys.push(keys.area_key.clone());
+                household.documents.push(copy_area(area));
+            }
+        }
         state.household = State::Open(household);
     }
 
@@ -219,12 +235,8 @@ impl Session {
         change: impl FnOnce(AreaDocument) -> AreaDocument,
     ) -> Option<AreaDocument> {
         let mut state = self.state();
-        let open_areas = match &mut state.household {
-            State::Open(open) => open.documents.as_mut_slice(),
-            State::Locked(locked) => locked.documents.as_mut_slice(),
-            State::Empty => &mut [],
-        };
-        let area = open_areas.iter_mut().find(|area| area.area_id == area_id)?;
+        let mut documents = state.documents().iter_mut();
+        let area = documents.find(|area| area.area_id == area_id)?;
         *area = change(area.clone());
         Some(area.clone())
     }
@@ -321,6 +333,13 @@ impl Session {
             open.area_keys.retain(|key| is_kept(key.area_id));
             open.documents.retain(|document| is_kept(document.area_id));
         }
+    }
+
+    /// Whether the area is in memory, locked or open.
+    pub fn is_area_held(&self, area_id: AreaId) -> bool {
+        let mut state = self.state();
+        let mut documents = state.documents().iter();
+        documents.any(|area| area.area_id == area_id)
     }
 
     /// Whether the own private area is open.

@@ -88,6 +88,19 @@ impl HouseholdDocumentMapper {
         create_area(area_id, schema::KIND_BACKGROUND)
     }
 
+    /// Whether this is the document of a background area.
+    pub fn is_background_document(area: &AreaDocument) -> bool {
+        is_background(&area.document)
+    }
+
+    /// Whose private area this is. `None` for any other kind of area.
+    pub fn find_private_owner(area: &AreaDocument) -> Option<MemberId> {
+        let document = &area.document;
+        let kind = text(document, &ROOT, schema::KIND)?;
+        let member_id = text(document, &ROOT, schema::MEMBER_ID)?;
+        (kind == schema::KIND_PRIVATE).then(|| MemberId::parse(&member_id))?
+    }
+
     /// Reads the household from its family document, ignoring other areas.
     ///
     /// Entries that lack a required value are left out.
@@ -478,6 +491,28 @@ mod tests {
     fn merge(mut mine: AreaDocument, mut other: AreaDocument) -> AreaDocument {
         mine.document.merge(&mut other.document).unwrap();
         mine
+    }
+
+    #[test]
+    fn each_kind_of_area_is_told_apart() {
+        let area_id = AreaId::from_bytes([1; 16]);
+        let member_id = MemberId::from_bytes([2; 16]);
+        let now = Timestamp { unix_millis: 0 };
+        let private = Mapper::write_private_document(&Area { area_id, member_id }, now);
+        let background = Mapper::write_background_document(area_id);
+        // Says whose it is, but is of another kind.
+        let mut vault = Mapper::write_vault_document(area_id);
+        let owner = member_id.to_string();
+        vault.document.put(ROOT, schema::MEMBER_ID, owner).unwrap();
+        for (area, is_background, owner) in [
+            (private, false, Some(member_id)),
+            (background, true, None),
+            (vault, false, None),
+            (family(), false, None),
+        ] {
+            assert_eq!(Mapper::is_background_document(&area), is_background);
+            assert_eq!(Mapper::find_private_owner(&area), owner);
+        }
     }
 
     #[test]

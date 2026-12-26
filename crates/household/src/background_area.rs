@@ -44,25 +44,35 @@ impl BackgroundArea {
     }
 
     /// Opens the area with the keys in the keyring, locked or not. Without
-    /// them nothing happens. The caller waited for saving.
+    /// them nothing happens, nor if it is open already: what is in memory was
+    /// readable, the file may not be any more. The caller waited for saving.
     pub fn open(&self) {
         let Some(keys) = self.session.read_locked_keyring().background else {
             return;
         };
+        if self.session.is_area_held(keys.area_key.area_id) {
+            return;
+        }
         match self.load_or_create(keys.area_key) {
             Ok(area) => self.session.hold_background_area(area),
             Err(error) => warn!("the background area was not opened: {error}"),
         }
     }
 
-    /// Starts again with an empty area if the file is missing or damaged. The
-    /// other devices of this person have the content.
+    /// Starts again with an empty area if the file is missing or damaged, or
+    /// holds another area. The other devices of this person have the content.
     fn load_or_create(&self, key: AreaKey) -> Result<KeyedArea, SaveError> {
         match self.areas.load_area(&key) {
-            Ok(document) => return Ok(KeyedArea { document, key }),
+            Ok(document)
+                if document.area_id == key.area_id
+                    && HouseholdDocumentMapper::is_background_document(&document) =>
+            {
+                return Ok(KeyedArea { document, key });
+            }
+            Ok(_) => self.areas.set_aside(key.area_id)?,
             Err(StoreProblem::AreaMissing(_)) => {}
             Err(StoreProblem::AreaDamaged(area_id)) => self.areas.set_aside(area_id)?,
-            // A newer app wrote it.
+            // A newer app wrote it, or reading it may work the next time.
             Err(_) => return Err(SaveError::Unreadable),
         }
         let document = HouseholdDocumentMapper::write_background_document(key.area_id);
@@ -251,8 +261,61 @@ mod tests {
         area.document.document.put(ROOT, "schema", 99).unwrap();
         areas(&device).save_area(&mut area).unwrap();
         let file = file(&device, &session);
-        let written = fs::read(&file).unwrap();
-        assert!(!is_held(&start(&device), area_id(&session)));
-        assert_eq!(fs::read(&file).unwrap(), written);
+        let stays_closed = |written: Vec<u8>| {
+            fs::write(&file, &written).unwrap();
+            assert!(!is_held(&start(&device), area_id(&session)));
+            assert_eq!(fs::read(&file).unwrap(), written);
+        };
+        let mut written = fs::read(&file).unwrap();
+        stays_closed(written.clone());
+        written[0] += 1;
+        stays_closed(written);
+    }
+
+    /// Only another device of the same person could write such a file.
+    #[test]
+    fn another_area_in_its_place_replaces_nothing() {
+        let (device, session) = founded();
+        let id = area_id(&session);
+        let open = session.read_syncable_household().unwrap();
+        let key = open.keyring.background.unwrap().area_key;
+        let family = open.keyring.family_key.area_id;
+        let mut wrong_kind = HouseholdDocumentMapper::write_vault_document(id);
+        wrong_kind.document.put(ROOT, "note", true).unwrap();
+        let mut wrong_area = HouseholdDocumentMapper::write_background_document(family);
+        wrong_area.document.put(ROOT, "note", true).unwrap();
+        for document in [wrong_kind, wrong_area] {
+            let key = key.clone();
+            areas(&device)
+                .save_area(&mut KeyedArea { document, key })
+                .unwrap();
+            let restarted = start(&device);
+            assert!(is_held(&restarted, id));
+            assert!(!has_note(&restarted));
+            restarted
+                .read_syncable_household()
+                .unwrap()
+                .into_family_area();
+        }
+        let aside = file(&device, &session).with_added_extension("damaged2");
+        assert!(aside.exists());
+    }
+
+    #[test]
+    fn what_was_read_at_the_start_is_still_there_after_unlocking() {
+        let (device, session) = founded();
+        save_note(&device, &session);
+        let session = Session::default();
+        let mut app = device.launch_app(&session);
+        app.start();
+        let file = file(&device, &session);
+        fs::write(&file, b"damaged").unwrap();
+        app.unlock_app(PIN).unwrap();
+        assert!(session.is_open() && has_note(&session));
+        let open = session.read_open_household();
+        let id = area_id(&session);
+        let keys = open.area_keys.iter().filter(|key| key.area_id == id);
+        assert_eq!(keys.count(), 1);
+        assert_eq!(fs::read(&file).unwrap(), b"damaged");
     }
 }
