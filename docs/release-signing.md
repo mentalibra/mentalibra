@@ -37,20 +37,20 @@ Without a certificate the installer is built unsigned, and Windows SmartScreen w
 The app installs a new version only if the project has signed it ([ADR 0021](adr/0021-the-app-updates-itself.md)). Create the key once, with a password, and **store both safely** (password manager plus an offline copy). Whoever loses them cuts off every installed app from updates: each has to be installed by hand once more. Whoever has both can hand an update to every device.
 
 ```sh
-pnpm tauri signer generate -w mentalibra-update.key
+npx --yes "@tauri-apps/cli@2" signer generate -w "$HOME/mentalibra-keys/update.key"
 ```
 
-The command asks for the password and writes `mentalibra-update.key` (secret) and `mentalibra-update.key.pub` (public).
+The command asks for the password and writes `update.key` (secret) and `update.key.pub` (public) into a folder outside the repository. It works in PowerShell too; if that refuses to run scripts, use `npx.cmd`.
 
 1. Under Settings → Environments create the environment `release`. Under *Deployment branches and tags* choose *Selected branches and tags* and add the branch `main` and the tag `v*`. Then no other branch can read the key.
 2. In this environment add the two secrets:
 
    | Secret | Content |
    | --- | --- |
-   | `UPDATE_SIGNING_KEY` | The whole content of `mentalibra-update.key` |
+   | `UPDATE_SIGNING_KEY` | The whole content of `update.key` |
    | `UPDATE_SIGNING_KEY_PASSWORD` | Its password |
 
-3. Under Settings → Secrets and variables → Actions → *Variables* add the repository variable `UPDATE_PUBLIC_KEY` with the whole content of `mentalibra-update.key.pub`. It is built into the app.
+3. Under Settings → Secrets and variables → Actions → *Variables* add the repository variable `UPDATE_PUBLIC_KEY` with the whole content of `update.key.pub`. It is built into the app.
 4. Delete the key file from the computer once it is stored safely.
 
 Without the variable, releases still appear, but the apps in them do not update themselves. With it, a release fails if it cannot be signed or if the signature does not belong to this key.

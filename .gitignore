@@ -14,6 +14,7 @@ node_modules/
 *.keystore
 *.pfx
 *.p12
+*.key
 keystore.properties
 .env
 .env.*
