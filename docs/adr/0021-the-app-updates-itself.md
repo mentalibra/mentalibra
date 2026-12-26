@@ -18,6 +18,7 @@ The updater of Tauri cannot install anything on Android. The APK of a nightly is
 - **Android asks where it has to.** From Android 12 on an app may update itself silently once somebody has allowed it to install apps. Before that, a notification leads to the question of the system. Each version is announced once, and an installation that failed is not repeated by itself.
 - **Independent of the household.** The updater needs no PIN, no key store and no household, runs in a job of its own, and is offered on the pages for unlocking and for storage problems. It may be what repairs the app.
 - **The pipeline opens households of earlier versions** before it builds anything. If that fails, there is no release.
+- **A nightly replaces the last one only when it is complete.**
 
 ## Consequences
 

@@ -92,13 +92,13 @@ jobs:
         run: |
           api="repos/$GITHUB_REPOSITORY/releases"
           if [ "$CHANNEL" = "nightly" ]; then
-            # Remove every earlier nightly release (drafts included) and its tag.
-            for id in $(gh api "$api?per_page=100" --jq '.[] | select(.tag_name == "nightly") | .id'); do
+            # Remove what an earlier run has left unfinished. The last nightly
+            # stays until the new one is complete: every app looks there.
+            for id in $(gh api "$api?per_page=100" --jq '.[] | select(.draft and (.tag_name == "nightly" or .tag_name == "next-nightly")) | .id'); do
               gh api -X DELETE "$api/$id"
             done
-            git push origin ":refs/tags/nightly" 2>/dev/null || true
             id=$(gh api -X POST "$api" \
-              -f tag_name=nightly -f target_commitish="$GITHUB_SHA" \
+              -f tag_name=next-nightly -f target_commitish="$GITHUB_SHA" \
               -f name="Nightly $(date -u +%Y-%m-%d)" \
               -f body="$(printf '%s\n' \
                 "Automatic pre-release build of \`${GITHUB_SHA::7}\` (version $VERSION). For testing only, not meant for everyday use." \
@@ -422,8 +422,31 @@ jobs:
         run: |
           api="repos/$GITHUB_REPOSITORY/releases"
           if [ "$MENTALIBRA_CHANNEL" = "nightly" ]; then
-            gh api -X PATCH "$api/$RELEASE_ID" \
-              -F draft=false -F prerelease=true --jq .html_url
+            old=$(gh api "$api?per_page=100" --jq 'map(select(.tag_name == "nightly" and (.draft | not))) | first // empty')
+            if [ -n "$old" ]; then
+              # Repeating an old run must not replace a newer nightly.
+              version=$(jq -r '.body // "" | capture("version (?<it>[^)]+)").it // ""' <<< "$old")
+              newest=$(printf '%s\n' "$version" "$MENTALIBRA_VERSION" | sort -V | tail -n 1)
+              if [ "$newest" != "$MENTALIBRA_VERSION" ]; then
+                echo "::error::The nightly $version is public and newer than this one."
+                exit 1
+              fi
+              # Two releases cannot share a tag, so the old one steps back.
+              old=$(jq .id <<< "$old")
+              gh api -X PATCH "$api/$old" -F draft=true --silent
+            fi
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/tags/nightly" 2>/dev/null || true
+            for pause in 5 20 0; do
+              if gh api -X PATCH "$api/$RELEASE_ID" -f tag_name=nightly -f target_commitish="$GITHUB_SHA" \
+                -F draft=false -F prerelease=true --jq .html_url; then
+                if [ -n "$old" ]; then gh api -X DELETE "$api/$old"; fi
+                exit 0
+              fi
+              sleep "$pause"
+            done
+            # Better the old nightly than none.
+            if [ -n "$old" ]; then gh api -X PATCH "$api/$old" -F draft=false --jq .html_url; fi
+            exit 1
           else
             gh api -X PATCH "$api/$RELEASE_ID" -F draft=false -f make_latest=true --jq .html_url
           fi
