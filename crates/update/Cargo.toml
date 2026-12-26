@@ -19,7 +19,7 @@ semver = "1"
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-ureq = "3.6"
+ureq.workspace = true
 
 [dev-dependencies]
 blake2 = "0.11"

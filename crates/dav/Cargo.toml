@@ -9,5 +9,16 @@ repository.workspace = true
 authors.workspace = true
 publish = false
 
+[dependencies]
+calcard.workspace = true
+jiff.workspace = true
+mentalibra-core.workspace = true
+ureq.workspace = true
+url.workspace = true
+
+[features]
+# Files from memory instead of the internet, for the tests of other crates.
+test-data = []
+
 [lints]
 workspace = true

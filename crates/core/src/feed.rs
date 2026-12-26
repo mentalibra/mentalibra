@@ -156,3 +156,24 @@ pub(crate) mod test_data {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{test_data::*, *};
+
+    #[test]
+    fn a_link_never_ends_up_in_a_log() {
+        let feed = feed();
+        let draft = FeedDraft {
+            feed_id: Some(FEED_ID),
+            name: feed.name.clone(),
+            url: feed.url.clone(),
+            person_ids: feed.person_ids.clone(),
+            is_reminding: feed.is_reminding,
+        };
+        for text in [format!("{feed:?}"), format!("{draft:?}")] {
+            assert!(text.contains(&format!("{FEED_ID:?}")));
+            assert!(!text.contains("example") && !text.contains("School"));
+        }
+    }
+}
