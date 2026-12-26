@@ -6,6 +6,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.provider.Settings
+import android.util.Log
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import java.lang.ref.WeakReference
@@ -66,6 +67,23 @@ class MainActivity : TauriActivity() {
     private const val SHORTEST_QUESTION_MILLIS = 300L
 
     private var current = WeakReference<MainActivity>(null)
+
+    /**
+     * Opens a page of Android in front of the app, but only if ours is open:
+     * nothing may appear out of the blue. Returns whether it worked. Call it
+     * on the main thread.
+     */
+    fun open(intent: Intent): Boolean {
+      val activity = current.get() ?: return false
+      if (!Updates.isAppOpen()) return false
+      return try {
+        activity.startActivity(intent)
+        true
+      } catch (error: RuntimeException) {
+        Log.w("Mentalibra", "Android does not open this page", error)
+        false
+      }
+    }
 
     /** Counts down once there is an answer. Null without an open page. */
     fun askForNotifications(): CountDownLatch? {

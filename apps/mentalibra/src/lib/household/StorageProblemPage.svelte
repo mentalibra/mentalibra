@@ -1,5 +1,6 @@
 <script lang="ts">
   import { pickLocale, t, type MessageKey } from "#lib/i18n.ts";
+  import UpdateNotice from "#lib/updates/UpdateNotice.svelte";
   import { current } from "./current-page.svelte.ts";
   import PageFrame from "./PageFrame.svelte";
   import type { StoreProblem } from "./setup.ts";
@@ -24,4 +25,5 @@
   <button onclick={() => (current.page = { name: "starting" })}>
     {t(locale, "tryAgain")}
   </button>
+  <UpdateNotice />
 </PageFrame>

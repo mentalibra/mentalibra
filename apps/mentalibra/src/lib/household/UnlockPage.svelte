@@ -1,5 +1,6 @@
 <script lang="ts">
   import { pickLocale, t } from "#lib/i18n.ts";
+  import UpdateNotice from "#lib/updates/UpdateNotice.svelte";
   import { current } from "./current-page.svelte.ts";
   import Field from "./Field.svelte";
   import PageFrame from "./PageFrame.svelte";
@@ -54,5 +55,6 @@
       {t(locale, busy ? "unlocking" : "unlock")}
     </button>
   </form>
+  <UpdateNotice />
   <SpikeLinks />
 </PageFrame>

@@ -6,6 +6,7 @@ import android.net.Network
 import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequest
 import androidx.work.PeriodicWorkRequest
 import androidx.work.WorkManager
 import java.util.concurrent.TimeUnit
@@ -21,6 +22,9 @@ object BackgroundSync {
 
   /** In case Android has lost the alarm. Needs no network. */
   private const val CHECK_HOURS = 1L
+
+  /** Rust decides whether it is really time to look for an update. */
+  private const val UPDATE_HOURS = 1L
 
   private var hasContext = false
   private var hasActivity = false
@@ -38,9 +42,21 @@ object BackgroundSync {
     val check = PeriodicWorkRequest
       .Builder(ReminderWorker::class.java, CHECK_HOURS, TimeUnit.HOURS)
       .build()
+    // A job of its own: it must run even if every sync ends in a crash.
+    val update = PeriodicWorkRequest
+      .Builder(UpdateWorker::class.java, UPDATE_HOURS, TimeUnit.HOURS)
+      .setConstraints(online)
+      .build()
     val manager = WorkManager.getInstance(context)
     manager.enqueueUniquePeriodicWork("sync", ExistingPeriodicWorkPolicy.KEEP, request)
     manager.enqueueUniquePeriodicWork("reminders", ExistingPeriodicWorkPolicy.KEEP, check)
+    manager.enqueueUniquePeriodicWork("updates", ExistingPeriodicWorkPolicy.KEEP, update)
+  }
+
+  /** Android has just replaced the app. Tells about it soon, also offline. */
+  fun announceUpdate(context: Context) {
+    val request = OneTimeWorkRequest.from(UpdateWorker::class.java)
+    WorkManager.getInstance(context).enqueue(request)
   }
 
   /** Only once the app has started: before that, Rust has nothing to check. */
@@ -76,6 +92,7 @@ object BackgroundSync {
     makeRoomForActivity()
     start()
     Reminders.prepare(context)
+    Updates.prepare(context)
     resumeWork()
   }
 

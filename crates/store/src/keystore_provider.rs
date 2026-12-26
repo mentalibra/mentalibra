@@ -114,6 +114,14 @@ pub mod test_data {
         }
     }
 
+    /// The key store of a device that already has a household.
+    pub fn keystore_with(master_key: &[u8; 32]) -> KeystoreProvider {
+        let keystore = memory_keystore();
+        let entry = keystore.master_key_entry().unwrap();
+        entry.set_secret(master_key).unwrap();
+        keystore
+    }
+
     /// A system without a key store.
     pub fn no_keystore() -> KeystoreProvider {
         KeystoreProvider {

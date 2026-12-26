@@ -77,6 +77,10 @@ close_app() {
 }
 
 wait_for_marker 60 || fail "The first sync did not run while the app was open."
+# A test build finds nothing, but the way there has to work on its own.
+marker="mentalibra:update-check-finished"
+wait_for_marker 60 || fail "The app did not look for an update."
+marker="mentalibra:background-sync-finished"
 
 adb root
 adb wait-for-device

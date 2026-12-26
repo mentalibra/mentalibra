@@ -22,7 +22,8 @@ permissions:
   contents: write
 
 concurrency:
-  group: release-${{ github.ref }}
+  # One nightly at a time, no matter which branch it comes from.
+  group: release-${{ github.ref_type == 'tag' && github.ref || 'nightly' }}
   cancel-in-progress: false
 
 env:
@@ -32,6 +33,9 @@ jobs:
   prepare:
     name: Prepare release
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read # when this run was created
     outputs:
       skip: ${{ steps.plan.outputs.skip }}
       channel: ${{ steps.plan.outputs.channel }}
@@ -65,7 +69,12 @@ jobs:
               exit 0
             fi
             tag="nightly"
-            version="${base}-nightly.$(date -u +%Y%m%d).${GITHUB_RUN_NUMBER}"
+            # The day of the first attempt: repeating an old run must not
+            # turn old code into the newest version.
+            created=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq '.created_at[:10] | gsub("-"; "")')
+            version="${base}-nightly.${created}.${GITHUB_RUN_NUMBER}"
+            # Another build needs another version, or no app would notice it.
+            if [ "$GITHUB_RUN_ATTEMPT" -gt 1 ]; then version="$version.$GITHUB_RUN_ATTEMPT"; fi
             echo "channel=nightly" >> "$GITHUB_OUTPUT"
           fi
           echo "skip=false" >> "$GITHUB_OUTPUT"
@@ -83,13 +92,13 @@ jobs:
         run: |
           api="repos/$GITHUB_REPOSITORY/releases"
           if [ "$CHANNEL" = "nightly" ]; then
-            # Remove every earlier nightly release (drafts included) and its tag.
-            for id in $(gh api "$api?per_page=100" --jq '.[] | select(.tag_name == "nightly") | .id'); do
+            # Remove what an earlier run has left unfinished. The last nightly
+            # stays until the new one is complete: every app looks there.
+            for id in $(gh api "$api?per_page=100" --jq '.[] | select(.draft and (.tag_name == "nightly" or .tag_name == "next-nightly")) | .id'); do
               gh api -X DELETE "$api/$id"
             done
-            git push origin ":refs/tags/nightly" 2>/dev/null || true
             id=$(gh api -X POST "$api" \
-              -f tag_name=nightly -f target_commitish="$GITHUB_SHA" \
+              -f tag_name=next-nightly -f target_commitish="$GITHUB_SHA" \
               -f name="Nightly $(date -u +%Y-%m-%d)" \
               -f body="$(printf '%s\n' \
                 "Automatic pre-release build of \`${GITHUB_SHA::7}\` (version $VERSION). For testing only, not meant for everyday use." \
@@ -106,17 +115,36 @@ jobs:
           echo "release_id=$id" >> "$GITHUB_OUTPUT"
           echo "Draft release $id created."
 
-  windows:
-    name: Windows installer
+  # The app updates itself. A version that cannot open the households of
+  # earlier ones must not reach anybody (ADR 0021).
+  earlier-household:
+    name: Open earlier households
     needs: prepare
     if: needs.prepare.outputs.skip == 'false'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+        with:
+          cache-key: earlier-household
+      - run: cargo test --locked -p mentalibra-household --test earlier_household
+
+  windows:
+    name: Windows installer
+    needs: [prepare, earlier-household]
+    if: needs.prepare.outputs.skip == 'false'
     runs-on: windows-latest
+    outputs:
+      sha256: ${{ steps.digest.outputs.sha256 }}
     permissions:
       contents: write
       id-token: write
       attestations: write
     env:
       MENTALIBRA_VERSION: ${{ needs.prepare.outputs.version }}
+      # Built into the app: where it looks for updates and whom it trusts.
+      MENTALIBRA_CHANNEL: ${{ needs.prepare.outputs.channel }}
+      MENTALIBRA_UPDATE_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
       WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
       WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
     steps:
@@ -156,6 +184,19 @@ jobs:
           uploadUpdaterJson: false
           releaseAssetNamePattern: ${{ needs.prepare.outputs.channel == 'nightly' && 'Mentalibra_nightly_windows_[arch][_setup][ext]' || 'Mentalibra_[version]_windows_[arch][_setup][ext]' }}
 
+      # Handed on inside this run, so that nobody can swap the installer in
+      # the release before the update is signed.
+      - name: Digest of the installer
+        id: digest
+        shell: bash
+        run: |
+          files=(target/release/bundle/nsis/*"_${MENTALIBRA_VERSION}_"*.exe)
+          if [ "${#files[@]}" != 1 ] || [ ! -f "${files[0]}" ]; then
+            echo "::error::Expected exactly one installer, found: ${files[*]}"
+            exit 1
+          fi
+          echo "sha256=$(sha256sum < "${files[0]}" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
       - uses: actions/attest-build-provenance@v4
         if: ${{ !github.event.repository.private }}
         with:
@@ -163,9 +204,11 @@ jobs:
 
   android:
     name: Android APK
-    needs: prepare
+    needs: [prepare, earlier-household]
     if: needs.prepare.outputs.skip == 'false'
     runs-on: ubuntu-latest
+    outputs:
+      sha256: ${{ steps.digest.outputs.sha256 }}
     permissions:
       contents: write
       id-token: write
@@ -173,6 +216,9 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       MENTALIBRA_VERSION: ${{ needs.prepare.outputs.version }}
+      # Built into the app: where it looks for updates and whom it trusts.
+      MENTALIBRA_CHANNEL: ${{ needs.prepare.outputs.channel }}
+      MENTALIBRA_UPDATE_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
       RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
       ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
       ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -245,6 +291,10 @@ jobs:
       - name: No Google services in the APK
         run: node scripts/check-no-google-services.mjs apk dist/*.apk
 
+      - name: Digest of the APK
+        id: digest
+        run: echo "sha256=$(sha256sum < dist/*.apk | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
       - name: Upload APK
         run: |
           for f in dist/*.apk; do
@@ -266,29 +316,137 @@ jobs:
     name: Checksums and publish
     needs: [prepare, windows, android]
     runs-on: ubuntu-latest
+    # Only this job may read the key that signs updates. The environment can
+    # be limited to main and the version tags (docs/release-signing.md).
+    environment: release
     env:
       GH_TOKEN: ${{ github.token }}
       RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
+      MENTALIBRA_VERSION: ${{ needs.prepare.outputs.version }}
+      MENTALIBRA_CHANNEL: ${{ needs.prepare.outputs.channel }}
+      MENTALIBRA_UPDATE_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
     steps:
-      - name: Create SHA256SUMS
+      # An earlier attempt may have published it although it looked like a
+      # failure. Then it is complete, and nothing may be changed any more.
+      - name: Is it public already?
+        id: state
+        run: |
+          is_draft=$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" --jq .draft)
+          if [ "$is_draft" = "false" ]; then echo "public=true" >> "$GITHUB_OUTPUT"; fi
+
+      # Little else runs next to the key: no shared setup, no caches, no install
+      # scripts, and only actions that nobody can exchange behind a tag.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22
+      - name: Install the Tauri command line
+        if: steps.state.outputs.public != 'true'
+        run: |
+          corepack enable
+          pnpm install --frozen-lockfile --ignore-scripts
+
+      - name: Download what was uploaded
+        if: steps.state.outputs.public != 'true'
         run: |
           api="repos/$GITHUB_REPOSITORY/releases"
-          mkdir assets && cd assets
-          gh api "$api/$RELEASE_ID/assets?per_page=100" --jq '.[] | "\(.id) \(.name)"' |
+          mkdir "$RUNNER_TEMP/assets" && cd "$RUNNER_TEMP/assets"
+          list="$RUNNER_TEMP/assets.json"
+          gh api "$api/$RELEASE_ID/assets?per_page=100" > "$list"
+          # From an earlier attempt of this job. They are written again.
+          for id in $(jq '.[] | select(.name == "SHA256SUMS.txt" or .name == "Mentalibra_update.json") | .id' "$list"); do
+            gh api -X DELETE "$api/assets/$id"
+          done
+          packages="$RUNNER_TEMP/packages.json"
+          jq 'map(select(.name != "SHA256SUMS.txt" and .name != "Mentalibra_update.json"))' "$list" > "$packages"
+          # One installer and one APK of a sensible size, before anything is
+          # written here. The next step compares the digests.
+          is_expected="$(jq '
+            ([.[].name | capture("^[0-9A-Za-z][0-9A-Za-z._-]*[.](?<ending>exe|apk)$").ending] | sort) == ["apk", "exe"]
+            and length == 2 and all(.[]; .size < 500000000)' "$packages")"
+          if [ "$is_expected" != "true" ]; then
+            echo "::error::The release holds something else than one installer and one APK."
+            exit 1
+          fi
+          jq -r '.[] | "\(.id) \(.name)"' "$packages" |
             while read -r id name; do
-              gh api -H "Accept: application/octet-stream" "$api/assets/$id" > "$name"
+              gh api -H "Accept: application/octet-stream" "$api/assets/$id" | head -c 500000000 > "$name"
             done
-          if [ -z "$(ls -A)" ]; then echo "::error::The release has no assets."; exit 1; fi
+
+      # Also without a key: fails if something was swapped or added.
+      - name: Describe the update
+        if: steps.state.outputs.public != 'true'
+        env:
+          WINDOWS_SHA256: ${{ needs.windows.outputs.sha256 }}
+          ANDROID_SHA256: ${{ needs.android.outputs.sha256 }}
+        run: node scripts/release-file.mjs create "$RUNNER_TEMP/assets" "$RUNNER_TEMP/release.json"
+
+      - name: Note missing update key
+        if: vars.UPDATE_PUBLIC_KEY == ''
+        run: echo "::warning::No UPDATE_PUBLIC_KEY configured – this release does not update itself (docs/release-signing.md)."
+
+      - name: Sign the update
+        if: vars.UPDATE_PUBLIC_KEY != '' && steps.state.outputs.public != 'true'
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.UPDATE_SIGNING_KEY_PASSWORD }}
+        run: |
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ] || [ -z "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" ]; then
+            echo "::error::UPDATE_SIGNING_KEY or UPDATE_SIGNING_KEY_PASSWORD is missing."
+            exit 1
+          fi
+          pnpm tauri signer sign "$RUNNER_TEMP/release.json" > /dev/null
+
+      - name: Would the app accept it?
+        if: vars.UPDATE_PUBLIC_KEY != '' && steps.state.outputs.public != 'true'
+        run: |
+          release="$RUNNER_TEMP/release.json"
+          node scripts/release-file.mjs seal "$release" "$release.sig" "$RUNNER_TEMP/assets/Mentalibra_update.json"
+
+      - name: Upload checksums and the update
+        if: steps.state.outputs.public != 'true'
+        run: |
+          cd "$RUNNER_TEMP/assets"
           sha256sum * > ../SHA256SUMS.txt
           cat ../SHA256SUMS.txt
-          gh api -X POST -H "Content-Type: text/plain" \
-            "https://uploads.github.com/$api/$RELEASE_ID/assets?name=SHA256SUMS.txt" \
-            --input ../SHA256SUMS.txt --jq .browser_download_url
+          for f in ../SHA256SUMS.txt Mentalibra_update.json; do
+            if [ -f "$f" ]; then
+              gh api -X POST -H "Content-Type: application/octet-stream" \
+                "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?name=$(basename "$f")" \
+                --input "$f" --jq .browser_download_url
+            fi
+          done
 
       - name: Publish
+        if: steps.state.outputs.public != 'true'
         run: |
-          if [ "${{ needs.prepare.outputs.channel }}" = "nightly" ]; then
-            gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" -F draft=false -F prerelease=true --jq .html_url
+          api="repos/$GITHUB_REPOSITORY/releases"
+          if [ "$MENTALIBRA_CHANNEL" = "nightly" ]; then
+            old=$(gh api "$api?per_page=100" --jq 'map(select(.tag_name == "nightly" and (.draft | not))) | first // empty')
+            if [ -n "$old" ]; then
+              # Repeating an old run must not replace a newer nightly.
+              version=$(jq -r '.body // "" | capture("version (?<it>[^)]+)").it // ""' <<< "$old")
+              newest=$(printf '%s\n' "$version" "$MENTALIBRA_VERSION" | sort -V | tail -n 1)
+              if [ "$newest" != "$MENTALIBRA_VERSION" ]; then
+                echo "::error::The nightly $version is public and newer than this one."
+                exit 1
+              fi
+              # Two releases cannot share a tag, so the old one steps back.
+              old=$(jq .id <<< "$old")
+              gh api -X PATCH "$api/$old" -F draft=true --silent
+            fi
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/tags/nightly" 2>/dev/null || true
+            for pause in 5 20 0; do
+              if gh api -X PATCH "$api/$RELEASE_ID" -f tag_name=nightly -f target_commitish="$GITHUB_SHA" \
+                -F draft=false -F prerelease=true --jq .html_url; then
+                if [ -n "$old" ]; then gh api -X DELETE "$api/$old"; fi
+                exit 0
+              fi
+              sleep "$pause"
+            done
+            # Better the old nightly than none.
+            if [ -n "$old" ]; then gh api -X PATCH "$api/$old" -F draft=false --jq .html_url; fi
+            exit 1
           else
-            gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" -F draft=false -f make_latest=true --jq .html_url
+            gh api -X PATCH "$api/$RELEASE_ID" -F draft=false -f make_latest=true --jq .html_url
           fi

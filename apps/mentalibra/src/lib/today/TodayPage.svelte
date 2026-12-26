@@ -33,6 +33,7 @@
     type ChangeTaskOutcome,
     type TaskRow,
   } from "#lib/tasks/tasks.ts";
+  import UpdateNotice from "#lib/updates/UpdateNotice.svelte";
   import {
     millisUntilTomorrow,
     nothingCompleted,
@@ -182,6 +183,7 @@
 
 <PageFrame title={t(locale, greetingKey(new Date()))}>
   <p>{household.household_name}: {household.member_names.join(", ")}</p>
+  <UpdateNotice />
   {#if unanswered.length > 0}
     <section>
       <h2>{t(locale, "disputeTitle")}</h2>

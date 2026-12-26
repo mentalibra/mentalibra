@@ -5,6 +5,7 @@
   import PageFrame from "#lib/household/PageFrame.svelte";
   import { pickLocale, t, type MessageKey } from "#lib/i18n.ts";
   import { fieldTime, typedTime } from "#lib/tasks/tasks.ts";
+  import UpdateSettings from "#lib/updates/UpdateSettings.svelte";
   import {
     allowNotifications,
     leadChoices,
@@ -262,6 +263,7 @@
     {/if}
     <p class="hint">{t(locale, "remindersPrivacy")}</p>
   {/if}
+  <UpdateSettings />
 </PageFrame>
 
 <style>

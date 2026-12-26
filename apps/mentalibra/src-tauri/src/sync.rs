@@ -291,6 +291,13 @@ pub fn open_today() {
     let _ = app.emit("reminder-opened", ());
 }
 
+/// The pages may show an update that is ready.
+pub fn announce_update() {
+    if let Some(app) = PAGES.get() {
+        let _ = app.emit("update-ready", ());
+    }
+}
+
 /// The same name under which the app keeps its master key.
 #[cfg(any(windows, target_os = "android"))]
 pub fn app_identifier() -> String {

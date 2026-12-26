@@ -135,6 +135,8 @@ pub enum ReminderItemKind {
 pub enum NotificationChannel {
     Reminders,
     MorningSummary,
+    /// About the app itself.
+    Updates,
 }
 
 /// A notification, ready to be shown.

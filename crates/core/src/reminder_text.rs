@@ -67,7 +67,10 @@ impl ReminderText {
         let texts = choose_texts(language);
         let (title, lines) = match bundle.channel {
             NotificationChannel::Reminders => texts.describe_reminders(&bundle.items),
-            NotificationChannel::MorningSummary => texts.describe_day(&bundle.items),
+            // Nothing about the app itself goes through here.
+            NotificationChannel::MorningSummary | NotificationChannel::Updates => {
+                texts.describe_day(&bundle.items)
+            }
         };
         texts.create_content(bundle.channel, Some(bundle.at), title, lines)
     }
@@ -99,7 +102,9 @@ impl Texts {
     ) -> NotificationContent {
         let (name, channel_name) = match channel {
             NotificationChannel::Reminders => ("reminders", &self.reminders),
-            NotificationChannel::MorningSummary => ("summary", &self.morning_summary),
+            NotificationChannel::MorningSummary | NotificationChannel::Updates => {
+                ("summary", &self.morning_summary)
+            }
         };
         NotificationContent {
             tag: match at {
