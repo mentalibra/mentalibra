@@ -3,6 +3,7 @@
 use std::{
     path::Path,
     sync::{Arc, Mutex, PoisonError},
+    time::Instant,
 };
 
 use mentalibra_core::{
@@ -21,7 +22,8 @@ use crate::{
     dropped_calendars::DroppedCalendars, feed_sync::FeedSync, household_devices::HouseholdDevices,
     household_feeds::HouseholdFeeds, household_jobs::HouseholdJobs,
     imported_events::ImportedEvents, job_claims::JobClaims, job_execution::JobExecution,
-    partner_sync::PartnerSync, session::Session, sync_notices::SyncNotices, sync_queue::SyncQueue,
+    partner_sync::PartnerSync, recent_runs::RecentRuns, session::Session,
+    sync_notices::SyncNotices, sync_queue::SyncQueue,
 };
 
 /// Does the work that nobody has to watch, and shows how it went.
@@ -32,6 +34,7 @@ pub struct JobInteractors {
     capabilities: DeviceCapabilities,
     jobs: HouseholdJobs,
     execution: JobExecution,
+    recent_runs: RecentRuns,
     partner_sync: PartnerSync,
     /// On Android the app and its background job may both begin.
     running: Mutex<()>,
@@ -61,6 +64,7 @@ impl JobInteractors {
             capabilities: DeviceCapabilities::new(session.clone(), changes, device),
             jobs: HouseholdJobs::new(session.clone()),
             execution: JobExecution::new(claims, feed_sync),
+            recent_runs: RecentRuns::default(),
             partner_sync,
             session,
             running: Mutex::default(),
@@ -78,7 +82,14 @@ impl JobInteractors {
         };
         let mut has_results = false;
         for due in self.jobs.list_due(trigger, &status, now) {
-            has_results |= self.execution.run(&due);
+            let started_at = Instant::now();
+            if self.recent_runs.is_too_soon(&due.job, trigger, started_at) {
+                continue;
+            }
+            if self.execution.run(&due) {
+                self.recent_runs.add(due.job.job_id, started_at);
+                has_results = true;
+            }
         }
         if has_results {
             // Otherwise the others do it again once the claim has run out.
@@ -317,6 +328,36 @@ mod tests {
         assert_eq!(list_titles(&fixture.home), Vec::<String>::new());
         jobs.run_due_jobs(JobTrigger::Synced);
         assert_eq!(list_titles(&fixture.home), ["Training"]);
+    }
+
+    /// The clock of the other device is a year ahead, or it is not honest.
+    #[test]
+    fn a_wrong_clock_elsewhere_does_not_keep_this_device_busy() {
+        let fixture = subscribed();
+        put(&fixture.files, &["Training"]);
+        fixture.jobs.run_due_jobs(JobTrigger::Scheduled);
+        let plan_nonsense = || {
+            let (area, _) = fixture.home.open_areas();
+            let job = JobDocumentMapper::list(&area.document).remove(0).job;
+            let mut result = job.last_run.unwrap();
+            result.finished_at.unix_millis += 1_000;
+            result.next_run_at.unix_millis += 365 * 86_400_000;
+            let document = JobDocumentMapper::write_result(area.document, job.job_id, &result);
+            let area = KeyedArea { document, ..area };
+            fixture.home.changes().commit(area).unwrap();
+            result
+        };
+        let nonsense = plan_nonsense();
+        fixture.jobs.run_due_jobs(JobTrigger::Synced);
+        let last_run = || {
+            let family = fixture.home.open_areas().0.document;
+            JobDocumentMapper::list(&family).remove(0).job.last_run
+        };
+        assert_eq!(last_run(), Some(nonsense.clone()), "not again so soon");
+        let feed_id = FeedDocumentMapper::list(&fixture.home.open_areas().0.document)[0].feed_id;
+        let job_id = JobFactory::find_feed_job(feed_id);
+        fixture.jobs.run_due_jobs(JobTrigger::Requested(job_id));
+        assert_ne!(last_run(), Some(nonsense), "somebody waits for it");
     }
 
     #[test]

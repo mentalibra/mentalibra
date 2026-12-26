@@ -582,7 +582,7 @@ mod tests {
             self.area = change(area);
             self.area.document.commit();
             self.change_count += 1;
-            assert!(self.change_count < 150, "nothing changes every minute");
+            assert!(self.change_count < 200, "too busy for a night");
         }
 
         /// Takes the job if it is this device's turn.

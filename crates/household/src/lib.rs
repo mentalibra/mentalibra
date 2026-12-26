@@ -72,6 +72,7 @@ pub mod private_reminders;
 pub mod push_provider;
 pub mod qr_code;
 pub mod received_wake_signals;
+mod recent_runs;
 pub mod recovered_device;
 pub mod recovery_approval_rules;
 pub mod recovery_code_factory;
