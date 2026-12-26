@@ -7,10 +7,7 @@ use mentalibra_core::{
     job_rules::JobRules,
 };
 
-use crate::{
-    area_selection::AreaSelection,
-    session::{OpenHousehold, Session},
-};
+use crate::session::{OpenHousehold, Session};
 
 /// Lists the jobs of the household.
 #[derive(Debug)]
@@ -23,10 +20,14 @@ impl HouseholdJobs {
         Self { session }
     }
 
-    /// The jobs and what the devices say they can do, of every open area.
+    /// The jobs and what the devices say they can do, of the areas that are
+    /// open without the app PIN: work in the background must not depend on it.
     pub fn list(open: OpenHousehold) -> (Vec<JobEntry>, Vec<StatusEntry>) {
-        let areas = AreaSelection::list(open);
-        let documents = areas.iter().map(|visible| &visible.area.document);
+        let family = open.keyring.family_key.area_id;
+        let background = open.keyring.background.map(|keys| keys.area_key.area_id);
+        let has_jobs = |area_id| area_id == family || Some(area_id) == background;
+        let areas = open.documents.iter();
+        let documents = areas.filter(|area| has_jobs(area.area_id));
         (
             documents
                 .clone()

@@ -1,5 +1,7 @@
 //! Making sure that only one device works on a job.
 
+use std::time::Duration;
+
 use mentalibra_core::{
     job::{DueJob, JobClaim, JobOutcome},
     job_claim_factory::JobClaimFactory,
@@ -14,6 +16,10 @@ use crate::{
     area_changes::AreaChanges, clock_provider::ClockProvider, partner_sync::PartnerSync,
     session::Session,
 };
+
+/// Half of the time a claim lasts. Many slow devices must not use up all of
+/// it before the work begins.
+const SYNC_TIME: Duration = Duration::from_mins(5);
 
 /// Claims jobs for this device and releases them again.
 #[derive(Debug)]
@@ -35,11 +41,12 @@ impl JobClaims {
     /// Writes a claim, syncs, and looks whether it still stands. `None` if
     /// another device works on the job or has finished it in the meantime.
     ///
-    /// Devices that cannot reach each other may both get it. Whatever a job
-    /// does must bear that.
+    /// Devices that cannot reach each other may both get it, and so may two
+    /// that claim it while they sync with each other. Whatever a job does must
+    /// bear that.
     pub fn request(&self, due: &DueJob) -> Option<JobClaim> {
         let claim = self.write_claim(due)?;
-        self.partner_sync.run();
+        self.partner_sync.run_within(SYNC_TIME);
         self.holds(due, &claim).then_some(claim)
     }
 
@@ -234,6 +241,57 @@ mod tests {
         assert_eq!(finished.iter().filter(|finished| **finished).count(), 1);
         phone.sync_until(|| find_job(&phone) == find_job(&laptop));
         assert_eq!(find_job(&phone).last_run.unwrap().failed_runs, 1);
+    }
+
+    #[test]
+    fn a_change_during_the_run_is_not_planned_away() {
+        let (phone, _laptop) = homes();
+        let chosen = due(&phone);
+        let claim = claims(&phone).request(&chosen).unwrap();
+        let mut changed = chosen.job.clone();
+        changed.next_run_at = ClockProvider::read_clock();
+        change_job(&phone, |area| JobDocumentMapper::write(area, &changed));
+        assert!(!claims(&phone).finish(&chosen, &claim, JobOutcome::Succeeded(0)));
+        assert_eq!(find_job(&phone).next_run_at, changed.next_run_at);
+    }
+
+    #[test]
+    fn devices_that_are_not_called_in_time_count_as_not_reached() {
+        let (phone, laptop) = homes();
+        phone.sync.start_answering();
+        laptop.sync.start_answering();
+        phone.sync_until(|| find_job(&laptop) == find_job(&phone));
+        let claim = claim_of(&phone, phone.device_id());
+        phone.sync.partner_sync().run_within(Duration::ZERO);
+        assert_eq!(find_job(&laptop).claim, None);
+        let is_missing = || {
+            let laptop = [laptop.device_id()];
+            let signals = phone.sync.wake_signals();
+            !signals
+                .take_due(&laptop, std::time::Instant::now())
+                .signals
+                .is_empty()
+        };
+        assert!(is_missing());
+        phone.sync_until(|| find_job(&laptop).claim == Some(claim));
+    }
+
+    #[test]
+    fn jobs_in_the_private_area_are_left_alone() {
+        let (phone, _laptop) = homes();
+        let (_, mut private) = phone.open_areas();
+        private.document = JobDocumentMapper::write(private.document, &find_job(&phone));
+        phone.changes().commit(private).unwrap();
+        let (jobs, _) = HouseholdJobs::list(phone.session.read_open_household());
+        let family = phone.open_areas().0.key.area_id;
+        let areas: Vec<_> = jobs.iter().map(|entry| entry.area_id).collect();
+        assert_eq!(areas, [family]);
+        let keys = phone.session.read_locked_keyring().background.unwrap();
+        let mut background = phone.open_area(keys.area_key.area_id);
+        background.document = JobDocumentMapper::write(background.document, &find_job(&phone));
+        phone.changes().commit(background).unwrap();
+        let (jobs, _) = HouseholdJobs::list(phone.session.read_open_household());
+        assert_eq!(jobs.len(), 2);
     }
 
     #[test]

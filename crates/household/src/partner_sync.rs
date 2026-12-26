@@ -1,6 +1,9 @@
 //! Syncing with every other device.
 
-use std::sync::Arc;
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use crate::{
     device_sync::DeviceSync, session::Session, sync_queue::SyncQueue, sync_rules::SyncRules,
@@ -34,6 +37,13 @@ impl PartnerSync {
     /// One device after the other. Does nothing without a household. Notes
     /// who could not be reached with something new.
     pub fn run(&self) {
+        self.run_within(Duration::MAX);
+    }
+
+    /// The same, but calls nobody any more once this time is over. Whoever is
+    /// left out counts as not reached.
+    pub fn run_within(&self, limit: Duration) {
+        let started_at = Instant::now();
         let Some(open) = self.session.read_syncable_household() else {
             return;
         };
@@ -42,7 +52,12 @@ impl PartnerSync {
         let family = open.keyring.family_key.area_id;
         let access = self.session.read_known_devices().access;
         for partner in SyncRules::select_sync_partners(&access, open.keyring.device_id) {
-            let synced = self.device_sync.run(&partner);
+            let is_over = limit.saturating_sub(started_at.elapsed()).is_zero();
+            let synced = if is_over {
+                Vec::new()
+            } else {
+                self.device_sync.run(&partner)
+            };
             let news = changed
                 .iter()
                 .filter(|area_id| partner.is_own || **area_id == family);
