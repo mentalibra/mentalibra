@@ -10,7 +10,7 @@ authors.workspace = true
 publish = false
 
 [dependencies]
-base64 = "0.22"
+base64 = "0.23"
 mentalibra-core.workspace = true
 # Only for the clock and the notifications. Nothing here opens a household.
 mentalibra-household.workspace = true
