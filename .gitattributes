@@ -5,3 +5,6 @@
 *.icns binary
 *.jar binary
 *.onnx binary
+# Byte by byte what an app has written or signed.
+crates/household/tests/earlier-households/** binary
+crates/update/tests/signed-release/** binary
