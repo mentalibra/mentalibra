@@ -3465,6 +3465,7 @@ dependencies = [
  "iana-time-zone",
  "jiff 1.1.1",
  "mentalibra-core",
+ "mentalibra-dav",
  "mentalibra-store",
  "mentalibra-sync",
  "qrcode",
@@ -3473,6 +3474,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tracing",
+ "url",
 ]
 
 [[package]]

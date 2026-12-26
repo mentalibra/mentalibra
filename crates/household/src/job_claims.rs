@@ -201,6 +201,7 @@ mod tests {
             find_job(&laptop).claim.and(claim)
         })
         .expect("the laptop hears of the claim");
+        phone.sync_until(|| find_job(&laptop).claim == Some(claim));
         assert_eq!(claims(&laptop).request(&due_on_laptop), None);
         assert_eq!(find_job(&laptop).claim, Some(claim));
 

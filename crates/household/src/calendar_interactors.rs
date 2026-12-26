@@ -20,10 +20,11 @@ use serde::Serialize;
 
 use crate::{
     area_changes::AreaChanges,
-    calendar_overview::CalendarOverview,
+    calendar_overview::{CalendarNames, CalendarOverview},
     clock_provider::ClockProvider,
     dialog::{CalendarPeriod, CalendarSummary, EventEditInput, EventInput, EventKey, EventSummary},
     household_events::{ChangeEventOutcome, EditEventOutcome, HouseholdEvents, SaveEventOutcome},
+    household_feeds::HouseholdFeeds,
     household_persons::HouseholdPersons,
     session::Session,
     sync_notices::SyncNotices,
@@ -48,6 +49,7 @@ pub struct CalendarInteractors {
     session: Session,
     persons: HouseholdPersons,
     events: HouseholdEvents,
+    feeds: HouseholdFeeds,
 }
 
 impl CalendarInteractors {
@@ -62,7 +64,8 @@ impl CalendarInteractors {
         let area_changes = AreaChanges::new(session.clone(), areas, sync_queue, notices);
         Self {
             persons: HouseholdPersons::new(session.clone(), area_changes.clone()),
-            events: HouseholdEvents::new(session.clone(), area_changes),
+            events: HouseholdEvents::new(session.clone(), area_changes.clone()),
+            feeds: HouseholdFeeds::new(session.clone(), area_changes),
             session,
         }
     }
@@ -89,11 +92,15 @@ impl CalendarInteractors {
             &local_time,
         );
         let persons = self.persons.list_names();
+        let names = CalendarNames {
+            persons: &persons,
+            feeds: &self.feeds.list(),
+        };
         CalendarSummary {
             view: period.view,
             date,
             today: local_time.today,
-            days: CalendarOverview::build(days, entries, &persons),
+            days: CalendarOverview::build(days, entries, names),
             persons,
             is_private_area_open: self.session.is_private_area_open(),
             time_zone: local_time.time_zone,
@@ -105,7 +112,12 @@ impl CalendarInteractors {
     /// # Panics
     /// If the household is locked.
     pub fn show_deleted_events(&self) -> Vec<EventSummary> {
-        CalendarOverview::list_deleted(self.events.list(), &self.persons.list_names())
+        // Only events of this app get there.
+        let names = CalendarNames {
+            persons: &self.persons.list_names(),
+            feeds: &[],
+        };
+        CalendarOverview::list_deleted(self.events.list(), names)
     }
 
     /// # Panics

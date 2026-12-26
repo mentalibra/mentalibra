@@ -3,12 +3,14 @@
 use jiff::ToSpan;
 use mentalibra_core::{
     event::{CalendarEntry, CalendarSubject, DateRange},
+    event_rules::EventRules,
+    feed::Feed,
     local_time::LocalTime,
     scheduled_items::ScheduledItems,
 };
 
 use crate::{
-    calendar_overview::CalendarOverview,
+    calendar_overview::{CalendarNames, CalendarOverview},
     dialog::{CalendarRow, PersonName, TaskFilter, TaskGroup, TaskRow, TodaySummary},
     task_overview::TaskOverview,
 };
@@ -21,6 +23,7 @@ impl TodayOverview {
     pub fn build(
         items: ScheduledItems,
         persons: Vec<PersonName>,
+        feeds: &[Feed],
         local_time: &LocalTime,
     ) -> TodaySummary {
         let ScheduledItems {
@@ -33,10 +36,14 @@ impl TodayOverview {
         let (due_today, others): (Vec<_>, Vec<_>) = mine
             .into_iter()
             .partition(|row| row.group == TaskGroup::Today);
+        let names = CalendarNames {
+            persons: &persons,
+            feeds,
+        };
         TodaySummary {
             date: local_time.today,
-            first_event_tomorrow: find_first_tomorrow(&entries, &persons, local_time),
-            events: list_rows(entries, &persons, local_time),
+            first_event_tomorrow: find_first_tomorrow(&entries, names, local_time),
+            events: list_rows(entries, names, local_time),
             due_today,
             still_open: others
                 .into_iter()
@@ -56,34 +63,39 @@ fn is_unassigned(row: &TaskRow) -> bool {
 }
 
 fn list_rows(
-    entries: Vec<CalendarEntry>,
-    persons: &[PersonName],
+    mut entries: Vec<CalendarEntry>,
+    names: CalendarNames<'_>,
     local_time: &LocalTime,
 ) -> Vec<CalendarRow> {
     let today = DateRange {
         first_day: local_time.today,
         last_day: local_time.today,
     };
-    let days = CalendarOverview::build(today, entries, persons);
+    // Holidays are named once, not for weeks.
+    entries.retain(|entry| entry.first_day == today.first_day || !EventRules::is_notice(entry));
+    let days = CalendarOverview::build(today, entries, names);
     days.into_iter().flat_map(|day| day.rows).collect()
 }
 
-/// Only what begins then: the rest is among the events of today.
+/// Only what begins then: the rest is among the events of today. Holidays
+/// would hide what there is to do.
 fn find_first_tomorrow(
     entries: &[CalendarEntry],
-    persons: &[PersonName],
+    names: CalendarNames<'_>,
     local_time: &LocalTime,
 ) -> Option<CalendarRow> {
     let tomorrow = local_time.today.checked_add(1.day()).ok()?;
     let begins = |entry: &&CalendarEntry| {
-        entry.first_day == tomorrow && matches!(entry.subject, CalendarSubject::Event(_))
+        entry.first_day == tomorrow
+            && matches!(entry.subject, CalendarSubject::Event(_))
+            && !EventRules::is_notice(entry)
     };
     let days = DateRange {
         first_day: tomorrow,
         last_day: tomorrow,
     };
     let entries = entries.iter().filter(begins).cloned().collect();
-    let days = CalendarOverview::build(days, entries, persons);
+    let days = CalendarOverview::build(days, entries, names);
     days.into_iter().flat_map(|day| day.rows).next()
 }
 
@@ -164,7 +176,12 @@ mod tests {
         }
 
         fn show(&self, today: Date) -> TodaySummary {
-            TodayOverview::build(self.list(today), self.persons.clone(), &local_time(today))
+            TodayOverview::build(
+                self.list(today),
+                self.persons.clone(),
+                &[],
+                &local_time(today),
+            )
         }
 
         fn add_task(&self, title: &str, is_mine: bool, due: Option<Date>, visibility: Visibility) {
@@ -276,7 +293,7 @@ mod tests {
             let mut items = fixture.list(TODAY);
             // Only this time, for example.
             items.occurrences[0].assignee = assignee;
-            let today = TodayOverview::build(items, persons.to_vec(), &local_time(TODAY));
+            let today = TodayOverview::build(items, persons.to_vec(), &[], &local_time(TODAY));
             (today.due_today.len(), today.unassigned.len())
         };
         assert_eq!(show(Some(fixture.me()), &persons), (1, 0));
@@ -287,7 +304,7 @@ mod tests {
         items.occurrences[0].assignee = None;
         items.occurrences[0].entry.visibility = Visibility::Private;
         // Only shared tasks can be taken on.
-        let today = TodayOverview::build(items, persons, &local_time(TODAY));
+        let today = TodayOverview::build(items, persons, &[], &local_time(TODAY));
         assert_eq!(today.unassigned, []);
     }
 
@@ -391,6 +408,7 @@ mod tests {
         };
         let items = fixture.list(TODAY);
         let sources = ReminderSources {
+            reminding_feeds: std::collections::BTreeSet::new(),
             me: fixture.me(),
             member_ids: [fixture.me()].into(),
             preferences: USUAL_PREFERENCES,
@@ -408,5 +426,34 @@ mod tests {
         let mut titles: Vec<_> = items.map(|item| item.title.clone()).collect();
         titles.sort();
         assert_eq!(titles, expected);
+    }
+
+    #[test]
+    fn holidays_show_on_their_first_day_only() {
+        let fixture = founded();
+        let feed_id = mentalibra_core::household::FeedId::from_bytes([5; 16]);
+        let holidays = |first_day, last_day| {
+            fixture.add_event(
+                "Doctor",
+                (first_day, 9),
+                (first_day, 10),
+                EventVisibility::Shared,
+            );
+            let mut items = fixture.list(TODAY);
+            let mut holidays = items.entries.pop().unwrap();
+            let CalendarSubject::Event(occurrence) = &mut holidays.subject else {
+                panic!("an event");
+            };
+            occurrence.entry.event.source = mentalibra_core::event::EventSource::Feed(feed_id);
+            holidays.first_day = first_day;
+            holidays.last_day = last_day;
+            holidays.hours = None;
+            items.entries = vec![holidays];
+            TodayOverview::build(items, fixture.persons.clone(), &[], &local_time(TODAY))
+        };
+        let first = holidays(TODAY, TOMORROW);
+        assert!(first.events[0].is_notice);
+        assert_eq!(holidays(YESTERDAY, TOMORROW).events, []);
+        assert_eq!(holidays(TOMORROW, TOMORROW).first_event_tomorrow, None);
     }
 }

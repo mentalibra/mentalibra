@@ -283,6 +283,8 @@ pub struct CalendarRow {
     pub start: Option<Time>,
     /// When it ends, if that is on this day.
     pub end: Option<Time>,
+    /// Good to know, but nothing to do, like holidays.
+    pub is_notice: bool,
     pub subject: CalendarRowSubject,
 }
 
@@ -315,6 +317,19 @@ pub struct EventSummary {
     pub can_edit: bool,
     /// Whom it is about.
     pub person_names: Vec<String>,
+    /// The feed it comes from.
+    pub feed_name: Option<String>,
+}
+
+/// A calendar that is subscribed to, as the page shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FeedSummary {
+    pub feed_id: String,
+    pub name: String,
+    /// Where it comes from. Nobody sees the link again: it may hold a key.
+    pub host: Option<String>,
+    pub person_ids: Vec<String>,
+    pub is_reminding: bool,
 }
 
 /// What is on today, for whoever uses this device.

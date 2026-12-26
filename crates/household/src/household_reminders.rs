@@ -2,6 +2,7 @@
 
 use mentalibra_core::{
     device_log::{DeviceAccess, DeviceState},
+    feed_document_mapper::FeedDocumentMapper,
     household::MemberId,
     household_document_mapper::HouseholdDocumentMapper,
     local_time::LocalTime,
@@ -62,6 +63,9 @@ impl HouseholdReminders {
         let mut documents = open.documents.iter();
         let family = documents.find(|area| area.area_id == open.keyring.family_key.area_id)?;
         let preferences = ReminderDocumentMapper::find(family, me);
+        let feeds = FeedDocumentMapper::list(family).into_iter();
+        let reminding_feeds = feeds.filter(|feed| feed.is_reminding);
+        let reminding_feeds = reminding_feeds.map(|feed| feed.feed_id).collect();
         let items = HouseholdSchedule::list(open, me, local_time);
         let device = self.private_reminders.update(&items, local_time);
         let device = device
@@ -74,6 +78,7 @@ impl HouseholdReminders {
             entries: items.entries,
             preferences: choose_valid(preferences),
             device,
+            reminding_feeds,
         })
     }
 

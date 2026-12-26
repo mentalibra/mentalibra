@@ -40,6 +40,11 @@ impl ServerAddressRules {
         }
     }
 
+    /// Where the address leads, without anything secret.
+    pub fn find_host(address: &str) -> Option<String> {
+        Self::check(address).ok()?.host_str().map(ToOwned::to_owned)
+    }
+
     /// Whether the address belongs to the public internet, not to this
     /// device, the network at home or something reserved.
     pub const fn is_public(address: IpAddr) -> bool {
@@ -126,6 +131,13 @@ mod tests {
                 "{typed}"
             );
         }
+    }
+
+    #[test]
+    fn only_the_host_of_an_address_is_shown() {
+        let host = ServerAddressRules::find_host("webcal://key:word@example.org:8443/a?key=1");
+        assert_eq!(host.as_deref(), Some("example.org"));
+        assert_eq!(ServerAddressRules::find_host("http://example.org"), None);
     }
 
     #[test]
