@@ -6,7 +6,7 @@ use mentalibra_core::{
     device_log::{EntryId, RemovalDecisions},
     household::{AreaDocument, DeviceId, DevicePublicKeys, JoinRequest},
     household_document_mapper::HouseholdDocumentMapper,
-    number_comparison::{ComparisonNonce, ComparisonNumber, NoncePair, NumberComparison},
+    number_comparison::{ComparisonNonce, NoncePair, NumberComparison},
 };
 use mentalibra_store::{
     area_store::AreaStore, device_log_store::DeviceLogStore,
@@ -63,7 +63,7 @@ pub enum JoinOutcome {
 #[serde(tag = "kind", content = "value")]
 pub enum AgreeOutcome {
     /// Somebody has to type this number on the other device now.
-    Number(ComparisonNumber),
+    Number(ShownNumber),
     /// Another device was faster, or the invitation has ended. A new code is
     /// needed.
     TurnedAway,
@@ -71,6 +71,14 @@ pub enum AgreeOutcome {
     Untrusted,
     /// The invitation has ended, or the connection broke.
     NotReachable,
+}
+
+/// The number of an attempt to join.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ShownNumber {
+    pub digits: String,
+    /// The answer to this attempt carries the same.
+    pub approval_id: String,
 }
 
 /// What became of confirming a join request.
@@ -88,6 +96,9 @@ pub enum ConfirmOutcome {
     /// This device may not let anybody in now, or the invitation is too old.
     /// The other device was turned away.
     Unavailable,
+    /// This request does not wait any more: it was decided already, or a new
+    /// invitation replaced it. Nothing was changed.
+    Outdated,
 }
 
 /// What the other device decided about this one.
@@ -96,11 +107,13 @@ pub enum ConfirmOutcome {
 pub enum JoinAnswer {
     /// Accept it and choose an app PIN to finish.
     Approved(ApprovedJoin),
-    /// Turned away, or the connection broke. A new code is needed.
-    Rejected,
+    /// Turned away, or the connection broke. A new code is needed. Says which
+    /// attempt, like [`ApprovedJoin::approval_id`].
+    Rejected(String),
     /// Nobody of the household called in time (only with the recovery
-    /// sheet). Opening the app on one of its devices helps.
-    NotReachable,
+    /// sheet). Opening the app on one of its devices helps. Says which
+    /// attempt, too.
+    NotReachable(String),
 }
 
 /// The household a device may join, and which approval it came with.
@@ -374,12 +387,16 @@ impl PairingInteractors {
         }
         self.pending_join_approval
             .hold_connection_for(&asked_as, held.await_answer(on_answer));
-        AgreeOutcome::Number(NumberComparison::calculate(&offer, &request, &nonces))
+        AgreeOutcome::Number(ShownNumber {
+            digits: NumberComparison::calculate(&offer, &request, &nonces).digits,
+            approval_id: PendingJoinApproval::approval_id(&asked_as),
+        })
     }
 
     /// Lets the waiting device into the household and sends it what it needs,
     /// if somebody typed the number it shows. A request that does not wait any
-    /// more changes nothing.
+    /// more changes nothing. Once the invitation is too old, neither a number
+    /// nor the PIN is asked for.
     ///
     /// If saving fails, the device hears a rejection.
     ///
@@ -390,18 +407,18 @@ impl PairingInteractors {
         request_id: u32,
         typed_number: &str,
     ) -> Result<ConfirmOutcome, SaveError> {
-        let Some(waiting) = self.open_household_invitations.read_request(request_id) else {
-            return Ok(ConfirmOutcome::Confirmed(self.show_devices()));
+        let now = ClockProvider::read_clock();
+        let invitations = &self.open_household_invitations;
+        let waiting = match invitations.check_request(request_id, now) {
+            Ok(waiting) => waiting,
+            Err(problem) => return Ok(self.end_request(problem)),
         };
         let private_area = self.session.read_open_household().into_private_area();
         if JoinRules::check_shared_areas(&waiting, private_area.is_some()).is_err() {
             return Ok(ConfirmOutcome::PrivateAreaLocked);
         }
         if NumberComparison::check_typed_number(&waiting.number, typed_number).is_err() {
-            let counted = self
-                .open_household_invitations
-                .count_wrong_number(request_id);
-            return Ok(match counted {
+            return Ok(match invitations.count_wrong_number(request_id) {
                 Ok(tries_left) => ConfirmOutcome::WrongNumber(tries_left),
                 Err(NoneLeft) => {
                     self.turn_away(waiting.invitation_id);
@@ -409,19 +426,9 @@ impl PairingInteractors {
                 }
             });
         }
-        let now = ClockProvider::read_clock();
-        let taken = self
-            .open_household_invitations
-            .take_request(request_id, now);
-        let waiting = match taken {
+        let waiting = match invitations.take_request(request_id, now) {
             Ok(waiting) => waiting,
-            Err(TakeProblem::NotWaiting) => {
-                return Ok(ConfirmOutcome::Confirmed(self.show_devices()));
-            }
-            Err(TakeProblem::Expired) => {
-                self.turn_away(waiting.invitation_id);
-                return Ok(ConfirmOutcome::Unavailable);
-            }
+            Err(problem) => return Ok(self.end_request(problem)),
         };
         match self.invited_device.add(&waiting, private_area) {
             Ok(()) => Ok(ConfirmOutcome::Confirmed(self.show_devices())),
@@ -508,6 +515,16 @@ impl PairingInteractors {
             .create(purpose, self.invitation_listener())
     }
 
+    fn end_request(&self, problem: TakeProblem) -> ConfirmOutcome {
+        match problem {
+            TakeProblem::Expired { invitation_id } => {
+                self.turn_away(invitation_id);
+                ConfirmOutcome::Unavailable
+            }
+            TakeProblem::NotWaiting => ConfirmOutcome::Outdated,
+        }
+    }
+
     fn turn_away(&self, invitation_id: u64) {
         self.rendezvous.send_rejection(invitation_id);
         self.open_household_invitations
@@ -562,23 +579,24 @@ fn receive_join_approval(
     approval: &JoinApproval,
     asked_as: &DevicePublicKeys,
 ) -> JoinAnswer {
+    let rejected = || JoinAnswer::Rejected(PendingJoinApproval::approval_id(asked_as));
     let (JoinApproval::Approved(sealed), Some(device)) = (approval, pending.read_joining_device())
     else {
-        return JoinAnswer::Rejected;
+        return rejected();
     };
     let Ok(approved) = JoinApprovalEnvelope::open(sealed, device.device_secrets) else {
-        return JoinAnswer::Rejected;
+        return rejected();
     };
     let offer = pending.read_offer();
     if !offer.is_some_and(|offer| JoinRules::check_approval(&approved, &offer).is_ok()) {
-        return JoinAnswer::Rejected;
+        return rejected();
     }
     let answer = ApprovedJoin::of(&approved, asked_as);
     if pending.hold_approval_for(asked_as, approved) {
         JoinAnswer::Approved(answer)
     } else {
         // A new attempt or a cancel came in between.
-        JoinAnswer::Rejected
+        rejected()
     }
 }
 
@@ -599,7 +617,7 @@ mod tests {
         device_log_codec::DeviceLogCodec,
         household::{Household, SheetId, Timestamp},
         log_identifiers::LogIdentifiers,
-        number_comparison::NonceCommitment,
+        number_comparison::{ComparisonNumber, NonceCommitment},
     };
     use mentalibra_store::{key_wrapper::KeyWrapper, keys::SealedJoinApproval};
     use mentalibra_sync::rendezvous_provider::test_data::{
@@ -608,9 +626,9 @@ mod tests {
 
     use super::*;
     use crate::{
-        household_invitation_rules::Expired, pending_join_approval::ApprovedDevice,
-        qr_code::QrCode, recovery_code_factory::RecoveryCodeFactory,
-        setup_interactors::test_data::*,
+        household_invitation_rules::Expired, open_household_invitations::WaitingJoin,
+        pending_join_approval::ApprovedDevice, qr_code::QrCode,
+        recovery_code_factory::RecoveryCodeFactory, setup_interactors::test_data::*,
     };
 
     /// The pairing page of one device with everything the network brought.
@@ -684,6 +702,13 @@ mod tests {
                 panic!("{outcome:?}");
             };
             shown
+        }
+
+        fn open_members(&self) -> usize {
+            let documents = self.page.session.read_open_household().documents;
+            HouseholdDocumentMapper::read_household(&documents)
+                .members
+                .len()
         }
 
         /// The household as it lies on disk.
@@ -833,7 +858,7 @@ mod tests {
             host.page
                 .confirm_join(asked.request_id, &guest.number())
                 .unwrap(),
-            ConfirmOutcome::Confirmed(shown),
+            ConfirmOutcome::Outdated,
             "a second tap changes nothing"
         );
     }
@@ -1070,7 +1095,7 @@ mod tests {
         assert!(guest.answers.try_recv().is_err(), "another request");
 
         host.page.reject_join(asked.request_id);
-        assert!(matches!(next(&guest.answers), JoinAnswer::Rejected));
+        assert!(matches!(next(&guest.answers), JoinAnswer::Rejected(_)));
         assert_eq!(host.page.show_devices().len(), 1);
         assert_eq!(host.saved_household().members.len(), 1);
         let again = guest.page.join_with_code(&code, "Robin phone");
@@ -1091,7 +1116,13 @@ mod tests {
                 .confirm_join(asked.request_id, &guest.number())
                 .is_err()
         );
-        assert!(matches!(next(&guest.answers), JoinAnswer::Rejected));
+        assert!(matches!(next(&guest.answers), JoinAnswer::Rejected(_)));
+        // Turned away for good: not even its key is known.
+        assert_eq!(host.page.show_devices().len(), 1);
+        assert_eq!(host.open_members(), 1);
+        let restarted = Session::default();
+        host.device.launch_app(&restarted).start();
+        assert_eq!(restarted.read_known_devices().access.devices.len(), 1);
     }
 
     #[test]
@@ -1150,7 +1181,7 @@ mod tests {
         next(&host.requests);
 
         let second = host.page.invite_own_device().invitation_code;
-        assert!(matches!(next(&guest.answers), JoinAnswer::Rejected));
+        assert!(matches!(next(&guest.answers), JoinAnswer::Rejected(_)));
         guest.ask(&second, "Laptop");
         next(&host.requests);
     }
@@ -1362,7 +1393,7 @@ mod tests {
         );
         guest.ask(&second, "Laptop");
         host.page.reject_join(next(&host.requests).request_id);
-        assert_eq!(next(&guest.answers), JoinAnswer::Rejected);
+        assert!(matches!(next(&guest.answers), JoinAnswer::Rejected(_)));
     }
 
     #[test]
@@ -1400,7 +1431,7 @@ mod tests {
                 .unwrap(),
             ConfirmOutcome::Unavailable
         );
-        assert!(matches!(next(&guest.answers), JoinAnswer::Rejected));
+        assert!(matches!(next(&guest.answers), JoinAnswer::Rejected(_)));
         assert_eq!(host.page.show_devices().len(), 1);
     }
 
@@ -1418,8 +1449,9 @@ mod tests {
                 .confirm_join(asked.request_id, &guest.number())
                 .is_err()
         );
-        assert!(matches!(next(&guest.answers), JoinAnswer::Rejected));
+        assert!(matches!(next(&guest.answers), JoinAnswer::Rejected(_)));
         assert_eq!(host.page.show_devices().len(), 1);
+        assert_eq!(host.open_members(), 1, "no person without a device");
     }
 
     #[test]
@@ -1490,9 +1522,10 @@ mod tests {
         confirm("wrong");
         confirm("wrong");
         assert_eq!(confirm("wrong"), ConfirmOutcome::TooManyTries);
-        assert_eq!(next(&guest.answers), JoinAnswer::Rejected);
-        confirm(&guest.number());
-        assert_eq!(host.page.show_devices().len(), 1, "too late");
+        assert!(matches!(next(&guest.answers), JoinAnswer::Rejected(_)));
+        let late = confirm(&guest.number());
+        assert_eq!(late, ConfirmOutcome::Outdated, "nobody was let in");
+        assert_eq!(host.page.show_devices().len(), 1);
         let again = guest.page.join_with_code(&code, "Laptop");
         assert_eq!(again, JoinOutcome::NotReachable);
     }
@@ -1512,7 +1545,7 @@ mod tests {
         let outcome = host.page.confirm_join(id, &laptop.number()).unwrap();
         assert_eq!(outcome, ConfirmOutcome::WrongNumber(2));
         host.page.reject_join(id);
-        assert_eq!(next(&stranger.answers), JoinAnswer::Rejected);
+        assert!(matches!(next(&stranger.answers), JoinAnswer::Rejected(_)));
         assert_eq!(host.page.show_devices().len(), 1);
     }
 
@@ -1543,7 +1576,8 @@ mod tests {
         );
         laptop.ask(&code, "Laptop");
         let request = JoinRequestFactory::create(&own, &offer);
-        let _held = call.send_request(&request, nonce).unwrap();
+        let held = call.send_request(&request, nonce).unwrap();
+        let _hang_up = held.await_answer(drop);
         let id = next(&host.requests).request_id;
         let outcome = host.page.confirm_join(id, &laptop.number()).unwrap();
         assert_eq!(outcome, ConfirmOutcome::WrongNumber(2));
@@ -1571,6 +1605,74 @@ mod tests {
         assert!(heard.is_err());
         let pending = &guest.page.pending_join_approval;
         assert!(pending.read_joining_device().is_none());
+    }
+
+    /// It lets the device in rightfully, but shows another share than the one
+    /// it committed to.
+    #[test]
+    fn an_approval_does_not_make_up_for_a_broken_commitment() {
+        let (host, guest) = pages();
+        let anchor = host.page.session.read_known_devices().log.household_anchor;
+        let keyring = host.page.session.read_open_household().keyring;
+        let offer = JoinOffer {
+            household_anchor: anchor,
+            added_by: keyring.device_secrets.public_keys().endpoint,
+            ownership: Ownership::NewPerson,
+        };
+        let secret = SecretProvider::draw_invitation_secret();
+        let nonce = SecretProvider::draw_comparison_nonce();
+        let (sender, requests) = mpsc::channel();
+        host.page.rendezvous.open_rendezvous(
+            1,
+            &secret,
+            &[],
+            offer,
+            NonceCommitment([3; 32]),
+            Arc::new(move |request, _| {
+                sender.send(request).unwrap();
+                Reception::Held(nonce)
+            }),
+        );
+        let code = HouseholdInvitationCodec::encode_invitation_code(&secret);
+        let page = &host.page;
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                let waiting = WaitingJoin {
+                    request_id: 1,
+                    invitation_id: 1,
+                    request: next(&requests),
+                    purpose: HouseholdInvitationFactory::create_for_person("Robin"),
+                    number: ComparisonNumber {
+                        digits: "012345".into(),
+                    },
+                    tries_left: 1,
+                    expires_at: Timestamp { unix_millis: 0 },
+                };
+                page.invited_device.add(&waiting, None).unwrap();
+            });
+            assert_eq!(guest.ask(&code, "Laptop"), Some(AgreeOutcome::Untrusted));
+        });
+        assert_eq!(host.page.show_devices().len(), 2, "it was a real approval");
+        assert!(guest.answers.try_recv().is_err());
+        assert!(guest.page.pending_join_approval.read_approval().is_none());
+    }
+
+    #[test]
+    fn an_approval_of_an_earlier_attempt_is_ignored() {
+        let (host, guest) = pages();
+        let code = host.page.invite_own_device().invitation_code;
+        guest.ask(&code, "Laptop");
+        let id = next(&host.requests).request_id;
+        let number = guest.number();
+        let device =
+            JoinRequestFactory::create_device(SecretProvider::draw_device_secrets(), "Laptop");
+        let pending = &guest.page.pending_join_approval;
+        pending.hold_joining_device(device);
+        let outcome = host.page.confirm_join(id, &number).unwrap();
+        assert!(matches!(outcome, ConfirmOutcome::Confirmed(_)));
+        let heard = guest.answers.recv_timeout(Duration::from_millis(300));
+        assert!(heard.is_err());
+        assert!(pending.read_approval().is_none());
     }
 
     #[test]
@@ -1607,9 +1709,11 @@ mod tests {
         guest.ask(&code, "Laptop");
         let id = next(&host.requests).request_id;
         host.page.open_household_invitations.expire();
-        let outcome = host.page.confirm_join(id, &guest.number()).unwrap();
+        // Neither a number nor the PIN helps any more.
+        host.page.session.forget_private_area();
+        let outcome = host.page.confirm_join(id, "wrong").unwrap();
         assert_eq!(outcome, ConfirmOutcome::Unavailable);
-        assert_eq!(next(&guest.answers), JoinAnswer::Rejected);
+        assert!(matches!(next(&guest.answers), JoinAnswer::Rejected(_)));
         assert_eq!(host.page.show_devices().len(), 1);
     }
 

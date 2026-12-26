@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  findAnswer,
   groupDigits,
   isNumberComplete,
   offerText,
@@ -11,7 +12,10 @@ describe("problemAfterJoin", () => {
   it("tells a wrong code from a device that cannot be reached", () => {
     const offered = { kind: "Offered", value: "NewPerson" } as const;
     expect(problemAfterJoin(offered)).toBeNull();
-    const number = { kind: "Number", value: { digits: "012345" } } as const;
+    const number = {
+      kind: "Number",
+      value: { digits: "012345", approval_id: "a" },
+    } as const;
     expect(problemAfterJoin(number)).toBeNull();
     expect(problemAfterJoin({ kind: "InvalidCode" })).toBe("invalidCode");
     expect(problemAfterJoin({ kind: "NotReachable" })).toBe(
@@ -22,6 +26,23 @@ describe("problemAfterJoin", () => {
   it("says why a request was not held", () => {
     expect(problemAfterJoin({ kind: "TurnedAway" })).toBe("otherDeviceFaster");
     expect(problemAfterJoin({ kind: "Untrusted" })).toBe("inviterUntrusted");
+  });
+});
+
+describe("findAnswer", () => {
+  it("leaves out answers to other attempts", () => {
+    const household = { household_name: "Birkenweg", member_names: ["Alex"] };
+    const approved = {
+      kind: "Approved",
+      value: { household, approval_id: "b" },
+    } as const;
+    const rejected = { kind: "Rejected", value: "a" } as const;
+    const late = { kind: "NotReachable", value: "c" } as const;
+    const answers = [rejected, approved, late];
+    expect(findAnswer(answers, "a")).toBe(rejected);
+    expect(findAnswer(answers, "b")).toBe(approved);
+    expect(findAnswer(answers, "c")).toBe(late);
+    expect(findAnswer(answers, "d")).toBeUndefined();
   });
 });
 

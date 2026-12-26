@@ -4,7 +4,12 @@
   import Field from "./Field.svelte";
   import FinishJoinForm from "./FinishJoinForm.svelte";
   import PageFrame from "./PageFrame.svelte";
-  import { onJoinAnswer, type ApprovedJoin } from "./pairing.ts";
+  import {
+    findAnswer,
+    onJoinAnswer,
+    type ApprovedJoin,
+    type JoinAnswer,
+  } from "./pairing.ts";
   import {
     cancelRestoring,
     problemAfterRestore,
@@ -23,20 +28,28 @@
   let approved = $state<ApprovedJoin | null>(null);
   let problem = $state<MessageKey | null>(null);
   let busy = $state(false);
+  let attemptId: string | null = null;
+  let answers: JoinAnswer[] = [];
+
+  function showAnswer() {
+    if (attemptId === null || step !== "waiting") return;
+    const answer = findAnswer(answers, attemptId);
+    if (answer?.kind === "Approved") {
+      approved = answer.value;
+      step = "pin";
+    } else if (answer) {
+      problem =
+        answer.kind === "NotReachable"
+          ? "householdNotReachable"
+          : "joinRejected";
+      step = "lines";
+    }
+  }
 
   $effect(() => {
     const listening = onJoinAnswer((answer) => {
-      if (step !== "waiting") return;
-      if (answer.kind === "Approved") {
-        approved = answer.value;
-        step = "pin";
-      } else {
-        problem =
-          answer.kind === "NotReachable"
-            ? "householdNotReachable"
-            : "joinRejected";
-        step = "lines";
-      }
+      answers.push(answer);
+      showAnswer();
     });
     return () => void listening.then((stop) => stop());
   });
@@ -49,7 +62,8 @@
     deviceMissing = deviceName.trim() === "";
     if (personMissing || deviceMissing) return;
     busy = true;
-    // Before the call: the answer may arrive before it returns.
+    attemptId = null;
+    answers = [];
     step = "waiting";
     try {
       const outcome = await restoreFamilyArea(
@@ -59,7 +73,12 @@
       );
       typos = outcome.kind === "Typos" ? outcome.value : [];
       problem = problemAfterRestore(outcome);
-      if (outcome.kind !== "Waiting") step = "lines";
+      if (outcome.kind === "Waiting") {
+        attemptId = outcome.value;
+        showAnswer();
+      } else {
+        step = "lines";
+      }
     } finally {
       busy = false;
     }

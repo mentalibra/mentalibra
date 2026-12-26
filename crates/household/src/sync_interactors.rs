@@ -311,6 +311,7 @@ pub(crate) mod test_data {
         ) -> Self {
             let secrets = SecretProvider::draw_device_secrets();
             let waiting = WaitingJoin {
+                expires_at: mentalibra_core::household::Timestamp { unix_millis: 0 },
                 request_id: 1,
                 invitation_id: 1,
                 number: ComparisonNumber {
@@ -579,10 +580,10 @@ mod tests {
             on_join_answer,
         );
         let lines: Vec<String> = sheet.lines.iter().map(|line| line.digits.clone()).collect();
-        assert_eq!(
+        assert!(matches!(
             tablet_recovery.restore_family_area(&lines, "Alex", "Tablet"),
-            RestoreOutcome::Waiting
-        );
+            RestoreOutcome::Waiting(_)
+        ));
         assert!(phone_recovery.approve_by_recovery_sheet().is_some());
         let JoinAnswer::Approved(shown) = answers.recv_timeout(Duration::from_secs(5)).unwrap()
         else {

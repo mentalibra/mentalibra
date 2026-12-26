@@ -14,6 +14,7 @@
     showDevices,
     type DeviceSummary,
     type Invitation,
+    type JoinRequestSummary,
   } from "./pairing.ts";
   import RemovalView from "./RemovalView.svelte";
 
@@ -40,9 +41,14 @@
     busy = true;
     notice = null;
     try {
-      invitation = await create();
-      // A request for an earlier invitation ends with it.
-      joinRequest.waiting = null;
+      const created = await create();
+      invitation = created;
+      // A request for an earlier invitation ends with it. One for this
+      // invitation may be here already.
+      if (joinRequest.waiting?.invitation_id !== created.invitation_id) {
+        joinRequest.waiting = null;
+      }
+      if (addedDevice !== "") notice = "deviceAddedBefore";
     } finally {
       busy = false;
     }
@@ -76,10 +82,16 @@
     void showDevices().then((shown) => (devices = shown));
   }
 
-  function finishInvitation(result: MessageKey) {
-    invitation = null;
-    personName = "";
+  /** A newer invitation may be open by now. */
+  function finishInvitation(result: MessageKey, asked: JoinRequestSummary) {
+    if (invitation?.invitation_id === asked.invitation_id) {
+      invitation = null;
+      personName = "";
+    }
     notice = result;
+    if (result === "requestOutdated") {
+      void showDevices().then((shown) => (devices = shown));
+    }
   }
 
   $effect(() => {
@@ -139,12 +151,12 @@
     {#key joinRequest.waiting.request_id}
       <JoinRequestView
         request={joinRequest.waiting}
-        onconfirm={(confirmed, deviceName) => {
+        onconfirm={(confirmed, asked) => {
           devices = confirmed;
-          addedDevice = deviceName;
-          finishInvitation("deviceAdded");
+          addedDevice = asked.device_name;
+          finishInvitation("deviceAdded", asked);
         }}
-        onreject={() => finishInvitation("deviceTurnedAway")}
+        onreject={(asked) => finishInvitation("deviceTurnedAway", asked)}
         onfail={finishInvitation}
       />
     {/key}

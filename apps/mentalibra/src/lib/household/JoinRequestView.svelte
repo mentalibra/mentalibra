@@ -13,68 +13,92 @@
 
   type Props = {
     request: JoinRequestSummary;
-    onconfirm: (devices: DeviceSummary[], deviceName: string) => void;
-    onreject: () => void;
+    onconfirm: (devices: DeviceSummary[], asked: JoinRequestSummary) => void;
+    onreject: (asked: JoinRequestSummary) => void;
     onfail: (
-      reason: "deviceNotSaved" | "deviceNotAllowed" | "tooManyTries",
+      reason:
+        | "deviceNotSaved"
+        | "deviceNotAllowed"
+        | "requestExpired"
+        | "requestOutdated"
+        | "tooManyTries",
+      asked: JoinRequestSummary,
     ) => void;
   };
 
   let { request, onconfirm, onreject, onfail }: Props = $props();
 
   const locale = pickLocale(navigator.language);
+  // The view is made anew for every request, and the property is gone as soon
+  // as nothing waits any more.
+  // svelte-ignore state_referenced_locally
+  const asked = { ...request };
   let typedNumber = $state("");
   let triesLeft = $state<number | null>(null);
   let pinNeeded = $state(false);
   let busy = $state(false);
 
   const question = $derived(
-    request.person_name === null
-      ? t(locale, "ownDeviceAsks").replace(
-          "{device}",
-          () => request.device_name,
-        )
+    asked.person_name === null
+      ? t(locale, "ownDeviceAsks").replace("{device}", () => asked.device_name)
       : t(locale, "personAsks")
-          .replace("{device}", () => request.device_name)
-          .replace("{person}", () => request.person_name ?? ""),
+          .replace("{device}", () => asked.device_name)
+          .replace("{person}", () => asked.person_name ?? ""),
   );
+
+  /** A newer request may wait by now. */
+  function finish() {
+    if (joinRequest.waiting?.request_id === asked.request_id) {
+      joinRequest.waiting = null;
+    }
+  }
 
   async function confirm() {
     if (busy) return;
     busy = true;
-    // Gone as soon as nothing waits any more.
-    const deviceName = request.device_name;
     try {
-      const outcome = await confirmJoin(request.request_id, typedNumber);
+      const outcome = await confirmJoin(asked.request_id, typedNumber);
       pinNeeded = outcome.kind === "PrivateAreaLocked";
       if (outcome.kind === "Confirmed") {
-        joinRequest.waiting = null;
-        onconfirm(outcome.value, deviceName);
+        finish();
+        onconfirm(outcome.value, asked);
       } else if (outcome.kind === "WrongNumber") {
         triesLeft = outcome.value;
         typedNumber = "";
       } else if (outcome.kind === "TooManyTries") {
-        joinRequest.waiting = null;
-        onfail("tooManyTries");
+        finish();
+        onfail("tooManyTries", asked);
       } else if (outcome.kind === "Unavailable") {
-        joinRequest.waiting = null;
-        onfail("deviceNotAllowed");
+        finish();
+        onfail("deviceNotAllowed", asked);
+      } else if (outcome.kind === "Outdated") {
+        finish();
+        onfail("requestOutdated", asked);
       }
     } catch {
-      joinRequest.waiting = null;
-      onfail("deviceNotSaved");
+      finish();
+      onfail("deviceNotSaved", asked);
     } finally {
       busy = false;
     }
   }
 
-  async function reject() {
+  async function reject(done: () => void) {
     if (busy) return;
     busy = true;
-    await rejectJoin(request.request_id);
-    joinRequest.waiting = null;
-    onreject();
+    await rejectJoin(asked.request_id);
+    finish();
+    done();
   }
+
+  // The invitation runs out while somebody still looks for the number.
+  $effect(() => {
+    const timer = setTimeout(
+      () => void reject(() => onfail("requestExpired", asked)),
+      Math.max(0, asked.expires_at.unix_millis - Date.now()),
+    );
+    return () => clearTimeout(timer);
+  });
 </script>
 
 <section role="alert">
@@ -106,7 +130,11 @@
       </button>
     </form>
   {/if}
-  <button class="quiet" disabled={busy} onclick={reject}>
+  <button
+    class="quiet"
+    disabled={busy}
+    onclick={() => reject(() => onreject(asked))}
+  >
     {t(locale, "turnAway")}
   </button>
 </section>

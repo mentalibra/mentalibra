@@ -8,12 +8,14 @@
     acceptJoinApproval,
     agreeToOffer,
     cancelJoining,
+    findAnswer,
     groupDigits,
     joinWithCode,
     offerText,
     onJoinAnswer,
     problemAfterJoin,
     type ApprovedJoin,
+    type JoinAnswer,
     type JoiningAs,
   } from "./pairing.ts";
 
@@ -22,6 +24,8 @@
     "code" | "searching" | "offer" | "waiting" | "question" | "pin"
   >("code");
   let number = $state<string | null>(null);
+  let attemptId: string | null = null;
+  let answers: JoinAnswer[] = [];
   let code = $state("");
   let deviceName = $state("");
   let nameMissing = $state(false);
@@ -32,18 +36,23 @@
 
   $effect(() => {
     const listening = onJoinAnswer((answer) => {
-      if (answer.kind === "Approved") {
-        approved = answer.value;
-        // Never before the number was there to compare.
-        if (number !== null) step = "question";
-      } else {
-        approved = null;
-        problem = "joinRejected";
-        step = "code";
-      }
+      answers.push(answer);
+      showAnswer();
     });
     return () => void listening.then((stop) => stop());
   });
+
+  /** Never before the number was there to compare. */
+  function showAnswer() {
+    if (attemptId === null || step !== "waiting") return;
+    const answer = findAnswer(answers, attemptId);
+    if (answer?.kind === "Approved") {
+      approved = answer.value;
+      step = "question";
+    } else if (answer) {
+      startOver("joinRejected");
+    }
+  }
 
   async function ask(event: SubmitEvent) {
     event.preventDefault();
@@ -72,14 +81,16 @@
     busy = true;
     number = null;
     approved = null;
-    // Before the call: the answer may arrive before it returns.
+    attemptId = null;
+    answers = [];
     step = "waiting";
     try {
       const outcome = await agreeToOffer();
       problem = problemAfterJoin(outcome);
       if (outcome.kind === "Number") {
         number = outcome.value.digits;
-        if (approved !== null) step = "question";
+        attemptId = outcome.value.approval_id;
+        showAnswer();
       } else {
         step = "code";
       }
@@ -114,6 +125,7 @@
   function startOver(reason: MessageKey | null) {
     approved = null;
     number = null;
+    attemptId = null;
     problem = reason;
     step = "code";
   }

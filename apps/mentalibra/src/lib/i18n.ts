@@ -648,6 +648,12 @@ export const messages = {
     deviceRemoved: "Device removed.",
     deviceRemovalFailed: "The device removal could not be saved.",
     deviceAdded: "“{device}” is in.",
+    deviceAddedBefore:
+      "“{device}” is in the list already. If it did not work there, remove it here first.",
+    requestExpired:
+      "The invitation has expired, so the device was turned away. Create a new one to try again.",
+    requestOutdated:
+      "This request does not wait any more. Nobody was let in just now. Create a new invitation if the device is not in the list.",
     deviceTurnedAway:
       "The device was turned away. Its invitation is no longer valid.",
     deviceNotSaved:
@@ -1380,6 +1386,12 @@ export const messages = {
     deviceRemovalFailed:
       "Das Entfernen des Geräts konnte nicht gespeichert werden.",
     deviceAdded: "„{device}“ ist dabei.",
+    deviceAddedBefore:
+      "„{device}“ steht schon in der Liste. Hat es dort nicht geklappt, entferne es hier zuerst.",
+    requestExpired:
+      "Die Einladung ist abgelaufen, deshalb wurde das Gerät abgelehnt. Erstelle eine neue, um es noch einmal zu versuchen.",
+    requestOutdated:
+      "Diese Anfrage wartet nicht mehr. Eben wurde niemand aufgenommen. Steht das Gerät nicht in der Liste, erstelle eine neue Einladung.",
     deviceTurnedAway:
       "Das Gerät wurde abgelehnt. Seine Einladung gilt nicht mehr.",
     deviceNotSaved:

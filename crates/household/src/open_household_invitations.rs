@@ -26,6 +26,7 @@ pub struct WaitingJoin {
     /// What the other device has to show. Never leaves this device.
     pub number: ComparisonNumber,
     pub tries_left: u8,
+    pub expires_at: Timestamp,
 }
 
 /// The invitation belongs to another request already, or it has ended.
@@ -36,7 +37,7 @@ pub struct Busy;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TakeProblem {
     /// The invitation is too old. It has ended now.
-    Expired,
+    Expired { invitation_id: u64 },
     /// The request does not wait any more.
     NotWaiting,
 }
@@ -66,6 +67,25 @@ impl State {
     fn waiting(&mut self, request_id: u32) -> Option<&mut WaitingJoin> {
         let waiting = self.open.as_mut()?.waiting.as_mut()?;
         (waiting.request_id == request_id).then_some(waiting)
+    }
+
+    /// Ends the invitation if it is too old.
+    fn check_waiting(
+        &mut self,
+        request_id: u32,
+        now: Timestamp,
+    ) -> Result<WaitingJoin, TakeProblem> {
+        let waiting = self.waiting(request_id).cloned();
+        let (Some(waiting), Some(open)) = (waiting, &self.open) else {
+            return Err(TakeProblem::NotWaiting);
+        };
+        if HouseholdInvitationRules::check_invitation(&open.invitation, now) == Err(Expired) {
+            self.open = None;
+            return Err(TakeProblem::Expired {
+                invitation_id: waiting.invitation_id,
+            });
+        }
+        Ok(waiting)
     }
 }
 
@@ -132,6 +152,7 @@ impl OpenHouseholdInvitations {
             purpose: open.invitation.purpose.clone(),
             number,
             tries_left: TRIES,
+            expires_at: open.invitation.expires_at,
         };
         open.is_taken = true;
         open.waiting = Some(waiting.clone());
@@ -144,6 +165,15 @@ impl OpenHouseholdInvitations {
         self.state().waiting(request_id).cloned()
     }
 
+    /// The request, while it waits and its invitation is valid.
+    pub fn check_request(
+        &self,
+        request_id: u32,
+        now: Timestamp,
+    ) -> Result<WaitingJoin, TakeProblem> {
+        self.state().check_waiting(request_id, now)
+    }
+
     /// Hands the request out, once, while its invitation is valid.
     pub fn take_request(
         &self,
@@ -151,16 +181,11 @@ impl OpenHouseholdInvitations {
         now: Timestamp,
     ) -> Result<WaitingJoin, TakeProblem> {
         let mut state = self.state();
-        let waiting = state.waiting(request_id).cloned();
-        let (Some(waiting), Some(open)) = (waiting, state.open.as_mut()) else {
-            return Err(TakeProblem::NotWaiting);
-        };
-        if HouseholdInvitationRules::check_invitation(&open.invitation, now) == Err(Expired) {
-            state.open = None;
-            return Err(TakeProblem::Expired);
+        let taken = state.check_waiting(request_id, now)?;
+        if let Some(open) = &mut state.open {
+            open.waiting = None;
         }
-        open.waiting = None;
-        Ok(waiting)
+        Ok(taken)
     }
 
     /// Counts a mistyped number and returns how many tries are left. The last
@@ -291,11 +316,17 @@ mod tests {
         let expires_at = invitation.expires_at;
         let id = open.remember_invitation(invitation);
         let laptop = hold(&open, id, "Laptop").unwrap();
+        let checked = open.check_request(laptop.request_id, NOW);
+        assert_eq!(checked, Ok(laptop.clone()));
         assert_eq!(
-            open.take_request(laptop.request_id, expires_at),
-            Err(TakeProblem::Expired)
+            open.check_request(laptop.request_id, expires_at),
+            Err(TakeProblem::Expired { invitation_id: id })
         );
         assert_eq!(open.read_open_invitation(id), None);
+        assert_eq!(
+            open.take_request(laptop.request_id, NOW),
+            Err(TakeProblem::NotWaiting)
+        );
     }
 
     #[test]

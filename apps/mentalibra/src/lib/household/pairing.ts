@@ -21,6 +21,8 @@ export type DeviceSummary = {
 export type QrImage = { size: number; modules: boolean[] };
 
 export type Invitation = {
+  /** The requests for it carry the same. */
+  invitation_id: number;
   invitation_code: string;
   qr_image: QrImage;
   expires_at: { unix_millis: number };
@@ -28,6 +30,9 @@ export type Invitation = {
 
 export type JoinRequestSummary = {
   request_id: number;
+  invitation_id: number;
+  /** Afterwards the device is turned away. */
+  expires_at: { unix_millis: number };
   device_name: string;
   /** Missing if it is another device of the same member. */
   person_name: string | null;
@@ -44,7 +49,7 @@ export type JoinOutcome =
 
 export type AgreeOutcome =
   /** Somebody has to type this number on the other device now. */
-  | { kind: "Number"; value: { digits: string } }
+  | { kind: "Number"; value: { digits: string; approval_id: string } }
   /** Another device was faster, or the invitation has ended. */
   | { kind: "TurnedAway" }
   /** The other device did not keep to the rules. */
@@ -62,16 +67,19 @@ export type ConfirmOutcome =
    * This device may not let anybody in, or the invitation is too old. The
    * other device was turned away.
    */
-  | { kind: "Unavailable" };
+  | { kind: "Unavailable" }
+  /** Decided already, or a new invitation replaced it. Nothing was changed. */
+  | { kind: "Outdated" };
 
 /** The page hands `approval_id` back with the PIN. */
 export type ApprovedJoin = { household: HouseholdSummary; approval_id: string };
 
+/** Without an approval, the value is the identifier of the attempt. */
 export type JoinAnswer =
   | { kind: "Approved"; value: ApprovedJoin }
-  | { kind: "Rejected" }
+  | { kind: "Rejected"; value: string }
   /** Only with the recovery sheet: nobody of the household called in time. */
-  | { kind: "NotReachable" };
+  | { kind: "NotReachable"; value: string };
 
 export type AcceptOutcome = { kind: "Accepted" } | { kind: "Outdated" };
 
@@ -127,6 +135,19 @@ export const onJoinRequest = (handle: (request: JoinRequestSummary) => void) =>
 
 export const onJoinAnswer = (handle: (answer: JoinAnswer) => void) =>
   listen<JoinAnswer>("join-answer", ({ payload }) => handle(payload));
+
+/**
+ * The answer to this attempt. It may arrive before the page knows the attempt,
+ * and one to an earlier attempt may still be on its way.
+ */
+export const findAnswer = (
+  answers: JoinAnswer[],
+  attemptId: string,
+): JoinAnswer | undefined =>
+  answers.find(
+    ({ kind, value }) =>
+      (kind === "Approved" ? value.approval_id : value) === attemptId,
+  );
 
 /** What went wrong, or null if joining goes on. */
 export function problemAfterJoin(

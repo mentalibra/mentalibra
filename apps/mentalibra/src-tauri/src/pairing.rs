@@ -9,7 +9,8 @@ use mentalibra_household::{
         DeviceSummary, DisputedRemovalSummary, RemovalDecision, ShareableHouseholdInvitation,
     },
     pairing_interactors::{
-        AcceptOutcome, AgreeOutcome, ConfirmOutcome, FinishOutcome, JoinOutcome, PairingListeners, RemoveOutcome,
+        AcceptOutcome, AgreeOutcome, ConfirmOutcome, FinishOutcome, JoinOutcome, PairingListeners,
+        RemoveOutcome,
     },
 };
 use mentalibra_store::save_error::SaveError;

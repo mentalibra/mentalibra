@@ -17,6 +17,9 @@ There is no server that could vouch for either side, and the solution has to wor
 - **One invitation, one request.** The invitation belongs to the first valid request for good, even if its connection breaks. Every further request would be another try to hit the number. Six digits leave a chance of one in a million per invitation.
 - A person may mistype twice; the third wrong number ends the invitation. The number does not change in between.
 - The new device asks whether the other one accepted the number. The core, not the page, enforces the answer: without it, nothing is saved.
+- After ten minutes neither a number nor a PIN is asked for, and shortly after the connection ends, too. Nobody waits for an answer that cannot come.
+- Every answer names the attempt it belongs to, on both sides. A page shows success only for the request that was just accepted.
+- The device enters the signed log last, after everything else is saved. A device that was turned away is never in the household.
 - The pairing protocol becomes `mentalibra/pairing/3`.
 - The recovery sheet stays as it is. There are no two people who could compare, and its code is never shown on a screen as an image to scan.
 

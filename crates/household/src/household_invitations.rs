@@ -82,6 +82,7 @@ impl HouseholdInvitations {
         let invitation_code = HouseholdInvitationCodec::encode_invitation_code(&secret);
         let qr_image = QrCode::render(&invitation_code);
         ShareableHouseholdInvitation {
+            invitation_id,
             invitation_code,
             qr_image,
             expires_at,

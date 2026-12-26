@@ -69,6 +69,9 @@ const DELIVERY_TIME: Duration = Duration::from_secs(60);
 
 /// How long somebody may think about an offer: as long as an invitation is
 /// valid.
+/// How long an invitation can be used, with a minute to spare: whether it is
+/// still valid is decided elsewhere, and what was decided in time must arrive.
+const INVITATION_TIME: Duration = Duration::from_secs(11 * 60);
 const OFFER_TIME: Duration = Duration::from_secs(10 * 60);
 
 /// Raise the number whenever the recovery messages change.
@@ -290,6 +293,8 @@ pub struct RendezvousProvider {
     background: Background,
     network: Network,
     meeting: Arc<Mutex<Meeting>>,
+    /// How long an invitation can be used.
+    invitation_time: Duration,
     /// Counts the waits for a household, to end an old one.
     recovery: Arc<Mutex<u64>>,
 }
@@ -305,6 +310,7 @@ impl RendezvousProvider {
             background: Background::new("rendezvous"),
             network,
             meeting: Arc::default(),
+            invitation_time: INVITATION_TIME,
             recovery: Arc::default(),
         }
     }
@@ -335,6 +341,12 @@ impl RendezvousProvider {
         let message: Arc<[u8]> = encode(&OfferMessage { offer, commitment }).into();
         let (network, meeting) = (self.network.clone(), self.meeting.clone());
         let (key, relays) = (endpoint_key(secret), relay_mode(relay_urls));
+        let ending = self.meeting.clone();
+        let open_for = self.invitation_time;
+        self.background.spawn(async move {
+            sleep(open_for).await;
+            end_meeting(&ending, invitation_id, encode(&JoinApproval::Rejected)).await;
+        });
         self.background.spawn(async move {
             let Some(endpoint) = network.bind(key, relays, ALPN, true).await else {
                 return;
@@ -403,25 +415,11 @@ impl RendezvousProvider {
     /// answer arrived, or could not be delivered in time. Leaves a newer
     /// invitation alone.
     pub fn send_join_approval(&self, invitation_id: u64, approval: &JoinApproval) {
-        let (waiting, endpoint) = {
-            let mut meeting = lock(&self.meeting);
-            if meeting.invitation_id != invitation_id {
-                return;
-            }
-            (meeting.waiting.take(), meeting.endpoint.take())
-        };
         let message = encode(approval);
+        let meeting = self.meeting.clone();
         let (done, finished) = mpsc::channel::<()>();
         self.background.spawn(async move {
-            if let Some(peer) = waiting {
-                let (delivery, delivered) = oneshot::channel();
-                let _ = peer.answer.send(OutgoingAnswer { message, delivery });
-                // Ends with an error as soon as the message is through.
-                let _ = delivered.await;
-            }
-            if let Some(endpoint) = endpoint {
-                endpoint.close().await;
-            }
+            end_meeting(&meeting, invitation_id, message).await;
             drop(done);
         });
         let _ = finished.recv();
@@ -666,6 +664,27 @@ fn hold_endpoint(meeting: &Mutex<Meeting>, invitation_id: u64, endpoint: &Endpoi
         meeting.endpoint = Some(endpoint.clone());
     }
     current
+}
+
+/// Tells the waiting device the answer, if there is one, and is not reachable
+/// any more. Leaves a newer rendezvous alone.
+async fn end_meeting(meeting: &Mutex<Meeting>, invitation_id: u64, message: Vec<u8>) {
+    let (waiting, endpoint) = {
+        let mut meeting = lock(meeting);
+        if meeting.invitation_id != invitation_id {
+            return;
+        }
+        (meeting.waiting.take(), meeting.endpoint.take())
+    };
+    if let Some(peer) = waiting {
+        let (delivery, delivered) = oneshot::channel();
+        let _ = peer.answer.send(OutgoingAnswer { message, delivery });
+        // Ends with an error as soon as the message is through.
+        let _ = delivered.await;
+    }
+    if let Some(endpoint) = endpoint {
+        endpoint.close().await;
+    }
 }
 
 /// Makes the offer, takes one request and either keeps the device waiting or
@@ -1257,6 +1276,23 @@ mod tests {
             let _hang_up = held.await_answer(move |answer| sender.send(answer).unwrap());
             assert!(matches!(next(&answers), JoinApproval::Rejected));
         });
+    }
+
+    #[test]
+    fn nobody_waits_longer_than_the_invitation_lasts() {
+        let (mut host, guest) = loopback_devices();
+        host.invitation_time = Duration::from_millis(1500);
+        let secret = SecretProvider::draw_invitation_secret();
+        let _requests = open(&host, &secret, HELD);
+        let joining = join(&guest, &secret, &joining_device("Laptop")).unwrap();
+        assert_rejected(&joining);
+        let late = join(&guest, &secret, &joining_device("Tablet"));
+        assert_eq!(late.err(), Some(RequestProblem::NotReachable));
+        // The newer one is not ended by the time of the older one.
+        let requests = open_as(2, &host, &secret, HELD);
+        host.send_rejection(FIRST);
+        let _tablet = join(&guest, &secret, &joining_device("Tablet")).unwrap();
+        next(&requests);
     }
 
     #[test]
