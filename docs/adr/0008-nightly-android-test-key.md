@@ -18,4 +18,5 @@ Testers need an installable Android build of the latest `main` on their phones w
 
 - Testers get a working APK every night and can update in place (also via Obtainium).
 - Anyone can build an APK that installs over a nightly; nightlies must only be downloaded from the release page and must never hold real family data.
+- Since [ADR 0021](0021-the-app-updates-itself.md) a nightly finds its successors by itself. Because the test key is public, it does not rely on the signature of the APK for that, but on a second one whose key is secret. This protects updates, not the first download.
 - 32-bit-only phones get no nightly; they use stable releases.

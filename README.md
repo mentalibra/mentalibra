@@ -35,6 +35,7 @@ crates/
   sync/        iroh + Automerge, device pairing
   dav/         CalDAV, CardDAV (IMAP later)
   ai/          interface to language and speech models
+  update/      finds, checks and installs new versions of the app
 apps/
   mentalibra/  Tauri app for Android and Windows
 plugins/
@@ -64,7 +65,9 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for more.
 ## Releases
 
 - **Nightly:** daily pre-release from `main` under [Releases → nightly](https://github.com/mentalibra/mentalibra/releases/tag/nightly).
-- **Stable:** signed versions with a Windows installer and an Android APK under [Releases](https://github.com/mentalibra/mentalibra/releases). Android updates without the Play Store, e.g. via [Obtainium](https://obtainium.imranr.dev).
+- **Stable:** signed versions with a Windows installer and an Android APK under [Releases](https://github.com/mentalibra/mentalibra/releases). Android needs no Play Store.
+
+The app updates itself, nightlies as well ([ADR 0021](docs/adr/0021-the-app-updates-itself.md)).
 
 ## License
 
