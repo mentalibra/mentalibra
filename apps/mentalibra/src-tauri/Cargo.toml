@@ -24,7 +24,7 @@ mentalibra-household.workspace = true
 mentalibra-store.workspace = true
 mentalibra-sync.workspace = true
 mentalibra-update.workspace = true
-automerge = "0.12"
+automerge = "0.13"
 iroh = { version = "1.7", default-features = false, features = ["portmapper", "tls-ring-ml-kem"] }
 tokio = { version = "1.54", features = ["sync"] }
 mentalibra-ai.workspace = true
@@ -43,7 +43,7 @@ serde_json.workspace = true
 
 [target.'cfg(target_os = "android")'.dependencies]
 # The versions that Tauri and the key store use.
-jni = "0.21"
+jni = "0.22"
 ndk-context = "0.1"
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
@@ -51,7 +51,7 @@ sys-locale = "0.3"
 
 [target.'cfg(windows)'.dependencies]
 # The version that the notification plugin of Tauri uses.
-tauri-winrt-notification = "0.8"
+tauri-winrt-notification = "0.9"
 
 [features]
 spike-llm = ["dep:llama-cpp-2"]
