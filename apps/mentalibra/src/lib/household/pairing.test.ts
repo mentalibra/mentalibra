@@ -1,15 +1,44 @@
 import { describe, expect, it } from "vitest";
-import { offerText, problemAfterJoin, qrPath } from "./pairing";
+import {
+  groupDigits,
+  isNumberComplete,
+  offerText,
+  problemAfterJoin,
+  qrPath,
+} from "./pairing";
 
 describe("problemAfterJoin", () => {
   it("tells a wrong code from a device that cannot be reached", () => {
     const offered = { kind: "Offered", value: "NewPerson" } as const;
     expect(problemAfterJoin(offered)).toBeNull();
-    expect(problemAfterJoin({ kind: "RequestSent" })).toBeNull();
+    const number = { kind: "Number", value: { digits: "012345" } } as const;
+    expect(problemAfterJoin(number)).toBeNull();
     expect(problemAfterJoin({ kind: "InvalidCode" })).toBe("invalidCode");
     expect(problemAfterJoin({ kind: "NotReachable" })).toBe(
       "inviterNotReachable",
     );
+  });
+
+  it("says why a request was not held", () => {
+    expect(problemAfterJoin({ kind: "TurnedAway" })).toBe("otherDeviceFaster");
+    expect(problemAfterJoin({ kind: "Untrusted" })).toBe("inviterUntrusted");
+  });
+});
+
+describe("groupDigits", () => {
+  it("keeps leading zeros", () => {
+    expect(groupDigits("012045")).toBe("012 045");
+  });
+});
+
+describe("isNumberComplete", () => {
+  it("counts digits only", () => {
+    for (const typed of ["012345", "012 345", " 012-345 "]) {
+      expect(isNumberComplete(typed)).toBe(true);
+    }
+    for (const typed of ["", "01234", "0123456", "01234a"]) {
+      expect(isNumberComplete(typed)).toBe(false);
+    }
   });
 });
 

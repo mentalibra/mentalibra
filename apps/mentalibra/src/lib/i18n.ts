@@ -583,12 +583,25 @@ export const messages = {
     askToJoin: "Ask to join",
     searchingInviter:
       "Looking for the other device … This can take half a minute.",
+    askingInviter: "Asking the other device …",
+    typeNumberThere: "Type this number on the other device:",
     waitingForConfirmation:
-      "Found. Please confirm this device on the other one now.",
+      "You can also read it out to the person who invited you. This page goes on by itself.",
+    joiningHousehold: "You are joining “{household}” with {people}.",
+    doesOtherDeviceConfirm:
+      "Did the other device accept {number}, and does it say “{device} is in”?",
+    otherDeviceConfirms: "Yes, it says so",
+    otherDeviceDoesNot: "No",
+    joinDeclined:
+      "Nothing was saved on this device. If the other one lists a new device now, remove it there. Then create a new invitation.",
+    otherDeviceFaster:
+      "Another device was faster, or the invitation has ended. Create a new invitation to try again.",
+    inviterUntrusted:
+      "Something is wrong here, so this device broke off. Create a new invitation to try again.",
     invalidCode:
       "This code has a typo. Please compare it with the other device.",
     inviterNotReachable:
-      "The other device was not found, or the invitation has expired. Check that both devices are online and Mentalibra is open on the other one, or create a new invitation.",
+      "The other device was not found, or the invitation has expired. Check that both devices are online and Mentalibra is open on the other one, or create a new invitation. Both devices need the latest version of the app.",
     joinRejected:
       "The other device did not let this one in, or the connection broke. Create a new invitation to try again.",
     joinApproved:
@@ -609,6 +622,14 @@ export const messages = {
       "Only confirm if this is the device you have just invited.",
     pinToShareArea:
       "Your other device gets your private area too. Your app PIN opens it.",
+    numberOnOtherDevice: "Which number does it show?",
+    readNumberYourself:
+      "Read the number yourself or have the person read it out to you. Never type one that somebody else sent.",
+    wrongNumber: "That is another number. Please look again.",
+    wrongNumberLast:
+      "That is another number. One try is left, then you need a new invitation.",
+    tooManyTries:
+      "The number was wrong three times, so the device was turned away. Create a new invitation to try again.",
     letIn: "Let in",
     turnAway: "Turn away",
     removeDevice: "Remove device",
@@ -626,13 +647,13 @@ export const messages = {
     cancelDeviceRemoval: "Cancel",
     deviceRemoved: "Device removed.",
     deviceRemovalFailed: "The device removal could not be saved.",
-    deviceAdded: "The device now belongs to your household.",
+    deviceAdded: "“{device}” is in.",
     deviceTurnedAway:
       "The device was turned away. Its invitation is no longer valid.",
     deviceNotSaved:
       "The device could not be saved, so it was turned away. Check the free storage and create a new invitation.",
     deviceNotAllowed:
-      "This device cannot let the other one in right now, so it was turned away. Use another device of your household.",
+      "This device cannot let the other one in right now, or the invitation has expired. It was turned away. Create a new invitation or use another device of your household.",
     storageProblemTitle: "Your household cannot be opened",
     keystoreUnavailable:
       "The key that protects your household is not available from this device’s system. Restart the device and try again.",
@@ -1294,12 +1315,25 @@ export const messages = {
     askToJoin: "Beitritt anfragen",
     searchingInviter:
       "Das andere Gerät wird gesucht … Das kann eine halbe Minute dauern.",
+    askingInviter: "Das andere Gerät wird gefragt …",
+    typeNumberThere: "Tipp diese Zahl auf dem anderen Gerät ein:",
     waitingForConfirmation:
-      "Gefunden. Bestätige dieses Gerät jetzt auf dem anderen.",
+      "Du kannst sie auch der Person vorlesen, die dich eingeladen hat. Danach geht es hier von selbst weiter.",
+    joiningHousehold: "Du kommst zu „{household}“ mit {people}.",
+    doesOtherDeviceConfirm:
+      "Hat das andere Gerät {number} angenommen und zeigt „{device} ist dabei“?",
+    otherDeviceConfirms: "Ja, das steht dort",
+    otherDeviceDoesNot: "Nein",
+    joinDeclined:
+      "Auf diesem Gerät wurde nichts gespeichert. Steht auf dem anderen jetzt ein neues Gerät in der Liste, entferne es dort. Erstelle dann eine neue Einladung.",
+    otherDeviceFaster:
+      "Ein anderes Gerät war schneller, oder die Einladung ist beendet. Erstelle eine neue Einladung, um es noch einmal zu versuchen.",
+    inviterUntrusted:
+      "Hier stimmt etwas nicht, deshalb hat dieses Gerät abgebrochen. Erstelle eine neue Einladung, um es noch einmal zu versuchen.",
     invalidCode:
       "In diesem Code ist ein Tippfehler. Bitte vergleiche ihn mit dem anderen Gerät.",
     inviterNotReachable:
-      "Das andere Gerät wurde nicht gefunden, oder die Einladung ist abgelaufen. Prüfe, ob beide Geräte online sind und Mentalibra auf dem anderen offen ist, oder erstelle eine neue Einladung.",
+      "Das andere Gerät wurde nicht gefunden, oder die Einladung ist abgelaufen. Prüfe, ob beide Geräte online sind und Mentalibra auf dem anderen offen ist, oder erstelle eine neue Einladung. Beide Geräte brauchen die neueste Version der App.",
     joinRejected:
       "Das andere Gerät hat dieses nicht aufgenommen, oder die Verbindung ist abgebrochen. Erstelle eine neue Einladung, um es noch einmal zu versuchen.",
     joinApproved:
@@ -1320,6 +1354,14 @@ export const messages = {
       "Bestätige nur, wenn es das Gerät ist, das du gerade eingeladen hast.",
     pinToShareArea:
       "Dein weiteres Gerät bekommt auch deinen privaten Bereich. Deine App-PIN öffnet ihn.",
+    numberOnOtherDevice: "Welche Zahl steht dort?",
+    readNumberYourself:
+      "Lies die Zahl selbst ab oder lass sie dir von der Person vorlesen. Tipp nie eine ein, die dir jemand anderes schickt.",
+    wrongNumber: "Das ist eine andere Zahl. Bitte schau noch einmal nach.",
+    wrongNumberLast:
+      "Das ist eine andere Zahl. Du hast noch einen Versuch, danach brauchst du eine neue Einladung.",
+    tooManyTries:
+      "Die Zahl war dreimal falsch, deshalb wurde das Gerät abgelehnt. Erstelle eine neue Einladung, um es noch einmal zu versuchen.",
     letIn: "Aufnehmen",
     turnAway: "Ablehnen",
     removeDevice: "Gerät entfernen",
@@ -1337,13 +1379,13 @@ export const messages = {
     deviceRemoved: "Gerät entfernt.",
     deviceRemovalFailed:
       "Das Entfernen des Geräts konnte nicht gespeichert werden.",
-    deviceAdded: "Das Gerät gehört jetzt zu deinem Haushalt.",
+    deviceAdded: "„{device}“ ist dabei.",
     deviceTurnedAway:
       "Das Gerät wurde abgelehnt. Seine Einladung gilt nicht mehr.",
     deviceNotSaved:
       "Das Gerät ließ sich nicht speichern und wurde deshalb abgelehnt. Prüfe den freien Speicherplatz und erstelle eine neue Einladung.",
     deviceNotAllowed:
-      "Dieses Gerät kann das andere gerade nicht aufnehmen und hat es deshalb abgelehnt. Nimm ein anderes Gerät eures Haushalts.",
+      "Dieses Gerät kann das andere gerade nicht aufnehmen, oder die Einladung ist abgelaufen. Es wurde abgelehnt. Erstelle eine neue Einladung oder nimm ein anderes Gerät eures Haushalts.",
     storageProblemTitle: "Dein Haushalt lässt sich nicht öffnen",
     keystoreUnavailable:
       "Das System gibt den Schlüssel nicht heraus, der deinen Haushalt schützt. Starte das Gerät neu und versuche es noch einmal.",

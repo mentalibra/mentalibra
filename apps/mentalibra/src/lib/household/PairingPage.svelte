@@ -22,6 +22,7 @@
   let invitation = $state<Invitation | null>(null);
   let personName = $state("");
   let notice = $state<MessageKey | null>(null);
+  let addedDevice = $state("");
   let busy = $state(false);
   let removalTarget = $state<string | null>(null);
   let disputed = $state<DisputedRemoval[]>([]);
@@ -130,14 +131,17 @@
   </ul>
 
   {#if notice}
-    <p role="status">{t(locale, notice)}</p>
+    <p role="status">
+      {t(locale, notice).replace("{device}", () => addedDevice)}
+    </p>
   {/if}
   {#if joinRequest.waiting}
     {#key joinRequest.waiting.request_id}
       <JoinRequestView
         request={joinRequest.waiting}
-        onconfirm={(confirmed) => {
+        onconfirm={(confirmed, deviceName) => {
           devices = confirmed;
+          addedDevice = deviceName;
           finishInvitation("deviceAdded");
         }}
         onreject={() => finishInvitation("deviceTurnedAway")}
