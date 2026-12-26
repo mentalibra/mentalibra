@@ -250,7 +250,9 @@ mod tests {
         let (phone, laptop) = homes();
         let chosen = due(&phone);
         let claim = claims(&phone).request(&chosen).unwrap();
+        assert!(claims(&phone).holds(&chosen, &claim));
         claim_of(&phone, laptop.device_id());
+        assert!(!claims(&phone).holds(&chosen, &claim), "lost to the laptop");
         let before = find_job(&phone);
         assert!(!claims(&phone).finish(&chosen, &claim, JobOutcome::Succeeded(0)));
         assert_eq!(find_job(&phone), before);
