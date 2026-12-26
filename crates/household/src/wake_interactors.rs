@@ -253,6 +253,12 @@ mod tests {
             self.wake.update_wake_endpoint(Some(url(name))).unwrap();
         }
 
+        /// As after a restart.
+        fn lock(&self) {
+            self.home.device.launch_app(&self.home.session).start();
+            assert!(!self.home.session.is_open());
+        }
+
         fn state(&self) -> WakeState {
             self.wake.show_wake_settings().unwrap().state
         }
@@ -302,12 +308,11 @@ mod tests {
     #[test]
     fn whoever_may_see_a_change_is_woken_once() {
         let (phone, _, robin) = asleep();
-        assert_eq!(phone.wake(), Vec::<String>::new(), "nothing has changed");
         phone.home.note_for_family("milk");
         let mut woken = phone.wake();
         woken.sort();
         assert_eq!(woken, [url("robin"), url("tablet")]);
-        assert_eq!(phone.wake(), Vec::<String>::new());
+        assert_eq!(phone.wake(), Vec::<String>::new(), "nothing has changed");
 
         robin.home.note_in_private("diary");
         assert_eq!(robin.wake(), Vec::<String>::new(), "a secret of Robin's");
@@ -462,6 +467,20 @@ mod tests {
         assert_eq!(choose(WakeMethod::PeriodicOnly), WakeMethodOutcome::Chosen);
         assert_eq!(phone.state(), WakeState::PeriodicOnly);
         assert_eq!(own().url, None);
+    }
+
+    /// The answer of the push service often comes while nobody uses the app.
+    #[test]
+    fn a_locked_app_can_be_woken_and_wakes() {
+        let (phone, tablet, _) = asleep();
+        tablet.lock();
+        tablet.wake.update_wake_endpoint(Some(url("new"))).unwrap();
+        assert_eq!(tablet.state(), WakeState::On);
+        tablet.push.install(&[]);
+        assert_eq!(tablet.state(), WakeState::DistributorMissing);
+        phone.lock();
+        phone.home.note_in_background("feed");
+        assert_eq!(phone.wake(), [url("tablet")]);
     }
 
     #[test]

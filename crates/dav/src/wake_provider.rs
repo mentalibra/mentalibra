@@ -96,6 +96,7 @@ mod tests {
         net::TcpListener,
         sync::mpsc,
         thread,
+        time::Duration,
     };
 
     use super::*;
@@ -119,7 +120,9 @@ mod tests {
         });
         let url = Url::parse(&format!("http://127.0.0.1:{port}/topic?up=1")).unwrap();
         let provider = HttpsWakeProvider::new(false, |_| true);
-        (provider.send(&url), requests.recv().unwrap())
+        let is_taken = provider.send(&url);
+        let request = requests.recv_timeout(Duration::from_secs(5));
+        (is_taken, request.unwrap())
     }
 
     #[test]
