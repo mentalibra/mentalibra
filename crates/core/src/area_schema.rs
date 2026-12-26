@@ -47,6 +47,10 @@
 //!              member_id, time (JSON), excluded:<day>
 //!   reminders:<member id>
 //!              how this member wants to be reminded (JSON)
+//!   backup_status:<device id>
+//!              the day of the last backup of this device that it told of
+//!   sheet_seal:<sheet id>
+//!              proves with the code of the sheet that it is for this household
 //!
 //!   job:<id>:<field>
 //!              kind, needs (JSON), every_minutes, next_run_at, claim,
@@ -174,6 +178,11 @@ pub(crate) const REMINDERS: &str = "reminders:";
 /// Starts the key of where a phone can be woken.
 pub(crate) const WAKE_ENDPOINT: &str = "wake_endpoint:";
 pub(crate) const FAMILY_KEY_UPDATE_OF: &str = "family_key_update:";
+
+/// Starts the key of what a device tells of its backups.
+pub(crate) const BACKUP_STATUS: &str = "backup_status:";
+/// Starts the key of the seal of a recovery sheet.
+pub(crate) const SHEET_SEAL: &str = "sheet_seal:";
 
 /// Where the task is, at the root of its area.
 pub(crate) fn task_key(task_id: TaskId) -> String {

@@ -1,0 +1,356 @@
+//! Lets a restored household go on with a person under a new identifier.
+
+use automerge::{AutoCommit, ObjId, ROOT, ReadDoc};
+
+use crate::{
+    area_schema as schema,
+    document_fields::{child, delete, new_map, put, scalar, text},
+    household::{AreaDocument, Member, MemberId},
+};
+
+/// Writes another identifier wherever an area names a member.
+///
+/// It goes through a fixed list of places instead of looking for the text, so
+/// that no title can change by accident. The device in the key of a completion
+/// stays: with another one, two completions could become one.
+#[derive(Debug)]
+pub struct MemberReplacement;
+
+impl MemberReplacement {
+    /// `member` takes the place of the former one, with everything assigned to
+    /// them. Where devices disagree, the value counts that the app shows.
+    pub fn replace(mut area: AreaDocument, former: MemberId, member: &Member) -> AreaDocument {
+        let mut renaming = Renaming {
+            former: former.to_string(),
+            new: member.member_id.to_string(),
+            document: &mut area.document,
+        };
+        renaming.replace_member(&member.name);
+        renaming.replace_value(&ROOT, schema::MEMBER_ID);
+        renaming.replace_in_areas();
+        renaming.replace_key(&ROOT, schema::REMINDERS);
+        for key in renaming.keys(&ROOT) {
+            renaming.replace_in_entry(&key);
+        }
+        area
+    }
+}
+
+struct Renaming<'a> {
+    former: String,
+    new: String,
+    document: &'a mut AutoCommit,
+}
+
+impl Renaming<'_> {
+    fn keys(&self, map: &ObjId) -> Vec<String> {
+        self.document.keys(map).collect()
+    }
+
+    /// A child that became a member has an entry as a cared-for person, too.
+    /// That one goes, or the person would be there twice.
+    fn replace_member(&mut self, name: &str) {
+        delete(
+            self.document,
+            &ROOT,
+            &format!("{}{}", schema::PERSON, self.former),
+        );
+        let Some(members) = child(self.document, &ROOT, schema::MEMBERS) else {
+            return;
+        };
+        if child(self.document, &members, &self.former).is_some() {
+            delete(self.document, &members, &self.former);
+            let entry = new_map(self.document, &members, &self.new);
+            put(self.document, &entry, schema::NAME, name);
+        }
+    }
+
+    fn replace_in_areas(&mut self) {
+        let Some(areas) = child(self.document, &ROOT, schema::AREAS) else {
+            return;
+        };
+        for area_id in self.keys(&areas) {
+            self.replace_in_child(&areas, &area_id, schema::MEMBER_ID);
+        }
+    }
+
+    /// What stands at the root under `key`, if it is an entry that can name a
+    /// member.
+    fn replace_in_entry(&mut self, key: &str) {
+        if key.starts_with(schema::BUSY) && key.ends_with(&format!(":{}", schema::MEMBER_ID)) {
+            self.replace_value(&ROOT, key);
+        } else if key.starts_with(schema::EVENT) || key.starts_with(schema::FEED) {
+            let person = format!(":{}{}", schema::PERSON, self.former);
+            if let Some(entry) = key.strip_suffix(&person) {
+                self.replace_key(&ROOT, &format!("{entry}:{}", schema::PERSON));
+            }
+        } else if key.starts_with(schema::TASK) {
+            self.replace_in_task(key);
+        } else if key.starts_with(schema::LIST_ITEM)
+            && let Some(item) = child(self.document, &ROOT, key)
+        {
+            self.replace_in_child(&item, schema::DONE, schema::BY);
+        }
+    }
+
+    fn replace_in_task(&mut self, key: &str) {
+        let Some(task) = child(self.document, &ROOT, key) else {
+            return;
+        };
+        self.replace_value(&task, schema::ASSIGNEE);
+        self.replace_in_child(&task, schema::SUBSTITUTE, schema::ASSIGNEE);
+        if let Some(persons) = child(self.document, &task, schema::PERSONS) {
+            self.replace_key(&persons, "");
+        }
+        if let Some(completions) = child(self.document, &task, schema::COMPLETIONS) {
+            for completion in self.keys(&completions) {
+                self.replace_in_child(&completions, &completion, schema::BY);
+            }
+        }
+    }
+
+    fn replace_in_child(&mut self, parent: &ObjId, entry: &str, key: &str) {
+        if let Some(entry) = child(self.document, parent, entry) {
+            self.replace_value(&entry, key);
+        }
+    }
+
+    fn replace_value(&mut self, map: &ObjId, key: &str) {
+        if text(self.document, map, key).as_deref() == Some(&self.former) {
+            put(self.document, map, key, self.new.as_str());
+        }
+    }
+
+    /// Moves the value under the key that begins with `prefix` and ends with
+    /// the identifier.
+    fn replace_key(&mut self, map: &ObjId, prefix: &str) {
+        let former = format!("{prefix}{}", self.former);
+        if let Some(value) = scalar(self.document, map, &former) {
+            delete(self.document, map, &former);
+            put(self.document, map, &format!("{prefix}{}", self.new), value);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use automerge::transaction::Transactable;
+    use jiff::civil::date;
+
+    use super::*;
+    use crate::{
+        busy_block_document_mapper::BusyBlockDocumentMapper,
+        document_fields::map_in,
+        event::{BusyBlock, BusyTime, Event, test_data as events},
+        event_document_mapper::EventDocumentMapper,
+        event_draft::{EventEntry, EventVisibility},
+        feed::{Feed, test_data::feed},
+        feed_document_mapper::FeedDocumentMapper,
+        household::{BusyId, Timestamp},
+        household_document_mapper::{HouseholdDocumentMapper, test_data as households},
+        list::{ItemDone, ListItem},
+        list_document_mapper::ListDocumentMapper,
+        list_draft::test_data as lists,
+        person::CaredForPerson,
+        person_document_mapper::PersonDocumentMapper,
+        reminder::USUAL_PREFERENCES,
+        reminder_document_mapper::ReminderDocumentMapper,
+        task::{Substitute, Task, test_data::completion},
+        task_document_mapper::TaskDocumentMapper,
+        task_draft::test_data::task_entry,
+        visibility::Visibility,
+    };
+
+    const PARTNER: MemberId = MemberId::from_bytes([0xbb; 16]);
+    const NEW: MemberId = MemberId::from_bytes([0xcc; 16]);
+
+    fn former() -> MemberId {
+        households::ids().member_id
+    }
+
+    fn new_member() -> Member {
+        Member {
+            member_id: NEW,
+            name: "Alex".into(),
+        }
+    }
+
+    fn task(by: MemberId) -> Task {
+        Task {
+            title: format!("Remember {}", former()),
+            assignee: Some(by),
+            person_ids: BTreeSet::from([by, PARTNER]),
+            substitute: Some(Substitute {
+                number: 2,
+                assignee: Some(by),
+            }),
+            completions: vec![crate::task::Completion {
+                completed_by: by,
+                ..completion(1, date(2027, 1, 5))
+            }],
+            ..task_entry(21, Visibility::Shared).task
+        }
+    }
+
+    fn item(by: MemberId) -> ListItem {
+        ListItem {
+            done: Some(ItemDone {
+                at: Timestamp { unix_millis: 9 },
+                by,
+            }),
+            ..lists::item(1, 22)
+        }
+    }
+
+    fn event(by: MemberId) -> EventEntry {
+        EventEntry {
+            event: Event {
+                person_ids: BTreeSet::from([by, PARTNER]),
+                busy_id: None,
+                ..events::full_event()
+            },
+            visibility: EventVisibility::Shared,
+        }
+    }
+
+    fn calendar(by: MemberId) -> Feed {
+        Feed {
+            person_ids: BTreeSet::from([by, PARTNER]),
+            ..feed()
+        }
+    }
+
+    fn block(number: u8, by: MemberId) -> BusyBlock {
+        BusyBlock {
+            busy_id: BusyId::from_bytes([number; 16]),
+            member_id: by,
+            time: BusyTime::Days {
+                first_day: events::DAY,
+                last_day: events::DAY,
+            },
+        }
+    }
+
+    /// Every kind of entry that can name a person.
+    fn full_family(by: MemberId, name: &str) -> AreaDocument {
+        let area = households::founding_documents().remove(0);
+        let partner = Member {
+            member_id: PARTNER,
+            name: "Robin".into(),
+        };
+        let area = HouseholdDocumentMapper::write_member(area, &partner);
+        let child = CaredForPerson {
+            person_id: by,
+            name: name.into(),
+            birth_date: None,
+        };
+        let area = PersonDocumentMapper::write(area, &child);
+        let area = ReminderDocumentMapper::write(area, by, &USUAL_PREFERENCES);
+        let area = TaskDocumentMapper::write(area, &task(by));
+        let area = ListDocumentMapper::write(area, &lists::list(1));
+        let area = ListDocumentMapper::write_item(area, &item(by));
+        let area = EventDocumentMapper::write(area, &event(by));
+        let area = FeedDocumentMapper::write(area, &calendar(by));
+        let area = BusyBlockDocumentMapper::write(area, &block(31, by));
+        BusyBlockDocumentMapper::write(area, &block(32, PARTNER))
+    }
+
+    fn replaced(area: AreaDocument) -> AreaDocument {
+        MemberReplacement::replace(area, former(), &new_member())
+    }
+
+    #[test]
+    fn everything_of_the_former_member_belongs_to_the_new_one() {
+        let area = replaced(full_family(former(), "Alex"));
+        let household = HouseholdDocumentMapper::read_household(std::slice::from_ref(&area));
+        let names = household.members.iter();
+        let names: Vec<_> = names
+            .map(|one| (one.member_id, one.name.as_str()))
+            .collect();
+        assert_eq!(names, [(PARTNER, "Robin"), (NEW, "Alex")]);
+        assert_eq!(household.areas[0].member_id, NEW);
+        assert_eq!(PersonDocumentMapper::list_cared_for_persons(&area), []);
+        let preferences = ReminderDocumentMapper::find(&area, NEW);
+        assert_eq!(preferences, Some(USUAL_PREFERENCES));
+        let tasks = TaskDocumentMapper::list(&area, Visibility::Shared);
+        assert_eq!(tasks[0].task, task(NEW));
+        let lists = ListDocumentMapper::list(&area, Visibility::Shared);
+        assert_eq!(lists[0].items, [item(NEW)]);
+        assert_eq!(
+            EventDocumentMapper::list(&area, Visibility::Shared),
+            [event(NEW)]
+        );
+        assert_eq!(FeedDocumentMapper::list(&area), [calendar(NEW)]);
+        assert_eq!(
+            BusyBlockDocumentMapper::list(&area),
+            [block(31, NEW), block(32, PARTNER)]
+        );
+    }
+
+    /// Turns red once a new field names a person and is missing here.
+    #[test]
+    fn the_former_identifier_is_left_only_in_titles() {
+        let mut area = full_family(former(), "Alex");
+        let content = |area: &AreaDocument| {
+            let content = area.document.hydrate(&ROOT, None).unwrap();
+            format!("{content:?}")
+        };
+        let former = former().to_string();
+        assert!(content(&area).matches(&former).count() > 9);
+        area = replaced(area);
+        assert_eq!(content(&area).matches(&former).count(), 1);
+        assert!(content(&area).contains(&format!("Remember {former}")));
+    }
+
+    #[test]
+    fn a_private_area_gets_its_new_owner() {
+        let area = households::founding_documents().remove(1);
+        let area = TaskDocumentMapper::write(area, &task(former()));
+        let area = replaced(area);
+        let owner = text(&area.document, &ROOT, schema::MEMBER_ID);
+        assert_eq!(owner, Some(NEW.to_string()));
+        let tasks = TaskDocumentMapper::list(&area, Visibility::Private);
+        assert_eq!(tasks[0].task, task(NEW));
+    }
+
+    #[test]
+    fn somebody_who_is_not_there_changes_nothing() {
+        let mut area = full_family(former(), "Alex");
+        area.document.commit();
+        let before = area.document.get_heads();
+        let nobody = MemberId::from_bytes([0xee; 16]);
+        let mut area = MemberReplacement::replace(area, nobody, &new_member());
+        assert_eq!(area.document.get_heads(), before);
+    }
+
+    /// The other areas a hostile device could have damaged.
+    #[test]
+    fn broken_entries_are_left_alone() {
+        let mut area = AreaDocument {
+            area_id: households::ids().family_area_id,
+            document: AutoCommit::new(),
+        };
+        let document = &mut area.document;
+        for key in [
+            "task:1",
+            "list_item:1",
+            "event:1",
+            "feed:1",
+            "busy:1",
+            "members",
+        ] {
+            document.put(ROOT, key, 5).unwrap();
+        }
+        let entry = map_in(document, &ROOT, "task:2");
+        put(document, &entry, schema::PERSONS, "none");
+        put(document, &entry, schema::COMPLETIONS, 1);
+        // Looks like a block and is none: only the known fields count.
+        put(document, &ROOT, "other:1:member_id", former().to_string());
+        put(document, &ROOT, "busy:1:time", former().to_string());
+        let before = document.hydrate(&ROOT, None).unwrap();
+        let area = replaced(area);
+        assert_eq!(area.document.hydrate(&ROOT, None).unwrap(), before);
+    }
+}

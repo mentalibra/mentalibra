@@ -8,6 +8,7 @@ pub mod area_history;
 pub mod area_merge;
 mod area_schema;
 pub mod background_overview;
+pub mod backup_status_entries;
 pub mod busy_block_document_mapper;
 pub mod busy_block_factory;
 pub mod busy_blocks;
@@ -69,6 +70,7 @@ pub mod local_time;
 pub mod log_identifiers;
 #[cfg(test)]
 mod log_test_data;
+pub mod member_replacement;
 mod morning_summary;
 pub mod number_comparison;
 mod occurrence_times;
