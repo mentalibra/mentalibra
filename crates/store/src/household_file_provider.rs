@@ -9,7 +9,7 @@
 //! <folder>/wake                  format (1) nonce (24) ciphertext
 //! <folder>/areas/<area id>.area  format (1) area id (16) key version (4)
 //!                                nonce (24) ciphertext
-//! <folder>/areas/<area id>.area.damaged
+//! <folder>/areas/<area id>.area.damaged, .damaged2, ...
 //!                                what could not be opened
 //! ```
 
@@ -65,16 +65,23 @@ impl HouseholdFileProvider {
             Err(error) if error.kind() == ErrorKind::NotFound => {
                 Err(StoreProblem::AreaMissing(area_id))
             }
-            Err(_) => Err(StoreProblem::AreaDamaged(area_id)),
+            Err(_) => Err(StoreProblem::AreaUnreadable(area_id)),
         }
     }
 
     /// Gives a damaged file of an area another name, so that a new one can
     /// take its place. A file that cannot even be read stays: that may pass.
+    /// So does every file that was set aside before.
     pub fn set_area_file_aside(&self, area_id: AreaId) -> io::Result<()> {
         let path = self.area_path(area_id);
         File::open(&path)?.read_to_end(&mut Vec::new())?;
-        fs::rename(&path, path.with_added_extension("damaged"))
+        let names = std::iter::once("damaged".to_owned())
+            .chain((2..=99).map(|number| format!("damaged{number}")));
+        let mut free = names
+            .map(|name| path.with_added_extension(name))
+            .filter(|aside| !aside.exists());
+        let aside = free.next().ok_or(ErrorKind::AlreadyExists)?;
+        fs::rename(&path, aside)
     }
 
     /// Replaces the keyring file.
@@ -371,6 +378,22 @@ mod tests {
     }
 
     #[test]
+    fn what_was_set_aside_before_stays() {
+        let (_folder, files) = files();
+        let id = area(1).area_id;
+        let names = ["damaged", "damaged2", "damaged3"];
+        for name in names {
+            files.write_area_file(&area(1)).unwrap();
+            fs::write(files.area_path(id), name).unwrap();
+            files.set_area_file_aside(id).unwrap();
+        }
+        for name in names {
+            let aside = files.area_path(id).with_added_extension(name);
+            assert_eq!(fs::read(aside).unwrap(), name.as_bytes());
+        }
+    }
+
+    #[test]
     fn unreadable_is_not_missing() {
         let (_folder, files) = files();
         let id = area(1).area_id;
@@ -381,6 +404,7 @@ mod tests {
             files.read_keyring_file(),
             KeyringFile::Unreadable(StoreProblem::KeyringDamaged)
         );
-        assert_eq!(files.read_area_file(id), Err(StoreProblem::AreaDamaged(id)));
+        let unreadable = Err(StoreProblem::AreaUnreadable(id));
+        assert_eq!(files.read_area_file(id), unreadable);
     }
 }

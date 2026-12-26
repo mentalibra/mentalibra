@@ -14,6 +14,7 @@
     DeviceLogMissing: "householdDamaged",
     DeviceLogDamaged: "householdDamaged",
     AreaDamaged: "householdDamaged",
+    AreaUnreadable: "householdDamaged",
     UnknownFormat: "unknownFormat",
   };
   const locale = pickLocale(navigator.language);

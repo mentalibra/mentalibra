@@ -291,6 +291,8 @@ pub enum StoreProblem {
     KeyringDamaged,
     AreaMissing(AreaId),
     AreaDamaged(AreaId),
+    /// The file is there, but reading it failed. That may pass.
+    AreaUnreadable(AreaId),
     DeviceLogMissing,
     DeviceLogDamaged,
     UnknownFormat,

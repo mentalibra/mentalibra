@@ -27,6 +27,7 @@ export type StoreProblem = {
     | "DeviceLogMissing"
     | "DeviceLogDamaged"
     | "AreaDamaged"
+    | "AreaUnreadable"
     | "UnknownFormat";
 };
 
