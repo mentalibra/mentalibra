@@ -3,10 +3,10 @@
 use std::sync::Arc;
 
 use mentalibra_core::{
-    device_log::Ownership, household_document_mapper::HouseholdDocumentMapper,
-    log_identifiers::LogIdentifiers,
+    device_log::Ownership, household::AreaDocument,
+    household_document_mapper::HouseholdDocumentMapper, log_identifiers::LogIdentifiers,
 };
-use mentalibra_store::keys::KeyedArea;
+use mentalibra_store::{keys::KeyedArea, save_error::SaveError};
 use mentalibra_sync::rendezvous_provider::RendezvousProvider;
 
 use crate::{
@@ -62,7 +62,6 @@ impl InvitedDevice {
         waiting: &WaitingJoin,
         private_area: Option<KeyedArea>,
     ) -> Result<(), LogProblem> {
-        // The device log first: it decides whether this device may do that.
         let request = &waiting.request;
         let addition = LogEntryFactory::create_addition(
             &request.device_name,
@@ -70,11 +69,25 @@ impl InvitedDevice {
             Ownership::from(&waiting.purpose),
             request.consent,
         );
-        self.device_log_changes.write(vec![addition])?;
-        if let Some(member) = MemberFactory::create(waiting) {
-            let mut area = self.session.read_open_household().into_family_area();
-            area.document = HouseholdDocumentMapper::write_member(area.document, &member);
-            self.area_changes.commit(area)?;
+        self.device_log_changes.check(&addition)?;
+        let member = MemberFactory::create(waiting);
+        // The device last: once it is in the log it belongs to the household,
+        // and nothing after that may fail and turn it away.
+        let saved = member
+            .as_ref()
+            .map_or(Ok(()), |member| {
+                self.change_family_area(|area| HouseholdDocumentMapper::write_member(area, member))
+            })
+            .map_err(LogProblem::Save)
+            .and_then(|()| self.device_log_changes.write(vec![addition]));
+        if let Err(problem) = saved {
+            if let Some(member) = member {
+                // A person without a device would only be a name too many.
+                drop(self.change_family_area(|area| {
+                    HouseholdDocumentMapper::remove_member(area, member.member_id)
+                }));
+            }
+            return Err(problem);
         }
         let known = self.session.read_known_devices();
         let device_id = LogIdentifiers::device_id(&request.public_keys.endpoint);
@@ -91,5 +104,14 @@ impl InvitedDevice {
         // The next key is for the new device, too, and all others hear of it.
         self.family_key_rotation.run();
         Ok(())
+    }
+
+    fn change_family_area(
+        &self,
+        change: impl FnOnce(AreaDocument) -> AreaDocument,
+    ) -> Result<(), SaveError> {
+        let mut area = self.session.read_open_household().into_family_area();
+        area.document = change(area.document);
+        self.area_changes.commit(area)
     }
 }

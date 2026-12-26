@@ -6,7 +6,7 @@ use automerge::{
 
 use crate::{
     area_schema as schema,
-    document_fields::{child, map_in, number, put, text, values},
+    document_fields::{child, delete, map_in, number, put, text, values},
     household::{
         Area, AreaDocument, AreaId, DeviceId, Household, HouseholdId, Member, MemberId,
         RESTORED_PERSON_NAME, SignedKeyUpdate, Timestamp,
@@ -136,6 +136,15 @@ impl HouseholdDocumentMapper {
     /// Writes a member, new or changed, into the family document.
     pub fn write_member(mut area: AreaDocument, member: &Member) -> AreaDocument {
         put_member(&mut area.document, member);
+        area
+    }
+
+    /// Forgets a member who has no device after all.
+    pub fn remove_member(mut area: AreaDocument, member_id: MemberId) -> AreaDocument {
+        let document = &mut area.document;
+        if let Some(members) = child(document, &ROOT, schema::MEMBERS) {
+            delete(document, &members, &member_id.to_string());
+        }
         area
     }
 

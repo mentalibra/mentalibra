@@ -2,10 +2,11 @@
 //! one.
 
 use mentalibra_core::{
-    device_log::{LogChange, RemovalDecisions, SignedEntry, VerifiedEntry},
+    device_log::{HouseholdAccess, LogChange, RemovalDecisions, SignedEntry, VerifiedEntry},
     device_log_merge::DeviceLogMerge,
     device_log_rules::DeviceLogRules,
     disputed_removals::DisputedRemovals,
+    household::DeviceId,
 };
 use mentalibra_store::{
     device_log_store::DeviceLogStore, key_wrapper::KeyWrapper, message_signer::MessageSigner,
@@ -45,6 +46,21 @@ impl DeviceLogChanges {
         Self { session, store }
     }
 
+    /// Whether this device may write the change now. That can be over by the
+    /// time it is written.
+    ///
+    /// # Panics
+    /// If no household is held yet.
+    pub fn check(&self, change: &LogChange) -> Result<(), LogProblem> {
+        let access = self.session.read_known_devices().access;
+        let device_id = self.session.read_locked_keyring().device_id;
+        if is_possible(&access, device_id, change) {
+            Ok(())
+        } else {
+            Err(LogProblem::Unavailable)
+        }
+    }
+
     /// Writes one entry for each change, all or none. They count once they
     /// are saved.
     ///
@@ -59,11 +75,10 @@ impl DeviceLogChanges {
             ..
         } = self.session.read_known_devices();
         let keyring = self.session.read_locked_keyring();
-        let is_possible = changes.iter().all(|change| {
-            DeviceLogRules::check_change(&access, keyring.device_id, change).is_ok()
-                && has_usable_key(change)
-        });
-        if !is_possible {
+        let all_possible = changes
+            .iter()
+            .all(|change| is_possible(&access, keyring.device_id, change));
+        if !all_possible {
             return Err(LogProblem::Unavailable);
         }
         let endpoint = &keyring.device_secrets.endpoint;
@@ -129,6 +144,10 @@ impl DeviceLogChanges {
         self.session.install_known_devices(known);
         Ok(())
     }
+}
+
+fn is_possible(access: &HouseholdAccess, own_id: DeviceId, change: &LogChange) -> bool {
+    DeviceLogRules::check_change(access, own_id, change).is_ok() && has_usable_key(change)
 }
 
 /// Whatever is wrapped for a new device must stay secret.
