@@ -562,6 +562,7 @@ mod tests {
         clock_error: i64,
         is_on: bool,
         working: Option<(DueJob, JobClaim)>,
+        status_count: usize,
     }
 
     impl TestDevice {
@@ -574,7 +575,11 @@ mod tests {
         }
 
         fn change(&mut self, change: impl FnOnce(AreaDocument) -> AreaDocument) {
-            self.area = change(self.area.clone());
+            let area = AreaDocument {
+                area_id: FAMILY,
+                document: std::mem::take(&mut self.area.document),
+            };
+            self.area = change(area);
             self.area.document.commit();
         }
 
@@ -586,6 +591,8 @@ mod tests {
             let stored = JobDocumentMapper::list_statuses(&self.area);
             if JobRules::is_outdated(&status, &stored, FAMILY) {
                 self.change(|area| JobDocumentMapper::write_status(area, &status));
+                self.status_count += 1;
+                assert!(self.status_count < 20, "not every minute");
             }
             let due = JobRules::select_due(
                 JobDocumentMapper::list(&self.area),
@@ -642,19 +649,18 @@ mod tests {
                 clock_error: 0,
                 is_on: true,
                 working: None,
+                status_count: 0,
             })
             .collect()
     }
 
     fn sync(devices: &mut [TestDevice], one: usize, other: usize) {
-        let heads = [one, other].map(|number| devices[number].area.document.get_heads());
-        if heads[0] == heads[1] {
-            return;
+        let [one, other] = devices.get_disjoint_mut([one, other]).unwrap();
+        let (one, other) = (&mut one.area.document, &mut other.area.document);
+        if one.get_heads() != other.get_heads() {
+            one.merge(other).unwrap();
+            other.merge(one).unwrap();
         }
-        let mut copy = devices[other].area.document.fork();
-        devices[one].area.document.merge(&mut copy).unwrap();
-        let mut copy = devices[one].area.document.fork();
-        devices[other].area.document.merge(&mut copy).unwrap();
     }
 
     /// Everybody with everybody, twice, so that all know the same.
