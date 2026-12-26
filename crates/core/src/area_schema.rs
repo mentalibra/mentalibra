@@ -42,12 +42,18 @@
 //!   reminders:<member id>
 //!              how this member wants to be reminded (JSON)
 //!
-//! Events and blocks have no map of their own: each field is a value at the
+//!   job:<id>:<field>
+//!              kind, needs (JSON), every_minutes, next_run_at, claim,
+//!              last_run (JSON)
+//!   device_status:<device id>:<field>
+//!              has_mains_power, seen_at
+//!
+//! Events, blocks and jobs have no map of their own: each field is a value at the
 //! root. So several devices can create the same one at the same time, and
 //! what one deleted can come back.
 //! ```
 
-use crate::household::{BusyId, EventId, ItemId, ListId, MemberId, TaskId};
+use crate::household::{BusyId, DeviceId, EventId, ItemId, JobId, ListId, MemberId, TaskId};
 
 /// Version of this layout. Raise it only for changes older apps cannot read.
 pub(crate) const SCHEMA_VERSION: i64 = 0;
@@ -114,10 +120,22 @@ pub(crate) const EXCLUDED: &str = "excluded:";
 /// Starts the field of a block that an event does not have any more.
 pub(crate) const FORMER_BUSY: &str = "former_busy:";
 
+pub(crate) const NEEDS: &str = "needs";
+pub(crate) const EVERY_MINUTES: &str = "every_minutes";
+pub(crate) const NEXT_RUN_AT: &str = "next_run_at";
+pub(crate) const CLAIM: &str = "claim";
+pub(crate) const LAST_RUN: &str = "last_run";
+pub(crate) const HAS_MAINS_POWER: &str = "has_mains_power";
+pub(crate) const SEEN_AT: &str = "seen_at";
+
 /// Starts the keys of all events.
 pub(crate) const EVENT: &str = "event:";
 /// Starts the keys of all busy blocks.
 pub(crate) const BUSY: &str = "busy:";
+/// Starts the keys of all jobs.
+pub(crate) const JOB: &str = "job:";
+/// Starts the keys of what the devices can do.
+pub(crate) const DEVICE_STATUS: &str = "device_status:";
 /// Starts the key of a list.
 pub(crate) const LIST: &str = "list:";
 /// Starts the key of an entry of a list.
@@ -154,6 +172,16 @@ pub(crate) fn event_prefix(event_id: EventId) -> String {
 /// area.
 pub(crate) fn busy_prefix(busy_id: BusyId) -> String {
     format!("{BUSY}{busy_id}:")
+}
+
+/// Starts the keys of everything about the job, at the root of its area.
+pub(crate) fn job_prefix(job_id: JobId) -> String {
+    format!("{JOB}{job_id}:")
+}
+
+/// Starts the keys of what the device can do, at the root of the area.
+pub(crate) fn device_status_prefix(device_id: DeviceId) -> String {
+    format!("{DEVICE_STATUS}{device_id}:")
 }
 
 /// Where the reminder preferences of the member are, at the root of the family

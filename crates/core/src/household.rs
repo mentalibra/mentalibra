@@ -81,6 +81,14 @@ id_type!(
     /// Identifies an entry of a list.
     ItemId
 );
+id_type!(
+    /// Identifies work in the background.
+    JobId
+);
+id_type!(
+    /// Identifies a calendar the household subscribed to.
+    FeedId
+);
 
 /// A point in time in milliseconds since 1970-01-01 UTC.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
