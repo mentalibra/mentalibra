@@ -34,6 +34,16 @@ impl OpenHousehold {
             .expect("an open household has its family document");
         KeyedArea { document, key }
     }
+
+    /// An open area with its key. `None` if it is not open.
+    pub fn into_area(self, area_id: AreaId) -> Option<KeyedArea> {
+        let mut documents = self.documents.into_iter();
+        let mut keys = self.area_keys.into_iter();
+        Some(KeyedArea {
+            document: documents.find(|document| document.area_id == area_id)?,
+            key: keys.find(|key| key.area_id == area_id)?,
+        })
+    }
 }
 
 /// What this device knows about the devices of the household.

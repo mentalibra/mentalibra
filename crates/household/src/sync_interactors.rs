@@ -24,10 +24,10 @@ use crate::{
     device_sync::DeviceSync,
     dialog::{HouseholdSummary, SyncNoticeSummary},
     family_key_rotation::FamilyKeyRotation,
+    partner_sync::PartnerSync,
     session::Session,
     sync_notices::SyncNotices,
     sync_queue::{SyncQueue, SyncTrigger},
-    sync_rules::SyncRules,
 };
 
 /// Called from another thread after another device has synced with this one.
@@ -133,16 +133,18 @@ impl SyncInteractors {
     /// interrupted is finished. The app also starts a sync after unlocking.
     pub fn sync_changes(&self, trigger: SyncTrigger) -> Option<HouseholdSummary> {
         debug!("sync: {trigger:?}");
-        let open = self.session.read_syncable_household()?;
+        self.session.read_syncable_household()?;
         if let Err(error) = self.device_log_changes.receive(Vec::new()) {
             warn!("the device log is still not saved: {error}");
         }
         self.rotation.catch_up();
-        let access = self.session.read_known_devices().access;
-        for partner in SyncRules::select_sync_partners(&access, open.keyring.device_id) {
-            self.device_sync.run(&partner);
-        }
+        self.partner_sync().run();
         summarize(&self.session)
+    }
+
+    /// For whoever has to sync in the middle of something else.
+    pub fn partner_sync(&self) -> PartnerSync {
+        PartnerSync::new(self.session.clone(), self.device_sync.clone())
     }
 
     /// What keeps the devices from staying in sync right now.
@@ -195,64 +197,54 @@ fn summarize(session: &Session) -> Option<HouseholdSummary> {
     Some(HouseholdSummary::from(&household))
 }
 
+/// A device in a household for the tests of whatever syncs.
 #[cfg(test)]
-mod tests {
+pub(crate) mod test_data {
     use std::{
         sync::mpsc::{self, Receiver},
         time::Duration,
     };
 
-    use automerge::{ActorId, AutoCommit, ROOT, ReadDoc, transaction::Transactable};
+    use automerge::{ROOT, ReadDoc, transaction::Transactable};
     use mentalibra_core::{
-        device_log::{LogChange, Ownership, RemovalDecisions, SignedEntry},
-        household::{AreaDocument, DeviceId, DevicePublicKeys, FamilyKeyUpdate, SignedKeyUpdate},
-        log_identifiers::LogIdentifiers,
+        device_log::{LogChange, Ownership},
+        household::{AreaDocument, DeviceId},
     };
     use mentalibra_store::{
-        key_wrapper::KeyWrapper,
         keys::{JoinApproval, KeyedArea},
-        message_signer::MessageSigner,
         secret_provider::SecretProvider,
     };
-    use mentalibra_sync::sync_peer_provider::test_data::{loopback_peers, try_for_a_while};
+    use mentalibra_sync::sync_peer_provider::test_data::try_for_a_while;
 
     use super::*;
     use crate::{
         clock_provider::ClockProvider,
-        device_sync::list_entries,
-        dialog::SyncNoticeKind,
-        family_key_update_factory::FamilyKeyUpdateFactory,
         household_devices::HouseholdDevices,
         household_invitation_rules::HouseholdInvitationPurpose,
         join_approval_envelope::JoinApprovalEnvelope,
         join_request_factory::JoinRequestFactory,
-        key_rotation_rules::KeyRotationRules,
         log_entry_factory::LogEntryFactory,
         member_factory::MemberFactory,
         private_area::PrivateArea,
         session::OpenHousehold,
-        setup_interactors::{
-            UnlockOutcome,
-            test_data::{PIN, TestDevice, consent_with, draft, forge_entry, id_of, offer},
-        },
-        sync_notices::SyncNotice,
+        setup_interactors::test_data::{PIN, TestDevice, draft, forge_entry, id_of, offer},
         sync_queue::{SyncPauses, SyncRequests},
         waiting_request::WaitingJoin,
     };
 
     /// A device of a household with everything it was told.
-    struct TestHome {
-        session: Session,
-        sync: SyncInteractors,
-        synced: Receiver<HouseholdSummary>,
-        queue: SyncQueue,
-        requests: SyncRequests,
-        notices: SyncNotices,
-        device: TestDevice,
+    pub(crate) struct TestHome {
+        pub(crate) session: Session,
+        pub(crate) sync: SyncInteractors,
+        pub(crate) synced: Receiver<HouseholdSummary>,
+        pub(crate) queue: SyncQueue,
+        pub(crate) requests: SyncRequests,
+        pub(crate) notices: SyncNotices,
+        pub(crate) device: TestDevice,
     }
 
     impl TestHome {
-        fn new(peers: SyncPeerProvider) -> Self {
+        pub(crate) fn new(peers: SyncPeerProvider) -> Self {
             let device = TestDevice::new();
             let session = Session::default();
             let (sender, synced) = mpsc::channel();
@@ -285,7 +277,7 @@ mod tests {
             }
         }
 
-        fn founded(peers: SyncPeerProvider) -> Self {
+        pub(crate) fn founded(peers: SyncPeerProvider) -> Self {
             let home = Self::new(peers);
             home.device
                 .launch_app(&home.session)
@@ -295,7 +287,11 @@ mod tests {
         }
 
         /// A device that joined the household of `self`, without a network.
-        fn invite(&self, peers: SyncPeerProvider, purpose: HouseholdInvitationPurpose) -> Self {
+        pub(crate) fn invite(
+            &self,
+            peers: SyncPeerProvider,
+            purpose: HouseholdInvitationPurpose,
+        ) -> Self {
             let secrets = SecretProvider::draw_device_secrets();
             let waiting = WaitingJoin {
                 request_id: 1,
@@ -341,30 +337,30 @@ mod tests {
             joined
         }
 
-        fn log_changes(&self) -> DeviceLogChanges {
+        pub(crate) fn log_changes(&self) -> DeviceLogChanges {
             self.device.log_changes(&self.session)
         }
 
         /// Like the device page.
-        fn remove(&self, device_id: DeviceId) {
+        pub(crate) fn remove(&self, device_id: DeviceId) {
             self.device.remove_device(&self.session, device_id);
             self.rotation().run();
         }
 
         /// Whatever a changed app on this device could write.
-        fn forge_entry(&self, change: LogChange) {
+        pub(crate) fn forge_entry(&self, change: LogChange) {
             let entry = forge_entry(&self.session, change);
             self.log_changes().receive(vec![entry]).unwrap();
         }
 
         /// What another device passes on about the devices.
-        fn hear_from(&self, other: &TestHome) {
+        pub(crate) fn hear_from(&self, other: &TestHome) {
             let log = other.session.read_known_devices().log;
             let entries = log.entries.into_values().map(|entry| entry.signed);
             self.log_changes().receive(entries.collect()).unwrap();
         }
 
-        fn changes(&self) -> AreaChanges {
+        pub(crate) fn changes(&self) -> AreaChanges {
             AreaChanges::new(
                 self.session.clone(),
                 self.areas(),
@@ -373,11 +369,11 @@ mod tests {
             )
         }
 
-        fn areas(&self) -> AreaStore {
+        pub(crate) fn areas(&self) -> AreaStore {
             AreaStore::new(HouseholdFileProvider::new(self.device.folder.path()))
         }
 
-        fn rotation(&self) -> FamilyKeyRotation {
+        pub(crate) fn rotation(&self) -> FamilyKeyRotation {
             FamilyKeyRotation::new(
                 self.device.folder.path(),
                 self.device.keystore.clone(),
@@ -387,12 +383,12 @@ mod tests {
             )
         }
 
-        fn device_id(&self) -> DeviceId {
+        pub(crate) fn device_id(&self) -> DeviceId {
             self.session.read_locked_keyring().device_id
         }
 
         /// The family area and the private one.
-        fn open_areas(&self) -> (KeyedArea, KeyedArea) {
+        pub(crate) fn open_areas(&self) -> (KeyedArea, KeyedArea) {
             let open = self.session.read_open_household();
             let family = open.keyring.family_key.area_id;
             let find = |is_family: bool| {
@@ -407,21 +403,21 @@ mod tests {
             (find(true), find(false))
         }
 
-        fn note(&self, mut area: KeyedArea, note: &str) {
+        pub(crate) fn note(&self, mut area: KeyedArea, note: &str) {
             area.document.document.put(ROOT, note, true).unwrap();
             self.changes().commit(area).unwrap();
         }
 
-        fn note_for_family(&self, note: &str) {
+        pub(crate) fn note_for_family(&self, note: &str) {
             self.note(self.open_areas().0, note);
         }
 
-        fn note_in_private(&self, note: &str) {
+        pub(crate) fn note_in_private(&self, note: &str) {
             self.note(self.open_areas().1, note);
         }
 
         /// Whether a note is open here, and whether it lies on the disk.
-        fn has_note(&self, note: &str) -> (bool, bool) {
+        pub(crate) fn has_note(&self, note: &str) -> (bool, bool) {
             // Not in the middle of a change of key, like every other reader.
             let _saving = self.session.wait_for_saving();
             let open = self.session.read_open_household();
@@ -430,7 +426,7 @@ mod tests {
         }
 
         /// Syncs until every partner that is switched on was reached.
-        fn sync_until(&self, is_done: impl Fn() -> bool) {
+        pub(crate) fn sync_until(&self, is_done: impl Fn() -> bool) {
             try_for_a_while(|| {
                 self.sync.sync_changes(SyncTrigger::Changed);
                 is_done().then_some(())
@@ -439,20 +435,57 @@ mod tests {
         }
     }
 
-    fn contains(areas: &[AreaDocument], note: &str) -> bool {
+    pub(crate) fn contains(areas: &[AreaDocument], note: &str) -> bool {
         areas
             .iter()
             .any(|area| area.document.get(ROOT, note).unwrap().is_some())
     }
 
-    const BOTH: (bool, bool) = (true, true);
-    const NEITHER: (bool, bool) = (false, false);
+    pub(crate) const BOTH: (bool, bool) = (true, true);
+    pub(crate) const NEITHER: (bool, bool) = (false, false);
 
-    fn robin() -> HouseholdInvitationPurpose {
+    pub(crate) fn robin() -> HouseholdInvitationPurpose {
         HouseholdInvitationPurpose::NewPerson {
             name: "Robin".into(),
         }
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        sync::mpsc::{self},
+        time::Duration,
+    };
+
+    use automerge::{ActorId, AutoCommit, ROOT, ReadDoc, transaction::Transactable};
+    use mentalibra_core::{
+        device_log::{LogChange, Ownership, RemovalDecisions, SignedEntry},
+        household::{AreaDocument, DeviceId, DevicePublicKeys, FamilyKeyUpdate, SignedKeyUpdate},
+        log_identifiers::LogIdentifiers,
+    };
+    use mentalibra_store::{
+        key_wrapper::KeyWrapper, keys::KeyedArea, message_signer::MessageSigner,
+        secret_provider::SecretProvider,
+    };
+    use mentalibra_sync::sync_peer_provider::test_data::loopback_peers;
+
+    use super::{test_data::*, *};
+    use crate::sync_rules::SyncRules;
+    use crate::{
+        device_sync::list_entries,
+        dialog::SyncNoticeKind,
+        family_key_update_factory::FamilyKeyUpdateFactory,
+        household_devices::HouseholdDevices,
+        household_invitation_rules::HouseholdInvitationPurpose,
+        key_rotation_rules::KeyRotationRules,
+        log_entry_factory::LogEntryFactory,
+        setup_interactors::{
+            UnlockOutcome,
+            test_data::{PIN, consent_with, draft, offer},
+        },
+        sync_notices::SyncNotice,
+    };
 
     /// The phone confirms a recovery sheet. A new device restores with it
     /// as a person called like the phone's, finishes joining and syncs.

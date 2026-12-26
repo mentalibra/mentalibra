@@ -117,6 +117,23 @@ impl AreaChanges {
         &self,
         change: impl FnOnce(OpenHousehold) -> Option<Vec<KeyedArea>>,
     ) -> Result<bool, SaveError> {
+        self.save_all(change, || self.sync_queue.add(SyncTrigger::Changed))
+    }
+
+    /// The same for what the devices arrange among themselves. Nobody has to
+    /// hear of it at once, so it does not ask for a sync.
+    pub fn save_quietly(
+        &self,
+        change: impl FnOnce(OpenHousehold) -> Option<Vec<KeyedArea>>,
+    ) -> Result<bool, SaveError> {
+        self.save_all(change, || {})
+    }
+
+    fn save_all(
+        &self,
+        change: impl FnOnce(OpenHousehold) -> Option<Vec<KeyedArea>>,
+        after_each: impl Fn(),
+    ) -> Result<bool, SaveError> {
         let saving = self.session.wait_for_saving();
         let Some(household) = self.session.read_syncable_household() else {
             return Ok(false);
@@ -128,7 +145,7 @@ impl AreaChanges {
             let document = self.save(document, key)?;
             self.session
                 .change_open_area(document.area_id, |_| document);
-            self.sync_queue.add(SyncTrigger::Changed);
+            after_each();
         }
         drop(saving);
         Ok(true)
@@ -249,11 +266,13 @@ impl AreaChanges {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use automerge::{ROOT, ReadDoc, transaction::Transactable};
     use mentalibra_store::household_file_provider::HouseholdFileProvider;
 
     use super::*;
-    use crate::setup_interactors::test_data::*;
+    use crate::{setup_interactors::test_data::*, sync_queue::SyncPauses};
 
     #[test]
     fn what_reached_the_disk_despite_an_error_is_not_created_twice() {
@@ -286,5 +305,35 @@ mod tests {
         assert!(saved.unwrap());
         assert!(fail().unwrap());
         assert!(!changes.save_new(|_| None, is_in).unwrap());
+    }
+
+    #[test]
+    fn only_a_quiet_change_does_not_ask_for_a_sync() {
+        let device = TestDevice::new();
+        let session = Session::default();
+        let mut app = device.launch_app(&session);
+        app.create_household(&draft(), PIN).unwrap();
+        let areas = AreaStore::new(HouseholdFileProvider::new(device.folder.path()));
+        let (queue, requests) = SyncQueue::new(SyncPauses {
+            after_change: Duration::ZERO,
+            without_trigger: Duration::ZERO,
+        });
+        let changes = AreaChanges::new(session.clone(), areas, queue, SyncNotices::default());
+        let note = |note: &'static str| {
+            move |open: OpenHousehold| {
+                let mut family = open.into_family_area();
+                family.document.document.put(ROOT, note, 1).unwrap();
+                Some(vec![family])
+            }
+        };
+        assert!(changes.save_quietly(note("quiet")).unwrap());
+        assert_eq!(requests.wait_for_next(), Some(SyncTrigger::Scheduled));
+        assert!(changes.save_and_commit_all(note("loud")).unwrap());
+        assert_eq!(requests.wait_for_next(), Some(SyncTrigger::Changed));
+        let family = session.read_open_household().into_family_area();
+        let saved = changes.load_saved(&family.key).unwrap();
+        for note in ["quiet", "loud"] {
+            assert!(matches!(saved.document.get(ROOT, note), Ok(Some(_))));
+        }
     }
 }
