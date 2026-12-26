@@ -235,6 +235,11 @@ mod tests {
         let itself = LogChange::DevicesRemoved {
             device_ids: vec![session.read_locked_keyring().device_id],
         };
+        changes.check(&good).unwrap();
+        for bad in [&weak_key, &itself] {
+            let checked = changes.check(bad);
+            assert!(matches!(checked, Err(LogProblem::Unavailable)));
+        }
         for bad in [weak_key, without_consent, itself] {
             let written = changes.write(vec![good.clone(), bad]);
             assert!(matches!(written, Err(LogProblem::Unavailable)));
