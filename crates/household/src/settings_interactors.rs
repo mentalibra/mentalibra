@@ -111,7 +111,10 @@ impl SettingsInteractors {
 
 #[cfg(test)]
 mod tests {
-    use mentalibra_core::reminder::{ReminderPreferences, ReminderProblem, USUAL_PREFERENCES};
+    use mentalibra_core::{
+        household::Timestamp,
+        reminder::{ReminderPreferences, ReminderProblem, USUAL_PREFERENCES},
+    };
 
     use super::*;
     use crate::{
@@ -203,6 +206,34 @@ mod tests {
             settings.save_reminder_settings(&edit).unwrap();
             assert_eq!(requests.wait_for_next(), Some(trigger));
         }
+    }
+
+    #[test]
+    fn only_other_settings_make_reminders_start_again() {
+        let device = TestDevice::new();
+        let session = Session::default();
+        let mut app = device.launch_app(&session);
+        app.create_household(&draft(), PIN).unwrap();
+        let (settings, _) = settings(&device, &session);
+        let mut edit = ReminderSettingsEdit {
+            preferences: USUAL_PREFERENCES,
+            is_silent: false,
+        };
+        settings.save_reminder_settings(&edit).unwrap();
+        let long_ago = Timestamp { unix_millis: 1 };
+        let starts_again = |edit: &ReminderSettingsEdit| {
+            let begin = |device| ReminderHistory::restart(device, long_ago);
+            let now = ClockProvider::read_clock();
+            settings.store.change(now, begin).unwrap();
+            settings.save_reminder_settings(edit).unwrap();
+            settings.store.load(now).unwrap().starts_at > long_ago
+        };
+        assert!(!starts_again(&edit));
+        edit.is_silent = true;
+        assert!(starts_again(&edit));
+        assert!(!starts_again(&edit));
+        edit.preferences.event_lead_minutes = 60;
+        assert!(starts_again(&edit));
     }
 
     #[test]
