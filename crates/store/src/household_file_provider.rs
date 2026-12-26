@@ -8,11 +8,13 @@
 //! <folder>/reminders             format (1) nonce (24) ciphertext
 //! <folder>/areas/<area id>.area  format (1) area id (16) key version (4)
 //!                                nonce (24) ciphertext
+//! <folder>/areas/<area id>.area.damaged
+//!                                what could not be opened
 //! ```
 
 use std::{
     fs::{self, File},
-    io::{self, ErrorKind, Write},
+    io::{self, ErrorKind, Read, Write},
     path::{Path, PathBuf},
 };
 
@@ -64,6 +66,14 @@ impl HouseholdFileProvider {
             }
             Err(_) => Err(StoreProblem::AreaDamaged(area_id)),
         }
+    }
+
+    /// Gives a damaged file of an area another name, so that a new one can
+    /// take its place. A file that cannot even be read stays: that may pass.
+    pub fn set_area_file_aside(&self, area_id: AreaId) -> io::Result<()> {
+        let path = self.area_path(area_id);
+        File::open(&path)?.read_to_end(&mut Vec::new())?;
+        fs::rename(&path, path.with_added_extension("damaged"))
     }
 
     /// Replaces the keyring file.
@@ -269,6 +279,29 @@ mod tests {
             assert_eq!(files.read_area_file(changed.area_id), Ok(changed.clone()));
             assert_eq!(files.read_area_file(area(5).area_id), Ok(area(5)));
         }
+    }
+
+    #[test]
+    fn a_damaged_file_is_kept_under_another_name() {
+        let (_folder, files) = files();
+        let id = area(1).area_id;
+        assert!(files.set_area_file_aside(id).is_err(), "there is none");
+        files.write_area_file(&area(1)).unwrap();
+        let content = fs::read(files.area_path(id)).unwrap();
+        files.set_area_file_aside(id).unwrap();
+        assert_eq!(files.read_area_file(id), Err(StoreProblem::AreaMissing(id)));
+        let aside = files.area_path(id).with_added_extension("damaged");
+        assert_eq!(fs::read(aside).unwrap(), content);
+    }
+
+    #[test]
+    fn what_cannot_be_read_stays_where_it_is() {
+        let (_folder, files) = files();
+        let id = area(1).area_id;
+        // A folder in its place fails to be read, like a locked file.
+        fs::create_dir_all(files.area_path(id)).unwrap();
+        assert!(files.set_area_file_aside(id).is_err());
+        assert!(files.area_path(id).exists());
     }
 
     #[test]

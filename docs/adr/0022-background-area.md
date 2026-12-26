@@ -1,0 +1,37 @@
+# 0022 – A background area for each person that opens without the app PIN
+
+- Status: accepted
+- Date: 2026-12-26
+
+## Context
+
+Calendars of an account are fetched while nobody uses the app. That takes credentials, and notes about what was fetched already. There was no place for either:
+
+- Everybody in the household reads the family area. An app password opens all calendars of an account, also the private ones.
+- The private area is closed until somebody types the app PIN. Nothing would arrive on a device that lies on the shelf.
+- Kept on one device only, every device would need its own sign-in, and the devices could not divide the work.
+
+## Decision
+
+- Every person has a third area, the **background area**. Only their own devices get it. It opens without the app PIN, protected like the family area by the key store of the system.
+- **Everything is derived from the personal key** with HKDF, one purpose each: the identifier of the area, its key, and a key pair for an inbox. All own devices have the personal key, so nothing has to be handed over, and two devices never come up with different keys. The personal key cannot be calculated from what is derived. The purposes and the way of deriving never change.
+- The keyring has only what is needed without the PIN: the key of the area and the **public** half of the inbox. The secret half is derived while the private area is open, and never stored. The public half never comes from a document: another device could put its own there and read along.
+- `SyncRules` decides who gets the area, with the device log and the proven key of the connection. Having the key of the area is not enough. A device that joins does not get it in the approval, it derives the keys and syncs.
+- Every device creates the area on its own, when it is unlocked for the first time. So the values that identify an area may come from several devices here, as long as **all** of them are the same. Family area and private area stay strict: one write by one device.
+- A damaged file is renamed and kept, and the area starts empty. The other own devices fill it again. A file that cannot be read at all, or that a newer app wrote, stays where it is.
+- Whatever goes wrong with this area never keeps anybody from opening the app. It is tried again the next time.
+- Tasks, events and lists never go there: `AreaSelection` does not know the area.
+
+## Alternatives
+
+- **Draw the keys at random** and pass them on. Two devices that have not met yet would each draw their own.
+- **Open the private area without the PIN.** Then the PIN would protect nothing.
+- **Credentials in the family area.** Every member could read all calendars of the account.
+
+## Consequences
+
+- Whoever has an unlocked device **and** gets at its key store can read the background area, but not the private one.
+- A removed device keeps what it had. Another own device that has not heard of the removal yet may still sync with it. Passwords of accounts have to be changed where they were given out. The personal key does not change with a removal ([0016](0016-family-key-rotation.md)).
+- After a recovery with the sheet, the person has a new personal key and so a new, empty background area.
+- The keyring has a new format (5). Older ones are read and completed. An earlier version of the app does not open a keyring of this format.
+- What was deleted stays readable in the history of the area. Credentials therefore get files of their own once accounts exist.

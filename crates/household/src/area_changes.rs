@@ -61,7 +61,7 @@ impl AreaChanges {
     /// after saving. If a failed write still replaced the file, the open area
     /// has the change, too.
     ///
-    /// While the app is locked, `change` sees only the family area. Without
+    /// While the app is locked, `change` does not see the private area. Without
     /// a household nothing happens.
     pub fn save_and_commit(
         &self,

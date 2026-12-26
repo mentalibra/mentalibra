@@ -72,6 +72,7 @@ impl KeyWrapper {
             pending_family_key: None,
             vault: None,
             vault_attempts: PinAttemptRecord::default(),
+            background: None,
         }
     }
 

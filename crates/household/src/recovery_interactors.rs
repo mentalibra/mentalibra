@@ -420,7 +420,7 @@ mod tests {
     fn creating_a_sheet_writes_nothing() {
         let (device, session) = founded();
         let before = files(&device);
-        assert_eq!(before.len(), 5);
+        assert_eq!(before.len(), 6);
         let sheet = recovery(&device, &session).create_recovery_sheet();
         assert_eq!(sheet.household_name, draft().household_name);
         assert_eq!(sheet.lines.len(), 5);

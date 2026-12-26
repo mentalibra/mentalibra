@@ -1,6 +1,8 @@
 //! Translates between the readable household and its area documents.
 
-use automerge::{AutoCommit, ObjId, ObjType, ROOT, ReadDoc, transaction::Transactable};
+use automerge::{
+    AutoCommit, ObjId, ObjType, ROOT, ReadDoc, ScalarValue, Value, transaction::Transactable,
+};
 
 use crate::{
     area_schema as schema,
@@ -78,6 +80,12 @@ impl HouseholdDocumentMapper {
     /// The empty, device-local vault document.
     pub fn write_vault_document(area_id: AreaId) -> AreaDocument {
         create_area(area_id, schema::KIND_VAULT)
+    }
+
+    /// The empty document of a background area. Every device of its person
+    /// may create it, so it only says what all of them write.
+    pub fn write_background_document(area_id: AreaId) -> AreaDocument {
+        create_area(area_id, schema::KIND_BACKGROUND)
     }
 
     /// Reads the household from its family document, ignoring other areas.
@@ -182,7 +190,10 @@ pub(crate) fn area_id_in(document: &AutoCommit) -> Option<AreaId> {
     if number(document, &ROOT, schema::SCHEMA)? != schema::SCHEMA_VERSION {
         return None;
     }
-    if fixed_writes_in(document).iter().any(|ids| ids.len() > 1) {
+    if fixed_writes_in(document)
+        .iter()
+        .any(|writes| writes.len() > 1)
+    {
         return None;
     }
     let area_id = AreaId::parse(&text(document, &ROOT, schema::AREA_ID)?)?;
@@ -193,15 +204,29 @@ pub(crate) fn area_id_in(document: &AutoCommit) -> Option<AreaId> {
             let member_id = text(document, &ROOT, schema::MEMBER_ID)?;
             MemberId::parse(&member_id).is_some() && !is_household
         }
-        schema::KIND_VAULT => true,
+        schema::KIND_VAULT | schema::KIND_BACKGROUND => true,
         _ => false,
     };
     readable.then_some(area_id)
 }
 
-/// Which writes gave the values that never change after founding: one list
-/// for each value, with more than one entry if devices contradict each other.
-pub(crate) fn fixed_writes_in(document: &AutoCommit) -> Vec<Vec<ObjId>> {
+/// Where a value that never changes after founding comes from.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum FixedWrite {
+    /// This very write.
+    Once(ObjId),
+    /// Whoever wrote this value.
+    Same(ScalarValue),
+}
+
+/// What gave the values that never change after founding: one list for each
+/// value, with more than one entry if devices contradict each other.
+///
+/// Every device of a person creates the background area on its own. There,
+/// writes of the same value count as one. Everywhere else, only one device
+/// ever writes them.
+pub(crate) fn fixed_writes_in(document: &AutoCommit) -> Vec<Vec<FixedWrite>> {
+    let is_background = is_background(document);
     let household = child(document, &ROOT, schema::HOUSEHOLD);
     let in_household = household
         .iter()
@@ -216,8 +241,26 @@ pub(crate) fn fixed_writes_in(document: &AutoCommit) -> Vec<Vec<ObjId>> {
     .map(|key| (&ROOT, key))
     .into_iter()
     .chain(in_household)
-    .map(|(map, key)| values(document, map, key).map(|(_, id)| id).collect())
+    .map(|(map, key)| {
+        let mut writes = Vec::new();
+        for (value, id) in values(document, map, key) {
+            let write = match value {
+                Value::Scalar(value) if is_background => FixedWrite::Same(value.into_owned()),
+                _ => FixedWrite::Once(id),
+            };
+            if !writes.contains(&write) {
+                writes.push(write);
+            }
+        }
+        writes
+    })
     .collect()
+}
+
+/// Whether nobody claims that it is anything else.
+fn is_background(document: &AutoCommit) -> bool {
+    let mut kinds = values(document, &ROOT, schema::KIND).peekable();
+    kinds.peek().is_some() && kinds.all(|(kind, _)| kind.as_str() == Some(schema::KIND_BACKGROUND))
 }
 
 /// The highest number under `key`, hidden ones included.
@@ -228,7 +271,11 @@ pub(crate) fn highest_number_in(document: &AutoCommit, key: &str) -> Option<i64>
 }
 
 pub(crate) fn household_in(document: &AutoCommit) -> Option<Household> {
-    if text(document, &ROOT, schema::KIND).as_deref() == Some(schema::KIND_VAULT) {
+    let kind = text(document, &ROOT, schema::KIND);
+    if matches!(
+        kind.as_deref(),
+        Some(schema::KIND_VAULT | schema::KIND_BACKGROUND)
+    ) {
         return None;
     }
     let household = child(document, &ROOT, schema::HOUSEHOLD)?;

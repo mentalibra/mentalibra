@@ -32,15 +32,17 @@ pub struct Unreadable;
 pub struct JoinApprovalEnvelope;
 
 impl JoinApprovalEnvelope {
-    /// Another device of the same member gets every open area, somebody new
-    /// only the family area. Whose it is follows from the device log alone.
+    /// Another device of the same member gets the family area and, if it is
+    /// open, the private one, somebody new only the family area. Whose it is
+    /// follows from the device log alone. The background area is not needed:
+    /// the new device derives its keys and gets the content with a sync.
     pub fn seal(open: OpenHousehold, device: &DeviceAccess, known: &KnownDevices) -> JoinApproval {
         let family = open.keyring.family_key.area_id;
+        let private = open.keyring.personal_key_wrapped.area_id;
         let own_member = find_member(known, open.keyring.device_id);
+        let is_own = own_member.is_some() && find_member(known, device.device_id) == own_member;
         let mut shared = open.documents;
-        if own_member.is_none() || find_member(known, device.device_id) != own_member {
-            shared.retain(|area| area.area_id == family);
-        }
+        shared.retain(|area| area.area_id == family || (is_own && area.area_id == private));
         let (keys, areas) = KeyMatcher::match_keys_to_areas(shared, &open.area_keys)
             .into_iter()
             .map(|mut area| {

@@ -2,7 +2,7 @@
 
 use mentalibra_core::{
     area_codec::AreaCodec,
-    household::{AreaDocument, StoreProblem},
+    household::{AreaDocument, AreaId, StoreProblem},
 };
 use zeroize::Zeroizing;
 
@@ -40,6 +40,12 @@ impl AreaStore {
     /// Loads the area of every key, or reports the first problem.
     pub fn load_areas(&self, keys: &[AreaKey]) -> Result<Vec<AreaDocument>, StoreProblem> {
         keys.iter().map(|key| self.load_area(key)).collect()
+    }
+
+    /// Keeps the damaged file of an area under another name.
+    pub fn set_aside(&self, area_id: AreaId) -> Result<(), SaveError> {
+        self.files.set_area_file_aside(area_id)?;
+        Ok(())
     }
 
     /// Loads the area the key belongs to.

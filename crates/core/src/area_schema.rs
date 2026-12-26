@@ -54,6 +54,10 @@
 //!   device_status:<device id>:<field>
 //!              has_mains_power, seen_at
 //!
+//! background area, one per person, derived from the personal key
+//!   schema, area_id, kind
+//!              Every own device writes them itself, all the same
+//!
 //! Events, blocks and jobs have no map of their own: each field is a value at the
 //! root. So several devices can create the same one at the same time, and
 //! what one deleted can come back.
@@ -72,6 +76,7 @@ pub(crate) const KIND: &str = "kind";
 pub(crate) const KIND_FAMILY: &str = "family";
 pub(crate) const KIND_PRIVATE: &str = "private";
 pub(crate) const KIND_VAULT: &str = "vault";
+pub(crate) const KIND_BACKGROUND: &str = "background";
 
 pub(crate) const HOUSEHOLD: &str = "household";
 pub(crate) const MEMBERS: &str = "members";

@@ -190,7 +190,23 @@ pub struct Keyring {
     /// The device-local vault, if it has been set up.
     pub vault: Option<VaultWrap>,
     pub vault_attempts: PinAttemptRecord,
+    /// Added when the personal key is open for the first time.
+    pub background: Option<BackgroundKeys>,
 }
+
+/// Opens the background area without the app PIN. Derived from the personal
+/// key, see `BackgroundKeyDeriver`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BackgroundKeys {
+    pub area_key: AreaKey,
+    /// Seals entries that only the open private area can read. Never take it
+    /// from a document: another device could put its own key there.
+    pub inbox_public_key: [u8; 32],
+}
+
+/// The other half of the `inbox_public_key`.
+#[derive(Debug)]
+pub struct InboxSecret(pub Secret);
 
 /// Newly drawn secrets for the vault.
 #[derive(Debug)]

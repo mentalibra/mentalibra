@@ -208,9 +208,11 @@ pub(crate) mod test_data {
     use automerge::{ROOT, ReadDoc, transaction::Transactable};
     use mentalibra_core::{
         device_log::{LogChange, Ownership},
-        household::{AreaDocument, DeviceId},
+        household::{AreaDocument, AreaId, DeviceId},
     };
     use mentalibra_store::{
+        keyring_protector::KeyringProtector,
+        keyring_store::KeyringStore,
         keys::{JoinApproval, KeyedArea},
         secret_provider::SecretProvider,
     };
@@ -218,6 +220,7 @@ pub(crate) mod test_data {
 
     use super::*;
     use crate::{
+        background_area::BackgroundArea,
         clock_provider::ClockProvider,
         household_devices::HouseholdDevices,
         household_invitation_rules::HouseholdInvitationPurpose,
@@ -331,10 +334,18 @@ pub(crate) mod test_data {
             joined.session.install_known_devices(known);
             joined.session.open_session(OpenHousehold {
                 keyring,
-                area_keys: vec![keys.family_key, keys.personal_key],
+                area_keys: vec![keys.family_key, keys.personal_key.clone()],
                 documents,
             });
+            joined.background_area().prepare(&keys.personal_key);
             joined
+        }
+
+        pub(crate) fn background_area(&self) -> BackgroundArea {
+            let files = HouseholdFileProvider::new(self.device.folder.path());
+            let protector = KeyringProtector::new(self.device.keystore.clone());
+            let keyrings = KeyringStore::new(files, protector);
+            BackgroundArea::new(keyrings, self.areas(), self.session.clone())
         }
 
         pub(crate) fn log_changes(&self) -> DeviceLogChanges {
@@ -389,18 +400,22 @@ pub(crate) mod test_data {
 
         /// The family area and the private one.
         pub(crate) fn open_areas(&self) -> (KeyedArea, KeyedArea) {
-            let open = self.session.read_open_household();
-            let family = open.keyring.family_key.area_id;
-            let find = |is_family: bool| {
-                let wanted = |area_id| (area_id == family) == is_family;
-                let key = open.area_keys.iter().find(|key| wanted(key.area_id));
-                let document = open.documents.iter().find(|area| wanted(area.area_id));
-                KeyedArea {
-                    document: document.unwrap().clone(),
-                    key: key.unwrap().clone(),
-                }
-            };
-            (find(true), find(false))
+            let keyring = self.session.read_locked_keyring();
+            (
+                self.open_area(keyring.family_key.area_id),
+                self.open_area(keyring.personal_key_wrapped.area_id),
+            )
+        }
+
+        pub(crate) fn open_area(&self, area_id: AreaId) -> KeyedArea {
+            let open = self.session.read_syncable_household().unwrap();
+            open.into_area(area_id).unwrap()
+        }
+
+        /// Also while the app is locked.
+        pub(crate) fn note_in_background(&self, note: &str) {
+            let keys = self.session.read_locked_keyring().background.unwrap();
+            self.note(self.open_area(keys.area_key.area_id), note);
         }
 
         pub(crate) fn note(&self, mut area: KeyedArea, note: &str) {
@@ -823,6 +838,76 @@ mod tests {
         assert!(!laptop.session.is_private_area_open());
     }
 
+    /// The two devices of Alex created their background area on their own.
+    #[test]
+    fn a_background_area_reaches_the_own_devices_even_while_they_are_locked() {
+        let (phone, laptop, robin) = trio();
+        phone.note_in_background("account");
+        laptop.note_in_background("calendar");
+        phone.sync_until(|| {
+            laptop.has_note("account") == BOTH && phone.has_note("calendar") == BOTH
+        });
+        for home in [&phone, &laptop] {
+            assert_eq!(home.notices.list(), []);
+        }
+
+        // Started again, nobody has typed the PIN yet.
+        let mut app = laptop.device.launch_app(&laptop.session);
+        app.start();
+        let holds = |home: &TestHome, note| {
+            let open = home.session.read_syncable_household().unwrap();
+            contains(&open.documents, note)
+        };
+        assert!(holds(&laptop, "account"));
+        laptop.note_in_background("while locked");
+        phone.note_in_background("progress");
+        phone.note_in_private("diary");
+        phone.sync_until(|| holds(&laptop, "progress") && holds(&phone, "while locked"));
+        assert!(!laptop.session.is_open());
+        assert!(!holds(&laptop, "diary"));
+
+        app.unlock_app(PIN).unwrap();
+        for note in ["account", "calendar", "while locked", "progress"] {
+            assert_eq!(laptop.has_note(note), BOTH, "{note}");
+            assert_eq!(robin.has_note(note), NEITHER, "{note}");
+        }
+    }
+
+    /// Robin has got hold of everything there is to know about the area.
+    #[test]
+    fn the_keys_of_a_background_area_do_not_open_the_way_to_it() {
+        let (phone, laptop, robin) = trio();
+        phone.note_in_background("account");
+        let exchange = |thief: &TestHome| {
+            let endpoint = phone.session.read_locked_keyring().device_secrets;
+            let endpoint = endpoint.public_keys().endpoint;
+            let peers = &thief.sync.peers;
+            let connection = peers.connect(&endpoint).unwrap();
+            let log = thief.session.read_known_devices().log;
+            peers.exchange_entries(&connection, list_entries(&log));
+            let keys = phone.session.read_locked_keyring().background.unwrap();
+            let mut stolen = phone.open_area(keys.area_key.area_id);
+            stolen.document =
+                HouseholdDocumentMapper::write_background_document(keys.area_key.area_id);
+            let document = &mut stolen.document.document;
+            document.put(ROOT, "trap", true).unwrap();
+            let exchanged = peers.exchange_areas(connection, vec![stolen], Arc::new(|| true));
+            exchanged.is_ok_and(|exchanged| {
+                let changed = exchanged.changed.into_iter();
+                let changed: Vec<AreaDocument> = changed.map(|area| area.document).collect();
+                contains(&changed, "account")
+            })
+        };
+        assert!(!exchange(&robin));
+        assert_eq!(phone.has_note("trap"), NEITHER);
+
+        // The own laptop gets it like this, until it is removed.
+        assert!(exchange(&laptop));
+        phone.remove(laptop.device_id());
+        phone.note_in_background("after removal");
+        assert!(!exchange(&laptop));
+    }
+
     #[test]
     fn stranger_gets_no_answer() {
         let mut peers = loopback_peers(2).into_iter();
@@ -1089,7 +1174,7 @@ mod tests {
                 SyncNotice::InvalidChanges(sender)
             ]
         );
-        assert_eq!(phone.session.read_open_household().documents.len(), 2);
+        assert_eq!(phone.session.read_open_household().documents.len(), 3);
     }
 
     /// The updates in the document that somebody signed.

@@ -19,6 +19,7 @@ use serde::Serialize;
 
 use crate::{
     area_changes::AreaChanges,
+    background_area::BackgroundArea,
     clock_provider::ClockProvider,
     device_log_changes::{DeviceLogChanges, LogProblem},
     dialog::{
@@ -159,6 +160,7 @@ pub struct PairingInteractors {
     device_log_changes: DeviceLogChanges,
     family_key_rotation: FamilyKeyRotation,
     households: HouseholdStore,
+    background_area: BackgroundArea,
     session: Session,
     listeners: PairingListeners,
 }
@@ -191,6 +193,7 @@ impl PairingInteractors {
             waiting_request: WaitingRequest::default(),
             pending_join_approval: PendingJoinApproval::default(),
             rendezvous,
+            background_area: BackgroundArea::new(keyrings.clone(), areas.clone(), session.clone()),
             households: HouseholdStore::new(areas.clone(), device_log.clone(), keyrings),
             device_log_changes: DeviceLogChanges::new(session.clone(), device_log),
             area_changes: AreaChanges::new(
@@ -438,11 +441,14 @@ impl PairingInteractors {
         )?;
         self.session.install_known_devices(known_devices);
         let summary = summarize(&documents);
+        let saving = self.session.wait_for_saving();
         self.session.open_session(OpenHousehold {
             keyring,
-            area_keys: vec![keys.family_key, keys.personal_key],
+            area_keys: vec![keys.family_key, keys.personal_key.clone()],
             documents,
         });
+        self.background_area.prepare(&keys.personal_key);
+        drop(saving);
         self.pending_join_approval.discard();
         Ok(FinishOutcome::Finished(summary))
     }
@@ -1100,13 +1106,18 @@ mod tests {
             .find(|area| area.member_id == robin.unwrap().member_id)
             .expect("the family area knows the new private area");
         let open = guest.page.session.read_open_household();
-        assert_eq!(open.documents.len(), 2);
+        assert_eq!(open.documents.len(), 3);
         assert_eq!(open.keyring.personal_key_wrapped.area_id, private.area_id);
         let host_keyring = host.page.session.read_open_household().keyring;
         assert_ne!(
             host_keyring.personal_key_wrapped.area_id, private.area_id,
             "nobody else's"
         );
+        let background =
+            |keyring: mentalibra_store::keys::Keyring| keyring.background.unwrap().area_key;
+        let (mine, others) = (background(open.keyring), background(host_keyring));
+        assert_ne!(mine.area_id, others.area_id);
+        assert_ne!(mine.secret.expose(), others.secret.expose());
     }
 
     #[test]
