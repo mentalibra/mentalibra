@@ -508,6 +508,7 @@ mod tests {
     use super::{test_data::*, *};
     use crate::sync_rules::SyncRules;
     use crate::{
+        clock_provider::ClockProvider,
         device_sync::list_entries,
         dialog::SyncNoticeKind,
         family_key_update_factory::FamilyKeyUpdateFactory,
@@ -515,6 +516,8 @@ mod tests {
         household_invitation_rules::HouseholdInvitationPurpose,
         key_rotation_rules::KeyRotationRules,
         log_entry_factory::LogEntryFactory,
+        restored_household::RestoredHousehold,
+        session::OpenHousehold,
         setup_interactors::{
             UnlockOutcome,
             test_data::{PIN, consent_with, draft, offer},
@@ -957,6 +960,62 @@ mod tests {
                 .recv_timeout(Duration::from_millis(300))
                 .is_err()
         );
+    }
+
+    /// A lost laptop knows the restored household by its address and calls it
+    /// with everything it had.
+    #[test]
+    fn a_former_device_stays_out_of_the_restored_household() {
+        let mut peers = loopback_peers(3).into_iter();
+        let phone = TestHome::founded(peers.next().unwrap());
+        let laptop = phone.invite(peers.next().unwrap(), HouseholdInvitationPurpose::OwnDevice);
+        let family = phone.session.read_open_household().into_family_area();
+        let former = phone.session.read_known_devices().access.devices[0].member_id;
+        let new = TestHome::new(peers.next().unwrap());
+        let restored = RestoredHousehold::found(
+            &family.document,
+            former,
+            "New phone",
+            SecretProvider::draw_new_household_keys(),
+            ClockProvider::read_clock(),
+        )
+        .unwrap();
+        let known = restored.known_devices;
+        let documents = restored.documents;
+        let keyring = new
+            .device
+            .save_household(&restored.keys, documents.clone(), &known);
+        new.session.install_known_devices(known.clone());
+        new.session.open_session(OpenHousehold {
+            keyring,
+            area_keys: vec![restored.keys.family_key, restored.keys.personal_key],
+            documents,
+        });
+        new.note_for_family("new");
+
+        // An altered app calls it, whatever its own list of devices says.
+        new.sync.start_answering();
+        laptop.sync.start_answering();
+        let peers = &laptop.sync.peers;
+        let endpoint = new.session.read_locked_keyring().device_secrets;
+        // It may take a moment until the household can be reached.
+        let address = endpoint.public_keys().endpoint;
+        let connect = |_| {
+            std::thread::sleep(Duration::from_millis(100));
+            peers.connect(&address).ok()
+        };
+        let connection = (0..50).find_map(connect).unwrap();
+        let log = laptop.session.read_known_devices().log;
+        let received = peers.exchange_entries(&connection, list_entries(&log));
+        assert!(received.entries.is_empty(), "not even who belongs to it");
+        laptop.note_for_family("old");
+        let area = laptop.session.read_open_household().into_family_area();
+        assert_eq!(area.document.area_id, family.document.area_id);
+        let exchanged = peers.exchange_areas(connection, vec![area], Arc::new(|| true));
+        assert!(exchanged.is_err());
+        assert_eq!(new.session.read_known_devices(), known);
+        assert_eq!(new.has_note("old"), NEITHER);
+        assert_eq!(laptop.has_note("new"), NEITHER);
     }
 
     #[test]

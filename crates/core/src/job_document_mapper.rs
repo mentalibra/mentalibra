@@ -126,6 +126,25 @@ impl JobDocumentMapper {
         area
     }
 
+    /// Forgets who worked on the job and how that ended. It is due at
+    /// `next_run_at`.
+    pub fn write_restart(
+        mut area: AreaDocument,
+        job_id: JobId,
+        next_run_at: Timestamp,
+    ) -> AreaDocument {
+        let changes: [(String, Option<ScalarValue>); 3] = [
+            (schema::CLAIM.into(), None),
+            (schema::LAST_RUN.into(), None),
+            (
+                schema::NEXT_RUN_AT.into(),
+                Some(next_run_at.unix_millis.into()),
+            ),
+        ];
+        EntryFields::write(&mut area.document, &schema::job_prefix(job_id), changes);
+        area
+    }
+
     pub fn write_status(mut area: AreaDocument, status: &DeviceStatus) -> AreaDocument {
         let changes: [(String, Option<ScalarValue>); 2] = [
             (

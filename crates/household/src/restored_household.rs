@@ -3,6 +3,7 @@
 use mentalibra_core::{
     household::{AreaDocument, Member, MemberId, Timestamp},
     household_document_mapper::HouseholdDocumentMapper,
+    household_replacement::HouseholdReplacement,
     log_identifiers::LogIdentifiers,
     member_replacement::MemberReplacement,
 };
@@ -47,7 +48,7 @@ impl RestoredHousehold {
             member_id: keys.ids.member_id,
             name,
         };
-        let document = HouseholdDocumentMapper::give_new_identity(family.clone(), household_id);
+        let document = HouseholdReplacement::replace(family.clone(), household_id, now);
         let document = HouseholdDocumentMapper::remove_areas(document, former);
         let document = MemberReplacement::replace(document, former, &member);
         let family_key = AreaKey {

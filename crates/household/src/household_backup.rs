@@ -11,6 +11,7 @@ use mentalibra_store::{
     backup_codec::BackupCodec,
     backup_envelope::{BackupEnvelope, SealProblem},
     backup_settings_store::BackupSettingsStore,
+    secret_provider::SecretProvider,
 };
 
 use crate::{
@@ -115,7 +116,9 @@ impl HouseholdBackup {
         if !is_due {
             return Ok(None);
         }
-        let content = BackupContentFactory::create(household, &known, own_device, sheet, now);
+        let backup_id = SecretProvider::draw_backup_id();
+        let content =
+            BackupContentFactory::create(household, &known, own_device, sheet, backup_id, now);
         let sealed = BackupEnvelope::seal(&content).map_err(|problem| match problem {
             SealProblem::UnusableSheet => BackupProblem::NoSheet,
             SealProblem::WouldNotOpen => BackupProblem::WouldNotOpen,

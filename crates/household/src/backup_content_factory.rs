@@ -6,10 +6,7 @@ use mentalibra_core::{
     device_log_codec::DeviceLogCodec,
     household::Timestamp,
 };
-use mentalibra_store::{
-    backup::{BackupContent, FamilyBackup},
-    secret_provider::SecretProvider,
-};
+use mentalibra_store::backup::{BackupContent, BackupId, FamilyBackup};
 
 use crate::session::{KnownDevices, OpenHousehold};
 
@@ -28,6 +25,7 @@ impl BackupContentFactory {
         known: &KnownDevices,
         own_device: &DeviceAccess,
         (sheet, household_seal): (LogSheet, [u8; 32]),
+        backup_id: BackupId,
         now: Timestamp,
     ) -> BackupContent {
         let device_secrets = household.keyring.device_secrets.clone();
@@ -35,7 +33,7 @@ impl BackupContentFactory {
         BackupContent {
             sheet,
             family: FamilyBackup {
-                backup_id: SecretProvider::draw_backup_id(),
+                backup_id,
                 saved_at: now,
                 device_id: own_device.device_id,
                 member_id: own_device.member_id,

@@ -7,7 +7,7 @@ use automerge::{
 use crate::{
     area_schema as schema,
     device_log::SignedSeal,
-    document_fields::{child, delete, map_in, new_map, number, put, text, values},
+    document_fields::{child, delete, map_in, number, put, text, values},
     household::{
         Area, AreaDocument, AreaId, DeviceId, Household, HouseholdId, Member, MemberId,
         RESTORED_PERSON_NAME, SheetId, SignedKeyUpdate, Timestamp,
@@ -216,30 +216,6 @@ impl HouseholdDocumentMapper {
                 })
             })
             .collect()
-    }
-
-    /// Makes the content of a former household that of a new one. What belongs
-    /// to the former list of devices goes.
-    pub fn give_new_identity(mut area: AreaDocument, household_id: HouseholdId) -> AreaDocument {
-        let document = &mut area.document;
-        let household = map_in(document, &ROOT, schema::HOUSEHOLD);
-        put(document, &household, schema::ID, household_id.to_string());
-        for field in document.keys(ROOT).collect::<Vec<_>>() {
-            let is_former = [
-                schema::FAMILY_KEY_UPDATE_OF,
-                schema::BACKUP_STATUS,
-                schema::SHEET_SEAL,
-                schema::DEVICE_STATUS,
-                schema::WAKE_ENDPOINT,
-            ]
-            .iter()
-            .any(|kind| field.starts_with(kind));
-            if is_former {
-                delete(document, &ROOT, &field);
-            }
-        }
-        new_map(document, &ROOT, schema::DEVICE_NAMES);
-        area
     }
 
     /// Forgets which private areas the member has: nobody can open them again.
@@ -821,56 +797,6 @@ mod tests {
         put(document, &ROOT, &seal_key(two), "no seal");
         assert_eq!(read(&area, one), []);
         assert_eq!(read(&area, two), []);
-    }
-
-    #[test]
-    fn a_new_identity_leaves_only_the_content() {
-        let device = DeviceId::from_bytes([8; 16]);
-        let sheet = SheetId::from_bytes([1; 16]);
-        let update = SignedKeyUpdate {
-            bytes: vec![1],
-            signature: [2; 64],
-        };
-        let area = founding_documents().remove(0);
-        let area = HouseholdDocumentMapper::write_relays(area, &["https://relay.example".into()]);
-        let before = household_in(&area.document).unwrap();
-        let area = HouseholdDocumentMapper::write_family_key_update(area, device, &update);
-        let area = HouseholdDocumentMapper::write_device_name(area, device, "Old phone");
-        let mut area = HouseholdDocumentMapper::write_sheet_seal(
-            area,
-            sheet,
-            &SignedSeal {
-                seal: [7; 32],
-                signature: [8; 64],
-            },
-        );
-        let status = format!("{}{device}", schema::BACKUP_STATUS);
-        put(&mut area.document, &ROOT, &status, "2027-01-05");
-        let seen = format!(
-            "{}{}",
-            schema::device_status_prefix(device),
-            schema::SEEN_AT
-        );
-        put(&mut area.document, &ROOT, &seen, 5);
-        let endpoint = format!("{}{device}", schema::WAKE_ENDPOINT);
-        put(&mut area.document, &ROOT, &endpoint, vec![1]);
-        let household_id = HouseholdId::from_bytes([9; 16]);
-        let area = HouseholdDocumentMapper::give_new_identity(area, household_id);
-        assert_eq!(
-            household_in(&area.document),
-            Some(Household {
-                household_id,
-                device_names: Vec::new(),
-                ..before
-            })
-        );
-        let kept: Vec<_> = area
-            .document
-            .keys(ROOT)
-            .filter(|key| key.contains(':'))
-            .collect();
-        assert_eq!(kept, Vec::<String>::new());
-        assert_eq!(area_id_in(&area.document), Some(area.area_id));
     }
 
     #[test]

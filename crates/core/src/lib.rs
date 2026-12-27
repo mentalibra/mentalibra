@@ -50,6 +50,7 @@ pub mod history_repair;
 pub mod household;
 pub mod household_document_mapper;
 pub mod household_factory;
+pub mod household_replacement;
 pub mod job;
 pub mod job_claim_factory;
 pub mod job_document_mapper;
