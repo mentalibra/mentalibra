@@ -6,7 +6,7 @@
     confirmJoin,
     isNumberComplete,
     rejectJoin,
-    type DeviceSummary,
+    type AddedDevice,
     type JoinRequestSummary,
   } from "./pairing.ts";
   import PrivatePinForm from "./PrivatePinForm.svelte";
@@ -15,7 +15,7 @@
     request: JoinRequestSummary;
     onconfirm: (
       result: "deviceAdded" | "deviceAddedUnheard",
-      devices: DeviceSummary[],
+      added: AddedDevice,
       asked: JoinRequestSummary,
     ) => void;
     onreject: (asked: JoinRequestSummary) => void;
@@ -96,7 +96,11 @@
   async function reject(done: () => void) {
     if (busy) return;
     busy = true;
-    await rejectJoin(asked.request_id);
+    try {
+      await rejectJoin(asked.request_id);
+    } catch {
+      // The invitation ends by itself when its time is up.
+    }
     finish();
     done();
   }

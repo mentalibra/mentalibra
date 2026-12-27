@@ -56,10 +56,13 @@ export type AgreeOutcome =
   | { kind: "Untrusted" }
   | { kind: "NotReachable" };
 
+/** The device that was let in, and all devices by now. */
+export type AddedDevice = { device_id: string; devices: DeviceSummary[] };
+
 export type ConfirmOutcome =
-  | { kind: "Confirmed"; value: DeviceSummary[] }
+  | { kind: "Confirmed"; value: AddedDevice }
   /** The device is in the household, but the answer did not reach it. */
-  | { kind: "Unheard"; value: DeviceSummary[] }
+  | { kind: "Unheard"; value: AddedDevice }
   | { kind: "PrivateAreaLocked" }
   /** How many tries are left. */
   | { kind: "WrongNumber"; value: number }
@@ -149,18 +152,6 @@ export const findAnswer = (
   answers.find(
     ({ kind, value }) =>
       (kind === "Approved" ? value.approval_id : value) === attemptId,
-  );
-
-/** The device that was just let in, unless it was removed again already. */
-export const findAdded = (
-  before: DeviceSummary[],
-  now: DeviceSummary[],
-  deviceName: string,
-): DeviceSummary | undefined =>
-  now.find(
-    (device) =>
-      device.device_name === deviceName &&
-      !before.some(({ device_id }) => device_id === device.device_id),
   );
 
 /** What went wrong, or null if joining goes on. */

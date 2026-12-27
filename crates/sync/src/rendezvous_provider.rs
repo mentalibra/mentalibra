@@ -20,7 +20,9 @@ use std::{
 use hkdf::Hkdf;
 use iroh::{
     Endpoint, RelayMode, SecretKey,
-    endpoint::{Connection, ConnectionError, Incoming, RecvStream, SendStream},
+    endpoint::{
+        Connection, ConnectionError, Incoming, RecvStream, SendStream, WeakConnectionHandle,
+    },
 };
 use mentalibra_core::{
     device_log::{JoinOffer, Ownership},
@@ -66,6 +68,11 @@ const PAUSE_BETWEEN_TRIES: Duration = Duration::from_millis(500);
 /// How long one step of the exchange may take.
 const REQUEST_TIME: Duration = Duration::from_secs(10);
 const DELIVERY_TIME: Duration = Duration::from_secs(60);
+
+/// How the joining device ends the connection: it gave up or understood
+/// nothing, or it has read the last answer.
+const HUNG_UP: u32 = 0;
+const ANSWER_HEARD: u32 = 1;
 
 /// How long somebody may think about an offer: as long as an invitation is
 /// valid.
@@ -268,6 +275,8 @@ struct ReceptionMessage {
 #[derive(Debug)]
 struct WaitingPeer {
     answer: oneshot::Sender<OutgoingAnswer>,
+    /// Tells whether the device is still there. Does not keep it connected.
+    connection: WeakConnectionHandle,
 }
 
 /// The decision on its way to the waiting device.
@@ -414,10 +423,12 @@ impl RendezvousProvider {
                     commitment,
                     request,
                 });
-                if let Ok(Ok(outgoing)) = timeout(OFFER_TIME, outgoing).await {
-                    send_request(&connection, outgoing).await;
-                }
-                connection.close(0u32.into(), b"done");
+                let is_heard = match timeout(OFFER_TIME, outgoing).await {
+                    Ok(Ok(outgoing)) => send_request(&connection, outgoing).await,
+                    _ => false,
+                };
+                let code = if is_heard { ANSWER_HEARD } else { HUNG_UP };
+                connection.close(code.into(), b"done");
             } else {
                 drop(got);
             }
@@ -432,7 +443,8 @@ impl RendezvousProvider {
     pub fn begin_answer(&self, invitation_id: u64) -> Result<(), NotReachable> {
         let mut meeting = lock(&self.meeting);
         let peer = meeting.waiting.as_ref();
-        let is_waiting = peer.is_some_and(|peer| !peer.answer.is_closed());
+        let connection = peer.and_then(|peer| peer.connection.upgrade());
+        let is_waiting = connection.is_some_and(|open| open.close_reason().is_none());
         if is_waiting && decide(&mut meeting, invitation_id) {
             Ok(())
         } else {
@@ -545,6 +557,8 @@ impl RendezvousProvider {
                         .ok()?;
                     send.finish().ok()?;
                     let approval = read_answer(answer).await;
+                    // A broken connection counts as a rejection.
+                    let approval = approval.unwrap_or(JoinApproval::Rejected);
                     let verdict = if is_current() {
                         task::spawn_blocking(move || on_approval(approval))
                             .await
@@ -760,7 +774,10 @@ async fn receive(
             && current.stage == Stage::Open
             && current.waiting.is_none();
         if is_free {
-            current.waiting = Some(WaitingPeer { answer: peer });
+            current.waiting = Some(WaitingPeer {
+                answer: peer,
+                connection: connection.weak_handle(),
+            });
         }
         is_free
     };
@@ -812,13 +829,14 @@ async fn deliver(connection: &Connection, answer: &mut SendStream, message: &[u8
     let delivery = async {
         answer.write_all(message).await.ok()?;
         answer.finish().ok()?;
-        // The other side closes the connection once it has read all. A
-        // connection that breaks off says nothing about that.
-        matches!(
-            connection.closed().await,
-            ConnectionError::ApplicationClosed(_)
-        )
-        .then_some(())
+        // The other side says so once it has read all. Any other end means
+        // that it may have heard nothing.
+        match connection.closed().await {
+            ConnectionError::ApplicationClosed(close) => {
+                (close.error_code == ANSWER_HEARD.into()).then_some(())
+            }
+            _ => None,
+        }
     };
     match timeout(DELIVERY_TIME, delivery).await {
         Ok(Some(())) => true,
@@ -887,8 +905,8 @@ async fn read_message(connection: &Connection) -> Option<Vec<u8>> {
 }
 
 /// Sends the request, hears whether it is held and waits until a person
-/// decided or somebody hangs up.
-async fn send_request(connection: &Connection, outgoing: OutgoingRequest) {
+/// decided or somebody hangs up. Returns whether it heard the last answer.
+async fn send_request(connection: &Connection, outgoing: OutgoingRequest) -> bool {
     let OutgoingRequest { message, held } = outgoing;
     let sending = async {
         let (mut send, mut answer) = connection.open_bi().await.ok()?;
@@ -899,11 +917,11 @@ async fn send_request(connection: &Connection, outgoing: OutgoingRequest) {
         Some((answer, decode::<ReceptionMessage>(&reception)?))
     };
     let Ok(Some((answer, reception))) = timeout(REQUEST_TIME, sending).await else {
-        return;
+        return false;
     };
     if !reception.is_held {
         let _ = held.send(Err(RequestProblem::TurnedAway));
-        return;
+        return true;
     }
     let (listener, listening) = oneshot::channel();
     let (waits, mut hung_up) = oneshot::channel();
@@ -913,13 +931,18 @@ async fn send_request(connection: &Connection, outgoing: OutgoingRequest) {
         hang_up: HangUp { _waits: waits },
     }));
     let Ok(on_answer) = listening.await else {
-        return;
+        return false;
     };
     // Read only now: before, nobody had checked who is on the other side.
     tokio::select! {
         biased;
-        _ = &mut hung_up => {}
-        approval = read_answer(answer) => on_answer(approval),
+        _ = &mut hung_up => false,
+        approval = read_answer(answer) => {
+            let is_heard = approval.is_some();
+            // A broken connection counts as a rejection.
+            on_answer(approval.unwrap_or(JoinApproval::Rejected));
+            is_heard
+        }
     }
 }
 
@@ -940,14 +963,8 @@ async fn until_stale<T>(
     }
 }
 
-/// A broken connection counts as a rejection.
-async fn read_answer(mut answer: RecvStream) -> JoinApproval {
-    answer
-        .read_to_end(ANSWER_LIMIT)
-        .await
-        .ok()
-        .and_then(|bytes| decode(&bytes))
-        .unwrap_or(JoinApproval::Rejected)
+async fn read_answer(mut answer: RecvStream) -> Option<JoinApproval> {
+    decode(&answer.read_to_end(ANSWER_LIMIT).await.ok()?)
 }
 
 fn endpoint_key(secret: &HouseholdInvitationSecret) -> SecretKey {
@@ -1347,7 +1364,7 @@ mod tests {
     #[test]
     fn a_begun_answer_arrives_after_the_invitation_ran_out() {
         let (mut host, guest) = loopback_devices();
-        host.invitation_time = Duration::from_millis(1500);
+        host.invitation_time = Duration::from_secs(4);
         let secret = SecretProvider::draw_invitation_secret();
         let requests = open(&host, &secret, HELD);
         let joining = join(&guest, &secret, &joining_device("Laptop")).unwrap();
@@ -1355,7 +1372,7 @@ mod tests {
         assert_eq!(host.begin_answer(2), Err(NotReachable), "another one");
         assert_eq!(host.begin_answer(FIRST), Ok(()));
         assert_eq!(host.begin_answer(FIRST), Err(NotReachable), "only once");
-        let heard = joining.answers.recv_timeout(Duration::from_millis(2500));
+        let heard = joining.answers.recv_timeout(Duration::from_secs(5));
         assert_eq!(heard.err(), Some(mpsc::RecvTimeoutError::Timeout));
         let sent = host.send_join_approval(FIRST, &JoinApproval::Rejected);
         assert_eq!(sent, Ok(()));
@@ -1374,7 +1391,9 @@ mod tests {
         std::thread::sleep(Duration::from_millis(500));
         assert_eq!(host.begin_answer(FIRST), Err(NotReachable), "hung up");
 
-        host.invitation_time = Duration::from_millis(1500);
+        host.invitation_time = Duration::from_secs(4);
+        // Another address: the former rendezvous may still be ending.
+        let secret = SecretProvider::draw_invitation_secret();
         let requests = open_as(2, &host, &secret, HELD);
         let joining = join(&guest, &secret, &joining_device("Laptop")).unwrap();
         next(&requests);
@@ -1382,6 +1401,20 @@ mod tests {
         assert_eq!(host.begin_answer(2), Err(NotReachable), "too late");
         let sent = host.send_join_approval(2, &JoinApproval::Rejected);
         assert_eq!(sent, Err(NotReachable), "nobody is there to hear it");
+    }
+
+    /// It may have closed the connection for any reason.
+    #[test]
+    fn only_a_device_that_says_so_has_heard_the_answer() {
+        let (host, guest) = loopback_devices();
+        let secret = SecretProvider::draw_invitation_secret();
+        let requests = open(&host, &secret, HELD);
+        std::thread::scope(|scope| {
+            scope.spawn(|| send_raw(&guest, &secret, &joining_device("Laptop"), &raw_request()));
+            next(&requests);
+            let sent = host.send_join_approval(FIRST, &JoinApproval::Rejected);
+            assert_eq!(sent, Err(NotReachable));
+        });
     }
 
     /// The endpoint may be ready only after the invitation has ended.
@@ -1461,7 +1494,7 @@ mod tests {
             send.write_all(&message).await.unwrap();
             send.finish().unwrap();
             let _ = got.send(answer.read_to_end(ANSWER_LIMIT).await.unwrap());
-            connection.close(0u32.into(), b"done");
+            connection.close(HUNG_UP.into(), b"done");
             endpoint.close().await;
         });
         next(&answer)

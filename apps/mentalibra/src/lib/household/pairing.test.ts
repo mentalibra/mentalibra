@@ -1,13 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
-  findAdded,
   findAnswer,
   groupDigits,
   isNumberComplete,
   offerText,
   problemAfterJoin,
   qrPath,
-  type DeviceSummary,
 } from "./pairing";
 
 describe("problemAfterJoin", () => {
@@ -76,25 +74,5 @@ describe("qrPath", () => {
   it("draws the dark modules row by row", () => {
     const image = { size: 2, modules: [false, true, true, false] };
     expect(qrPath(image)).toBe("M1 0h1v1h-1zM0 1h1v1h-1z");
-  });
-});
-
-describe("findAdded", () => {
-  const device = (device_id: string, device_name: string): DeviceSummary => ({
-    device_id,
-    device_name,
-    member_id: "m",
-    member_name: "Robin",
-    is_this_device: false,
-    added_by: null,
-    added_at: { unix_millis: 0 },
-    joined_with_sheet_at: null,
-  });
-
-  it("tells the new device from an earlier one with the same name", () => {
-    const before = [device("a", "Laptop")];
-    const now = [...before, device("b", "Tablet"), device("c", "Laptop")];
-    expect(findAdded(before, now, "Laptop")).toBe(now[2]);
-    expect(findAdded(now, now, "Laptop")).toBeUndefined();
   });
 });

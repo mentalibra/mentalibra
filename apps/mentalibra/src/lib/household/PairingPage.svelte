@@ -8,11 +8,11 @@
   import JoinRequestView from "./JoinRequestView.svelte";
   import PageFrame from "./PageFrame.svelte";
   import {
-    findAdded,
     inviteOwnDevice,
     invitePerson,
     removeDevices,
     showDevices,
+    type AddedDevice,
     type DeviceSummary,
     type Invitation,
     type JoinRequestSummary,
@@ -85,23 +85,43 @@
   function showDecided(decided: DisputedRemoval[]) {
     disputed = decided;
     notice = "answerSaved";
+    refreshDevices();
+  }
+
+  function refreshDevices() {
     void showDevices().then((shown) => (devices = shown));
   }
 
+  const isCurrent = (asked: JoinRequestSummary) =>
+    asked.invitation_id === joinRequest.invitationId;
+
   /** A newer invitation may be open by now. Then its page stays as it is. */
   function finishInvitation(result: MessageKey, asked: JoinRequestSummary) {
-    if (asked.invitation_id === joinRequest.invitationId) {
+    if (isCurrent(asked)) {
       invitation = null;
       personName = "";
       notice = result;
     }
-    if (result === "requestOutdated") {
-      void showDevices().then((shown) => (devices = shown));
+    if (result === "requestOutdated") refreshDevices();
+  }
+
+  function showAdded(
+    result: MessageKey,
+    added: AddedDevice,
+    asked: JoinRequestSummary,
+  ) {
+    if (!isCurrent(asked)) {
+      refreshDevices();
+      return;
     }
+    addedId = added.device_id;
+    addedName = asked.device_name;
+    devices = added.devices;
+    finishInvitation(result, asked);
   }
 
   $effect(() => {
-    void showDevices().then((shown) => (devices = shown));
+    refreshDevices();
     void showDisputedRemovals().then((shown) => (disputed = shown));
   });
 </script>
@@ -157,13 +177,7 @@
     {#key joinRequest.waiting.request_id}
       <JoinRequestView
         request={joinRequest.waiting}
-        onconfirm={(result, confirmed, asked) => {
-          const added = findAdded(devices, confirmed, asked.device_name);
-          addedId = added?.device_id;
-          addedName = asked.device_name;
-          devices = confirmed;
-          finishInvitation(result, asked);
-        }}
+        onconfirm={showAdded}
         onreject={(asked) => finishInvitation("deviceTurnedAway", asked)}
         onfail={finishInvitation}
       />

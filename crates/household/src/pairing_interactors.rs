@@ -6,6 +6,7 @@ use mentalibra_core::{
     device_log::{EntryId, RemovalDecisions},
     household::{AreaDocument, DeviceId, DevicePublicKeys, JoinRequest},
     household_document_mapper::HouseholdDocumentMapper,
+    log_identifiers::LogIdentifiers,
     number_comparison::{ComparisonNonce, NoncePair, NumberComparison},
 };
 use mentalibra_store::{
@@ -37,7 +38,7 @@ use crate::{
     join_request_factory::JoinRequestFactory,
     join_rules::{JoinRules, JoiningAs},
     log_entry_factory::LogEntryFactory,
-    open_household_invitations::{NoneLeft, OpenHouseholdInvitations, TakeProblem},
+    open_household_invitations::{NoneLeft, OpenHouseholdInvitations, TakeProblem, WaitingJoin},
     pending_join_approval::{Outdated, PendingJoinApproval},
     private_area::PrivateArea,
     session::{OpenHousehold, Session},
@@ -85,10 +86,10 @@ pub struct ShownNumber {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", content = "value")]
 pub enum ConfirmOutcome {
-    Confirmed(Vec<DeviceSummary>),
+    Confirmed(AddedDevice),
     /// The device belongs to the household, but the answer did not reach it.
     /// If it does not show the household, somebody has to remove it here.
-    Unheard(Vec<DeviceSummary>),
+    Unheard(AddedDevice),
     /// The other device shows another number. Says how many tries are left.
     WrongNumber(u8),
     /// The device was turned away. A new code is needed.
@@ -102,6 +103,14 @@ pub enum ConfirmOutcome {
     /// This request does not wait any more: it was decided already, or a new
     /// invitation replaced it. Nothing was changed.
     Outdated,
+}
+
+/// The device that was let in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AddedDevice {
+    pub device_id: String,
+    /// All devices of the household by now.
+    pub devices: Vec<DeviceSummary>,
 }
 
 /// What the other device decided about this one.
@@ -419,7 +428,7 @@ impl PairingInteractors {
                 }
             });
         }
-        let waiting = match invitations.take_request(request_id, now) {
+        let waiting = match invitations.take_request(request_id, ClockProvider::read_clock()) {
             Ok(waiting) => waiting,
             Err(problem) => return Ok(self.end_request(problem)),
         };
@@ -429,8 +438,8 @@ impl PairingInteractors {
             return Ok(ConfirmOutcome::Outdated);
         }
         match self.invited_device.add(&waiting, private_area) {
-            Ok(Welcome::Heard) => Ok(ConfirmOutcome::Confirmed(self.show_devices())),
-            Ok(Welcome::Unheard) => Ok(ConfirmOutcome::Unheard(self.show_devices())),
+            Ok(Welcome::Heard) => Ok(ConfirmOutcome::Confirmed(self.show_added(&waiting))),
+            Ok(Welcome::Unheard) => Ok(ConfirmOutcome::Unheard(self.show_added(&waiting))),
             Err(problem) => {
                 self.turn_away(waiting.invitation_id);
                 match problem {
@@ -512,6 +521,14 @@ impl PairingInteractors {
     fn invite(&self, purpose: HouseholdInvitationPurpose) -> ShareableHouseholdInvitation {
         self.household_invitations
             .create(purpose, self.invitation_listener())
+    }
+
+    fn show_added(&self, waiting: &WaitingJoin) -> AddedDevice {
+        let endpoint_key = &waiting.request.public_keys.endpoint;
+        AddedDevice {
+            device_id: LogIdentifiers::device_id(endpoint_key).to_string(),
+            devices: self.show_devices(),
+        }
     }
 
     fn end_request(&self, problem: TakeProblem) -> ConfirmOutcome {
@@ -838,9 +855,10 @@ mod tests {
             .page
             .confirm_join(asked.request_id, &guest.number())
             .unwrap();
-        let ConfirmOutcome::Confirmed(shown) = outcome else {
+        let ConfirmOutcome::Confirmed(added) = outcome else {
             panic!("{outcome:?}");
         };
+        let shown = added.devices;
         assert_eq!(shown.len(), 2);
         assert!(shown.iter().all(|d| d.member_name == draft().member_name));
 
@@ -849,6 +867,7 @@ mod tests {
         let household = HouseholdDocumentMapper::read_household(&approved.documents);
         let endpoint = approved.device_secrets.public_keys().endpoint;
         assert_eq!(approved.device_id, LogIdentifiers::device_id(&endpoint));
+        assert_eq!(added.device_id, approved.device_id.to_string());
         let access = &approved.known_devices.access;
         let found = HouseholdDevices::find_active(access, approved.device_id).unwrap();
         assert_eq!(found.member_id, approved.member_id);
@@ -1536,7 +1555,9 @@ mod tests {
         assert_eq!(confirm(""), ConfirmOutcome::WrongNumber(1));
         assert_eq!(host.page.show_devices().len(), 1);
         let grouped = format!("{} {}", &number[..3], &number[3..]);
-        assert!(matches!(confirm(&grouped), ConfirmOutcome::Confirmed(shown) if shown.len() == 2));
+        assert!(
+            matches!(confirm(&grouped), ConfirmOutcome::Confirmed(added) if added.devices.len() == 2)
+        );
         guest.finish();
     }
 
@@ -1782,7 +1803,10 @@ mod tests {
             guest.page.cancel_joining();
             std::thread::sleep(Duration::from_millis(500));
         });
-        assert_eq!(outcome, ConfirmOutcome::Unheard(host.page.show_devices()));
+        let ConfirmOutcome::Unheard(added) = outcome else {
+            panic!("{outcome:?}");
+        };
+        assert_eq!(added.devices, host.page.show_devices());
         assert_eq!(host.page.show_devices().len(), 2);
     }
 

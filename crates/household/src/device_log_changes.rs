@@ -70,12 +70,13 @@ impl DeviceLogChanges {
     /// If no household is held yet.
     pub fn write(&self, changes: Vec<LogChange>) -> Result<(), LogProblem> {
         let _saving = self.session.wait_for_saving();
+        let known = self.session.read_known_devices();
         let KnownDevices {
             log,
             decisions,
             access,
             ..
-        } = self.session.read_known_devices();
+        } = known.clone();
         let keyring = self.session.read_locked_keyring();
         let all_possible = changes
             .iter()
@@ -92,7 +93,18 @@ impl DeviceLogChanges {
             .map_err(|_| LogProblem::Unavailable)?;
         let log = DeviceLogMerge::add(log, entries);
         let access = DeviceLogRules::decide_access(&log, &decisions);
-        let is_saved = self.save(&log)?;
+        let is_saved = match self.save(&log) {
+            Ok(is_saved) => is_saved,
+            Err(error) => {
+                // Nobody knows what the file holds now. The next sync writes
+                // what counts here, so that a restart changes nothing.
+                self.session.install_known_devices(KnownDevices {
+                    is_saved: false,
+                    ..known
+                });
+                return Err(error.into());
+            }
+        };
         self.session.install_known_devices(KnownDevices {
             log,
             decisions,
@@ -298,9 +310,12 @@ mod tests {
         fs::create_dir(&file).unwrap();
         let written = changes.write(vec![addition.clone()]);
         assert!(matches!(written, Err(LogProblem::Save(_))));
-        assert_eq!(session.read_known_devices(), before);
+        let known = session.read_known_devices();
+        assert_eq!((&known.log, &known.access), (&before.log, &before.access));
 
         fs::remove_dir(&file).unwrap();
+        changes.receive(Vec::new()).unwrap();
+        assert_eq!(known_after_a_restart(&device), before, "written again");
         changes.write(vec![addition]).unwrap();
         assert_eq!(known_after_a_restart(&device), session.read_known_devices());
     }
