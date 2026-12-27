@@ -1454,6 +1454,32 @@ mod tests {
         assert_eq!(host.open_members(), 1, "no person without a device");
     }
 
+    /// The log was replaced, but its folder cannot be read to make that safe.
+    /// Whoever counts after a restart must not hear a rejection.
+    #[cfg(unix)]
+    #[test]
+    fn a_device_that_was_logged_despite_an_error_is_let_in() {
+        use std::{fs, os::unix::fs::PermissionsExt};
+
+        let (host, guest) = pages();
+        let code = host.page.invite_person("Robin").invitation_code;
+        guest.ask(&code, "Laptop");
+        let asked = next(&host.requests);
+        let folder = host.device.folder.path();
+        let readable = fs::metadata(folder).unwrap().permissions();
+        fs::set_permissions(folder, fs::Permissions::from_mode(0o300)).unwrap();
+        let outcome = host.page.confirm_join(asked.request_id, &guest.number());
+        fs::set_permissions(folder, readable).unwrap();
+        assert!(matches!(outcome, Ok(ConfirmOutcome::Confirmed(_))));
+        let device_id = guest.approved().device_id;
+
+        let restarted = Session::default();
+        host.device.launch_app(&restarted).start();
+        let access = restarted.read_known_devices().access;
+        assert!(HouseholdDevices::find_active(&access, device_id).is_some());
+        assert_eq!(host.saved_household().members.len(), 2);
+    }
+
     #[test]
     fn a_request_without_consent_is_refused() {
         let open = OpenHouseholdInvitations::default();

@@ -2,7 +2,9 @@
 //! one.
 
 use mentalibra_core::{
-    device_log::{HouseholdAccess, LogChange, RemovalDecisions, SignedEntry, VerifiedEntry},
+    device_log::{
+        DeviceLog, HouseholdAccess, LogChange, RemovalDecisions, SignedEntry, VerifiedEntry,
+    },
     device_log_merge::DeviceLogMerge,
     device_log_rules::DeviceLogRules,
     disputed_removals::DisputedRemovals,
@@ -90,14 +92,25 @@ impl DeviceLogChanges {
             .map_err(|_| LogProblem::Unavailable)?;
         let log = DeviceLogMerge::add(log, entries);
         let access = DeviceLogRules::decide_access(&log, &decisions);
-        self.store.save_log(&log)?;
+        let is_saved = self.save(&log)?;
         self.session.install_known_devices(KnownDevices {
             log,
             decisions,
             access,
-            is_saved: true,
+            is_saved,
         });
         Ok(())
+    }
+
+    /// A write can fail after the file was replaced. The entries count after a
+    /// restart then, so they count now as well. Returns whether the log is
+    /// safe on the disk; if not, it is saved again with the next change.
+    fn save(&self, log: &DeviceLog) -> Result<bool, SaveError> {
+        match self.store.save_log(log) {
+            Ok(()) => Ok(true),
+            Err(_) if self.store.load_log().as_ref() == Ok(log) => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 
     /// Adds what another device sent, as far as it is valid. Whatever it says
@@ -216,6 +229,32 @@ mod tests {
         let again = changes.write(vec![addition]);
         assert!(matches!(again, Err(LogProblem::Unavailable)), "known");
         assert_eq!(session.read_known_devices(), known);
+    }
+
+    /// The folder can be written to but not read, so making the new name safe
+    /// fails after the file was replaced. Does nothing special as root.
+    #[cfg(unix)]
+    #[test]
+    fn a_change_that_was_saved_despite_an_error_counts() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (device, session, changes) = founded();
+        let folder = device.folder.path();
+        let secrets = SecretProvider::draw_device_secrets();
+        let addition = adding(&session, &secrets, secrets.public_keys().sealing);
+        let readable = fs::metadata(folder).unwrap().permissions();
+        fs::set_permissions(folder, fs::Permissions::from_mode(0o300)).unwrap();
+        let is_root = fs::read_dir(folder).is_ok();
+        let written = changes.write(vec![addition]);
+        fs::set_permissions(folder, readable).unwrap();
+        assert!(written.is_ok(), "{written:?}");
+        let known = session.read_known_devices();
+        assert_eq!(known.is_saved, is_root);
+        assert_eq!(known.access.devices.len(), 2);
+        assert_eq!(known_after_a_restart(&device).access, known.access);
+
+        changes.receive(Vec::new()).unwrap();
+        assert!(session.read_known_devices().is_saved, "saved again");
     }
 
     #[test]
