@@ -3,10 +3,12 @@
 use std::sync::Arc;
 
 use mentalibra_core::{
-    device_log::Ownership, household::AreaDocument,
-    household_document_mapper::HouseholdDocumentMapper, log_identifiers::LogIdentifiers,
+    device_log::Ownership,
+    household::{Member, MemberId},
+    household_document_mapper::HouseholdDocumentMapper,
+    log_identifiers::LogIdentifiers,
 };
-use mentalibra_store::{keys::KeyedArea, save_error::SaveError};
+use mentalibra_store::keys::KeyedArea;
 use mentalibra_sync::rendezvous_provider::RendezvousProvider;
 
 use crate::{
@@ -75,17 +77,11 @@ impl InvitedDevice {
         // and nothing after that may fail and turn it away.
         let saved = member
             .as_ref()
-            .map_or(Ok(()), |member| {
-                self.change_family_area(|area| HouseholdDocumentMapper::write_member(area, member))
-            })
-            .map_err(LogProblem::Save)
+            .map_or(Ok(()), |member| self.save_member(member))
             .and_then(|()| self.device_log_changes.write(vec![addition]));
         if let Err(problem) = saved {
             if let Some(member) = member {
-                // A person without a device would only be a name too many.
-                drop(self.change_family_area(|area| {
-                    HouseholdDocumentMapper::remove_member(area, member.member_id)
-                }));
+                self.take_member_back(member.member_id);
             }
             return Err(problem);
         }
@@ -106,12 +102,24 @@ impl InvitedDevice {
         Ok(())
     }
 
-    fn change_family_area(
-        &self,
-        change: impl FnOnce(AreaDocument) -> AreaDocument,
-    ) -> Result<(), SaveError> {
+    /// Does not ask for a sync yet: the others hear of the person once the
+    /// device is in the log.
+    fn save_member(&self, member: &Member) -> Result<(), LogProblem> {
+        let is_saved = self.area_changes.save_quietly(|open| {
+            let mut area = open.into_family_area();
+            area.document = HouseholdDocumentMapper::write_member(area.document, member);
+            Some(vec![area])
+        })?;
+        is_saved.then_some(()).ok_or(LogProblem::Unavailable)
+    }
+
+    /// A person without a device would only be a name too many. If this cannot
+    /// be saved now, it is saved with the next change.
+    fn take_member_back(&self, member_id: MemberId) {
         let mut area = self.session.read_open_household().into_family_area();
-        area.document = change(area.document);
-        self.area_changes.commit(area)
+        area.document = HouseholdDocumentMapper::remove_member(area.document, member_id);
+        if let Err(error) = self.area_changes.commit(area) {
+            tracing::warn!("the person is not taken back on the disk yet: {error}");
+        }
     }
 }
