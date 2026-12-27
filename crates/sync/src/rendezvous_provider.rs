@@ -69,10 +69,10 @@ const DELIVERY_TIME: Duration = Duration::from_secs(60);
 
 /// How long somebody may think about an offer: as long as an invitation is
 /// valid.
+const OFFER_TIME: Duration = Duration::from_secs(10 * 60);
 /// How long an invitation can be used, with a minute to spare: whether it is
 /// still valid is decided elsewhere, and what was decided in time must arrive.
 const INVITATION_TIME: Duration = Duration::from_secs(11 * 60);
-const OFFER_TIME: Duration = Duration::from_secs(10 * 60);
 
 /// Raise the number whenever the recovery messages change.
 const RECOVERY_ALPN: &[u8] = b"mentalibra/recovery/2";
@@ -1276,6 +1276,12 @@ mod tests {
             let _hang_up = held.await_answer(move |answer| sender.send(answer).unwrap());
             assert!(matches!(next(&answers), JoinApproval::Rejected));
         });
+    }
+
+    #[test]
+    fn whoever_answers_in_time_still_reaches_the_other_device() {
+        let spare = INVITATION_TIME.saturating_sub(OFFER_TIME);
+        assert_eq!(spare, Duration::from_secs(60));
     }
 
     #[test]
