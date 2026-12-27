@@ -7,8 +7,8 @@ use std::{
 };
 
 use mentalibra_core::{
-    household::{JobId, Timestamp},
-    job::{Job, JobTrigger},
+    household::{AreaId, JobId, Timestamp},
+    job::{DueJob, JobTrigger},
 };
 
 /// Shorter than the pause after a failure, which must not be missed.
@@ -19,7 +19,7 @@ const SHORTEST_PAUSE: Duration = Duration::from_mins(10);
 /// late, or that its plan makes no sense, and would take turns without end.
 #[derive(Debug, Default)]
 pub struct RecentRuns {
-    runs: Mutex<BTreeMap<JobId, RecentRun>>,
+    runs: Mutex<BTreeMap<(AreaId, JobId), RecentRun>>,
 }
 
 #[derive(Debug)]
@@ -31,24 +31,25 @@ struct RecentRun {
 
 impl RecentRuns {
     /// Whatever became of it.
-    pub fn add(&self, job: &Job, now: Instant) {
+    pub fn add(&self, DueJob { job, area_id }: &DueJob, now: Instant) {
         let run = RecentRun {
             began_at: now,
             planned_for: job.next_run_at,
         };
         let mut runs = self.runs.lock().unwrap_or_else(PoisonError::into_inner);
-        runs.insert(job.job_id, run);
+        runs.insert((*area_id, job.job_id), run);
     }
 
     /// Whether the job is up again too soon. Not if somebody waits for it, or
     /// has planned it anew because of a change.
-    pub fn is_too_soon(&self, job: &Job, trigger: JobTrigger, now: Instant) -> bool {
+    pub fn is_too_soon(&self, due: &DueJob, trigger: JobTrigger, now: Instant) -> bool {
+        let job = &due.job;
         if trigger == JobTrigger::Requested(job.job_id) {
             return false;
         }
         let planned_by_result = job.last_run.as_ref().map(|run| run.next_run_at);
         let runs = self.runs.lock().unwrap_or_else(PoisonError::into_inner);
-        runs.get(&job.job_id).is_some_and(|last| {
+        runs.get(&(due.area_id, job.job_id)).is_some_and(|last| {
             let is_known =
                 [Some(last.planned_for), planned_by_result].contains(&Some(job.next_run_at));
             is_known && now.saturating_duration_since(last.began_at) < SHORTEST_PAUSE
@@ -60,7 +61,7 @@ impl RecentRuns {
 mod tests {
     use mentalibra_core::{
         household::{DeviceId, Timestamp},
-        job::{JobKind, JobOutcome, JobResult},
+        job::{Job, JobKind, JobOutcome, JobResult},
     };
 
     use super::*;
@@ -89,12 +90,21 @@ mod tests {
     fn a_job_has_a_pause_unless_somebody_waits() {
         let runs = RecentRuns::default();
         let start = Instant::now();
+        let in_area = |job: &Job, area| DueJob {
+            job: job.clone(),
+            area_id: AreaId::from_bytes([area; 16]),
+        };
         let is_too_soon = |job: &Job, trigger, after| {
-            runs.is_too_soon(job, trigger, start + Duration::from_mins(after))
+            runs.is_too_soon(
+                &in_area(job, 1),
+                trigger,
+                start + Duration::from_mins(after),
+            )
         };
         let synced = JobTrigger::Synced;
         assert!(!is_too_soon(&job(1), synced, 0));
-        runs.add(&job(1), start);
+        runs.add(&in_area(&job(1), 1), start);
+        assert!(!runs.is_too_soon(&in_area(&job(1), 2), synced, start));
         assert!(is_too_soon(&job(1), synced, 0));
         assert!(is_too_soon(
             &job(1),
@@ -115,7 +125,7 @@ mod tests {
             last_run: None,
             ..job(3)
         };
-        runs.add(&never_done, start);
+        runs.add(&in_area(&never_done, 1), start);
         assert!(is_too_soon(&never_done, synced, 9));
         let changed = Job {
             next_run_at: Timestamp { unix_millis: 1 },

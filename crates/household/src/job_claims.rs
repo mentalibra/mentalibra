@@ -17,9 +17,9 @@ use crate::{
     session::Session,
 };
 
-/// Half of the time a claim lasts. Many slow devices must not use up all of
-/// it before the work begins.
-const SYNC_TIME: Duration = Duration::from_mins(5);
+/// Many slow devices must not use up the claim before the work begins. The
+/// last call may take four more minutes, which leaves enough of the ten.
+const SYNC_TIME: Duration = Duration::from_mins(3);
 
 /// Claims jobs for this device and releases them again.
 #[derive(Debug)]

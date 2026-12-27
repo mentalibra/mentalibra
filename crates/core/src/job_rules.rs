@@ -67,18 +67,15 @@ impl JobRules {
 
     /// Whether the job is still as it was when this device chose it, and free.
     pub fn is_free(current: &Job, chosen: &Job, device_id: DeviceId, now: Timestamp) -> bool {
-        current.last_run == chosen.last_run
-            && current.next_run_at == chosen.next_run_at
-            && !is_claimed_by_other(current, device_id, now)
+        is_unchanged(current, chosen) && !is_claimed_by_other(current, device_id, now)
     }
 
     /// Whether this claim is the one that counts. A device that took too long
     /// has lost it, and so has one whose job was finished by another one or
-    /// planned anew.
+    /// changed.
     pub fn is_won(current: &Job, chosen: &Job, claim: &JobClaim, now: Timestamp) -> bool {
         current.claim.as_ref() == Some(claim)
-            && current.last_run == chosen.last_run
-            && current.next_run_at == chosen.next_run_at
+            && is_unchanged(current, chosen)
             && is_valid(claim, now)
     }
 
@@ -175,6 +172,15 @@ fn find_turn(
     } else {
         SUBSTITUTE_PAUSE
     }
+}
+
+/// Whoever claims it does not change the job.
+fn is_unchanged(current: &Job, chosen: &Job) -> bool {
+    let without_claim = |job: &Job| Job {
+        claim: None,
+        ..job.clone()
+    };
+    without_claim(current) == without_claim(chosen)
 }
 
 fn can_do(status: &DeviceStatus, job: &Job) -> bool {
@@ -476,6 +482,8 @@ mod tests {
         assert!(is_free(&change(|job| job.claim = Some(claim(1, NOON)))));
         assert!(!is_free(&change(|job| job.last_run = None)));
         assert!(!is_free(&change(|job| job.next_run_at = after_noon(1))));
+        assert!(!is_free(&change(|job| job.every_minutes += 1)));
+        assert!(!is_free(&change(|job| job.kind = JobKind::Unknown)));
     }
 
     #[test]
@@ -496,6 +504,11 @@ mod tests {
             ..claimed.clone()
         };
         assert!(!is_won(&planned_anew, NOON));
+        let needs_more = Job {
+            needs: vec![DeviceCapability::MainsPower],
+            ..claimed.clone()
+        };
+        assert!(!is_won(&needs_more, NOON));
         for other in [claim(2, NOON), claim(1, moved(NOON, 1))] {
             let current = Job {
                 claim: Some(other),

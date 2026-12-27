@@ -87,11 +87,11 @@ impl JobInteractors {
         let looked_at = Instant::now();
         let mut due_jobs = self.jobs.list_due(trigger, &status, now);
         // Before the limit: jobs that rest must not keep the others waiting.
-        due_jobs.retain(|due| !self.recent_runs.is_too_soon(&due.job, trigger, looked_at));
+        due_jobs.retain(|due| !self.recent_runs.is_too_soon(due, trigger, looked_at));
         for due in due_jobs.into_iter().take(JOBS_PER_RUN) {
             // Also if it comes to nothing: a claim that is lost again and
             // again must not keep this device busy.
-            self.recent_runs.add(&due.job, Instant::now());
+            self.recent_runs.add(&due, Instant::now());
             has_results |= self.execution.run(&due);
         }
         if has_results {
@@ -133,13 +133,13 @@ mod tests {
         event_draft::{EventEntry, EventVisibility},
         feed::Feed,
         household::{EventId, FeedId, Timestamp},
-        job::{BackgroundRow, BackgroundState, JobOutcome},
+        job::{BackgroundRow, BackgroundState, DueJob, JobEntry, JobOutcome},
         job_document_mapper::JobDocumentMapper,
         server_problem::ServerProblem,
     };
     use mentalibra_dav::web_file_provider::test_data::MemoryFiles;
     use mentalibra_store::keys::KeyedArea;
-    use mentalibra_sync::sync_peer_provider::test_data::loopback_peers;
+    use mentalibra_sync::sync_peer_provider::test_data::{loopback_peers, try_for_a_while};
 
     use super::*;
     use crate::{
@@ -384,8 +384,9 @@ mod tests {
             jobs.filter(|entry| entry.job.last_run.is_some()).count()
         };
         let jobs = jobs(&home, files);
-        for entry in list().iter().take(20) {
-            jobs.recent_runs.add(&entry.job, Instant::now());
+        for JobEntry { job, area_id } in list().into_iter().take(20) {
+            jobs.recent_runs
+                .add(&DueJob { job, area_id }, Instant::now());
         }
         for expected in [20, 25, 25] {
             jobs.run_due_jobs(JobTrigger::Scheduled);
@@ -423,7 +424,8 @@ mod tests {
         phone.sync_until(|| laptop.session.is_open() && has_feed(&laptop));
 
         jobs(&laptop, files.clone()).run_due_jobs(JobTrigger::Synced);
-        laptop.sync_until(|| list_titles(&phone) == ["Training"]);
+        // The others hear of it at once.
+        try_for_a_while(|| (list_titles(&phone) == ["Training"]).then_some(())).unwrap();
         put(&files, &["Match"]);
         jobs(&phone, files.clone()).run_due_jobs(JobTrigger::Started);
         assert_eq!(list_titles(&phone), ["Training"]);
