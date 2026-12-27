@@ -14,6 +14,9 @@ const framed: Record<FramedPageName, true> = {
   vault: true,
   pairing: true,
   newSheet: true,
+  feeds: true,
+  background: true,
+  wake: true,
 };
 const framedNames = Object.keys(framed) as FramedPageName[];
 
@@ -47,7 +50,13 @@ describe("pageBefore", () => {
   });
 
   it("has nowhere to go while setting up or unlocking", () => {
-    const names: Page["name"][] = ["setup", "unlock", "join", "recoverySheet"];
+    const names: Page["name"][] = [
+      "setup",
+      "unlock",
+      "join",
+      "recoverySheet",
+      "wakeStep",
+    ];
     for (const name of names) expect(pageBefore(name)).toBeNull();
   });
 });

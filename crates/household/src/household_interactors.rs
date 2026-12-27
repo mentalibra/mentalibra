@@ -216,12 +216,12 @@ mod tests {
     }
 
     #[test]
-    fn nothing_about_a_child_is_in_the_private_area() {
+    fn nothing_about_a_child_is_in_a_personal_area() {
         let (_device, session, interactors) = founded();
         let draft = person_draft("Mia", Some(date(2019, 5, 4)));
         interactors.add_cared_for_person(&draft).unwrap();
         let open = session.read_open_household();
-        assert_eq!(open.documents.len(), 2);
+        assert!(session.is_private_area_open());
         let family = open.keyring.family_key.area_id;
         for area in open.documents {
             let holds_person = area

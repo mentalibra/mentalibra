@@ -1,9 +1,15 @@
 //! Decides when the devices sync.
 
 use std::{
-    sync::mpsc::{self, Receiver, RecvTimeoutError, Sender},
+    collections::BTreeSet,
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        mpsc::{self, Receiver, RecvTimeoutError, Sender},
+    },
     time::{Duration, Instant},
 };
+
+use mentalibra_core::household::AreaId;
 
 /// Why the devices sync now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,6 +45,7 @@ impl Default for SyncPauses {
 #[derive(Debug, Clone)]
 pub struct SyncQueue {
     senders: Vec<Sender<SyncTrigger>>,
+    changed_areas: Arc<Mutex<BTreeSet<AreaId>>>,
 }
 
 /// The other end of a [`SyncQueue`], for a single thread.
@@ -52,6 +59,7 @@ impl SyncQueue {
     pub fn new(pauses: SyncPauses) -> (Self, SyncRequests) {
         let mut queue = Self {
             senders: Vec::new(),
+            changed_areas: Arc::default(),
         };
         let requests = queue.listen(pauses);
         (queue, requests)
@@ -71,6 +79,26 @@ impl SyncQueue {
             // Nobody listens any more while the app ends.
             let _ = sender.send(trigger);
         }
+    }
+}
+
+impl SyncQueue {
+    /// Asks for a sync because this device has changed the area. Call it once
+    /// the change is in the session.
+    pub fn add_change(&self, area_id: AreaId) {
+        self.changed_areas().insert(area_id);
+        self.add(SyncTrigger::Changed);
+    }
+
+    /// The areas this device has changed since somebody last asked. Whatever
+    /// is synced afterwards has these changes.
+    pub fn take_changed_areas(&self) -> BTreeSet<AreaId> {
+        std::mem::take(&mut *self.changed_areas())
+    }
+
+    fn changed_areas(&self) -> MutexGuard<'_, BTreeSet<AreaId>> {
+        let areas = self.changed_areas.lock();
+        areas.unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -116,6 +144,18 @@ mod tests {
         let pauses = SyncPauses::default();
         assert_eq!(pauses.after_change, Duration::from_millis(2_000));
         assert_eq!(pauses.without_trigger, Duration::from_secs(900));
+    }
+
+    #[test]
+    fn changed_areas_are_told_once() {
+        let (queue, requests) = queue(Duration::ZERO, LONG);
+        let areas = [1, 2].map(|number| AreaId::from_bytes([number; 16]));
+        for area_id in [areas[1], areas[0], areas[1]] {
+            queue.clone().add_change(area_id);
+        }
+        assert_eq!(requests.wait_for_next(), Some(SyncTrigger::Changed));
+        assert_eq!(queue.take_changed_areas(), BTreeSet::from(areas));
+        assert_eq!(queue.take_changed_areas(), BTreeSet::new());
     }
 
     #[test]

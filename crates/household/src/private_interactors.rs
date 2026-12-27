@@ -12,6 +12,7 @@ use mentalibra_store::{
 use serde::Serialize;
 
 use crate::{
+    background_area::BackgroundArea,
     personal_key::{PersonalKey, PinCheck},
     session::Session,
 };
@@ -31,6 +32,7 @@ pub enum OpenPrivateOutcome {
 #[derive(Debug)]
 pub struct PrivateInteractors {
     personal_key: PersonalKey,
+    background_area: BackgroundArea,
     areas: AreaStore,
     session: Session,
 }
@@ -39,9 +41,11 @@ impl PrivateInteractors {
     pub fn new(folder: &Path, keystore: KeystoreProvider, session: Session) -> Self {
         let files = HouseholdFileProvider::new(folder);
         let keyrings = KeyringStore::new(files.clone(), KeyringProtector::new(keystore));
+        let areas = AreaStore::new(files);
         Self {
-            personal_key: PersonalKey::new(keyrings, session.clone()),
-            areas: AreaStore::new(files),
+            personal_key: PersonalKey::new(keyrings.clone(), session.clone()),
+            background_area: BackgroundArea::new(keyrings, areas.clone(), session.clone()),
+            areas,
             session,
         }
     }
@@ -60,6 +64,8 @@ impl PrivateInteractors {
             Ok(document) => document,
             Err(problem) => return Ok(OpenPrivateOutcome::Unreadable(problem)),
         };
+        let _saving = self.session.wait_for_saving();
+        self.background_area.prepare(&key);
         self.session.open_private_area(KeyedArea { document, key });
         Ok(OpenPrivateOutcome::Opened)
     }
@@ -99,7 +105,17 @@ mod tests {
     fn open_area_ids(session: &Session) -> Vec<AreaId> {
         let open = session.read_open_household();
         assert_eq!(open.area_keys.len(), open.documents.len());
-        open.documents.iter().map(|area| area.area_id).collect()
+        let mut ids: Vec<_> = open.documents.iter().map(|area| area.area_id).collect();
+        ids.sort();
+        ids
+    }
+
+    /// The family area and the background area.
+    fn kept_area_ids(session: &Session) -> Vec<AreaId> {
+        let background = session.read_locked_keyring().background.unwrap();
+        let mut ids = vec![family_area_id(session), background.area_key.area_id];
+        ids.sort();
+        ids
     }
 
     fn family_area_id(session: &Session) -> AreaId {
@@ -107,18 +123,18 @@ mod tests {
     }
 
     #[test]
-    fn locking_keeps_only_the_family_area() {
+    fn locking_keeps_what_needs_no_pin() {
         let (device, session) = founded();
-        assert_eq!(open_area_ids(&session).len(), 2);
+        assert_eq!(open_area_ids(&session).len(), 3);
 
         device.private_interactors(&session).lock_private_area();
-        assert_eq!(open_area_ids(&session), [family_area_id(&session)]);
+        assert_eq!(open_area_ids(&session), kept_area_ids(&session));
         assert!(session.is_open());
         assert!(!session.is_private_area_open());
 
         // A second lock, for example by the timer, does not harm.
         device.private_interactors(&session).lock_private_area();
-        assert_eq!(open_area_ids(&session).len(), 1);
+        assert_eq!(open_area_ids(&session), kept_area_ids(&session));
     }
 
     #[test]

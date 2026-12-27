@@ -8,7 +8,7 @@ use jiff::{
 };
 
 use crate::{
-    event::{CalendarEntry, CalendarSubject},
+    event::{CalendarEntry, CalendarSubject, EventSource},
     event_draft::EventVisibility,
     household::{MemberId, Timestamp},
     local_time::LocalTime,
@@ -133,7 +133,11 @@ impl Clock<'_> {
         };
         let event = &occurrence.entry.event;
         let is_shared = occurrence.entry.visibility == EventVisibility::Shared;
-        if !is_shared || !self.concerns_me(&event.person_ids) {
+        let is_wanted = match event.source {
+            EventSource::Feed(feed_id) => self.sources.reminding_feeds.contains(&feed_id),
+            EventSource::Mentalibra | EventSource::Unknown => true,
+        };
+        if !is_shared || !is_wanted || !self.concerns_me(&event.person_ids) {
             return None;
         }
         let begins = to_timestamp(entry.first_day, entry.hours?.start, self.time_zone)?;
@@ -213,7 +217,7 @@ impl Clock<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::reminder::test_data::*;
+    use crate::{household::FeedId, reminder::test_data::*};
 
     fn list(sources: &ReminderSources) -> Vec<PlannedReminder> {
         PlannedReminders::list(sources, &local(TODAY, 6, 0))
@@ -312,6 +316,23 @@ mod tests {
             };
             assert_eq!(!list(&sources).is_empty(), is_reminded);
         }
+    }
+
+    #[test]
+    fn a_feed_reminds_only_if_somebody_wants_it() {
+        let feed_id = FeedId::from_bytes([5; 16]);
+        let entry = event("Match", TODAY, Some((clock(16, 0), clock(17, 0))));
+        let entry = with_event(entry, |entry| {
+            entry.event.source = EventSource::Feed(feed_id);
+        });
+        let mut sources = ReminderSources {
+            entries: vec![entry],
+            reminding_feeds: BTreeSet::from([FeedId::from_bytes([6; 16])]),
+            ..nothing()
+        };
+        assert_eq!(list(&sources), []);
+        sources.reminding_feeds.insert(feed_id);
+        assert_eq!(list(&sources).len(), 1);
     }
 
     #[test]

@@ -64,3 +64,15 @@ Layered, every layer optional except the first two:
 - Without a distributor, changes from others arrive within minutes rather
   than seconds; reminders are unaffected.
 - Wake signals can be rate-limited and bundled per device to save battery.
+
+## How it is built (M3)
+
+- Each phone keeps its address in the family area and signs it with its device
+  key. Other devices use only an address that the phone itself has signed,
+  and never go back to an older one.
+- After a sync, a device wakes every phone that could not be reached and lacks
+  one of its changes. Changes in a personal area wake only the person's own
+  phones.
+- A phone gets at most one signal a minute from each device, and answers with
+  at most two syncs a minute, no matter how many arrive.
+- Signals go only to public addresses over HTTPS, without following redirects.

@@ -27,6 +27,7 @@ export type StoreProblem = {
     | "DeviceLogMissing"
     | "DeviceLogDamaged"
     | "AreaDamaged"
+    | "AreaUnreadable"
     | "UnknownFormat";
 };
 
@@ -54,6 +55,7 @@ export type Page =
   | { name: "unlock" }
   | { name: "storageProblem"; problem: StoreProblem }
   | { name: "recoverySheet"; household: HouseholdSummary }
+  | { name: "wakeStep"; household: HouseholdSummary }
   | { name: FramedPageName; household: HouseholdSummary };
 
 export const startApp = () => invoke<StartOutcome>("start_app");

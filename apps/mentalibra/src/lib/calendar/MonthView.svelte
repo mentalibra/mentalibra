@@ -3,6 +3,7 @@
   import { weekdayNames } from "#lib/tasks/rhythm.ts";
   import {
     formatDay,
+    titleOf,
     type CalendarRow,
     type CalendarSummary,
   } from "./calendar.ts";
@@ -22,8 +23,14 @@
 
   const nameOf = ({ subject }: CalendarRow) =>
     subject.kind === "Event"
-      ? subject.value.draft.title
+      ? titleOf(locale, subject.value)
       : t(locale, "busyShort");
+
+  /** What there is to do comes first. */
+  const inOrder = (rows: CalendarRow[]) => [
+    ...rows.filter((row) => !row.is_notice),
+    ...rows.filter((row) => row.is_notice),
+  ];
 
   const countText = (count: number) =>
     count === 0
@@ -48,8 +55,11 @@
       onclick={() => onopen(date)}
     >
       <span class="day">{Number(date.slice(8))}</span>
-      {#each rows.slice(0, rows.length > ROWS ? ROWS - 1 : ROWS) as row, index (index)}
-        <span class="row" class:busy={row.subject.kind === "Busy"}>
+      {#each inOrder(rows).slice(0, rows.length > ROWS ? ROWS - 1 : ROWS) as row, index (index)}
+        <span
+          class="row"
+          class:busy={row.subject.kind === "Busy" || row.is_notice}
+        >
           {nameOf(row)}
         </span>
       {/each}

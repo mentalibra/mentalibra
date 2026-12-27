@@ -10,10 +10,10 @@ use crate::{
     area_schema as schema,
     document_fields::values,
     entry_fields::{EntryFields, Fields},
-    event::{Event, EventRecurrence, EventTime},
+    event::{Event, EventContent, EventRecurrence, EventSource, EventTime},
     event_draft::{EventEntry, EventVisibility},
     event_time_codec::{EventTimeCodec, from_json, to_json},
-    household::{AreaDocument, BusyId, EventId, MemberId, Timestamp},
+    household::{AreaDocument, BusyId, EventId, FeedId, MemberId, Timestamp},
     visibility::Visibility,
 };
 
@@ -29,6 +29,28 @@ const PRIVATE: &str = "private";
 #[derive(Serialize, Deserialize)]
 struct EditedValue<T> {
     value: T,
+}
+
+/// What another calendar says about the event. One value, so that two devices
+/// that read different versions never mix them.
+#[derive(Serialize, Deserialize)]
+struct StoredServerVersion {
+    source: StoredSource,
+    title: String,
+    place: Option<String>,
+    /// As in [`EventTimeCodec`].
+    time: String,
+    excluded_days: BTreeSet<Date>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind")]
+enum StoredSource {
+    Feed {
+        feed_id: String,
+    },
+    #[serde(other)]
+    Unknown,
 }
 
 impl EventDocumentMapper {
@@ -48,6 +70,13 @@ impl EventDocumentMapper {
             changes.push((schema::VISIBILITY.into(), visibility));
         }
         EntryFields::write(&mut area.document, &prefix, changes);
+        area
+    }
+
+    /// Also if there is none. Not for an event of Mentalibra: that one goes
+    /// to the trash.
+    pub fn remove(mut area: AreaDocument, event_id: EventId) -> AreaDocument {
+        EntryFields::remove(&mut area.document, &schema::event_prefix(event_id));
         area
     }
 
@@ -95,12 +124,32 @@ fn stored_visibility(area: &AreaDocument, event_id: EventId) -> Option<EventVisi
 }
 
 fn decode(fields: &Fields, event_id: EventId, visibility: EventVisibility) -> Option<EventEntry> {
+    let stored = fields.get(schema::SERVER_VERSION);
+    if let Some((source, content)) = stored.and_then(decode_server_version) {
+        return Some(EventEntry {
+            visibility,
+            event: Event {
+                event_id,
+                source,
+                title: content.title,
+                place: content.place,
+                time: content.time,
+                recurrence: content.recurrence,
+                excluded_days: content.excluded_days,
+                person_ids: persons_in(fields),
+                busy_id: None,
+                created_at: created_at_in(fields).unwrap_or(Timestamp { unix_millis: 0 }),
+                trashed_at: None,
+            },
+        });
+    }
     let (time, recurrence) = time_in(fields)?;
     let busy_id = busy_id_in(fields).filter(|_| visibility == EventVisibility::BusyOnly);
     Some(EventEntry {
         visibility,
         event: Event {
             event_id,
+            source: EventSource::Mentalibra,
             title: edited(fields, schema::TITLE)?,
             place: edited(fields, schema::PLACE).flatten(),
             time,
@@ -108,9 +157,7 @@ fn decode(fields: &Fields, event_id: EventId, visibility: EventVisibility) -> Op
             excluded_days: excluded_days_in(fields),
             person_ids: persons_in(fields),
             busy_id,
-            created_at: Timestamp {
-                unix_millis: fields.get(schema::CREATED_AT)?.as_i64()?,
-            },
+            created_at: created_at_in(fields)?,
             trashed_at: trashed_at_in(fields),
         },
     })
@@ -125,23 +172,18 @@ fn find_changes(stored: &Fields, entry: &EventEntry) -> Vec<(String, Option<Scal
         let created_at = event.created_at.unix_millis;
         set(schema::CREATED_AT.into(), Some(created_at.into()));
     }
-    if edited(stored, schema::TITLE).as_ref() != Some(&event.title) {
-        set(schema::TITLE.into(), Some(edit(&event.title)));
+    match event.source {
+        EventSource::Mentalibra => changes.extend(find_edits(stored, event)),
+        EventSource::Feed(feed_id) => {
+            let version = encode_server_version(feed_id, event);
+            if text(stored, schema::SERVER_VERSION) != Some(&version) {
+                set(schema::SERVER_VERSION.into(), Some(version.into()));
+            }
+        }
+        // Never overwritten by an app that does not understand it.
+        EventSource::Unknown => {}
     }
-    if edited(stored, schema::PLACE).flatten() != event.place {
-        set(schema::PLACE.into(), Some(edit(&event.place)));
-    }
-    if time_in(stored) != Some((event.time.clone(), event.recurrence.clone())) {
-        let time = EventTimeCodec::encode(&event.time, event.recurrence.as_ref());
-        set(schema::TIME.into(), Some(edit(&time)));
-    }
-    if trashed_at_in(stored) != event.trashed_at {
-        let at = event.trashed_at.map(|at| at.unix_millis);
-        set(schema::TRASHED_AT.into(), Some(edit(&at)));
-    }
-    for day in event.excluded_days.difference(&excluded_days_in(stored)) {
-        set(format!("{}{day}", schema::EXCLUDED), Some(edit(&true)));
-    }
+    let mut set = |field: String, value: Option<ScalarValue>| changes.push((field, value));
     let persons = persons_in(stored);
     for removed in persons.difference(&event.person_ids) {
         set(format!("{}{removed}", schema::PERSON), None);
@@ -156,6 +198,65 @@ fn find_changes(stored: &Fields, entry: &EventEntry) -> Vec<(String, Option<Scal
         set(schema::BUSY_ID.into(), value);
     }
     changes
+}
+
+/// What somebody typed.
+fn find_edits(stored: &Fields, event: &Event) -> Vec<(String, Option<ScalarValue>)> {
+    let mut changes = Vec::new();
+    let mut set = |field: String, value: ScalarValue| changes.push((field, Some(value)));
+    if edited(stored, schema::TITLE).as_ref() != Some(&event.title) {
+        set(schema::TITLE.into(), edit(&event.title));
+    }
+    if edited(stored, schema::PLACE).flatten() != event.place {
+        set(schema::PLACE.into(), edit(&event.place));
+    }
+    if time_in(stored) != Some((event.time.clone(), event.recurrence.clone())) {
+        let time = EventTimeCodec::encode(&event.time, event.recurrence.as_ref());
+        set(schema::TIME.into(), edit(&time));
+    }
+    if trashed_at_in(stored) != event.trashed_at {
+        let at = event.trashed_at.map(|at| at.unix_millis);
+        set(schema::TRASHED_AT.into(), edit(&at));
+    }
+    for day in event.excluded_days.difference(&excluded_days_in(stored)) {
+        set(format!("{}{day}", schema::EXCLUDED), edit(&true));
+    }
+    changes
+}
+
+fn encode_server_version(feed_id: FeedId, event: &Event) -> String {
+    to_json(&StoredServerVersion {
+        source: StoredSource::Feed {
+            feed_id: feed_id.to_string(),
+        },
+        title: event.title.clone(),
+        place: event.place.clone(),
+        time: EventTimeCodec::encode(&event.time, event.recurrence.as_ref()),
+        excluded_days: event.excluded_days.clone(),
+    })
+}
+
+fn decode_server_version(stored: &ScalarValue) -> Option<(EventSource, EventContent)> {
+    let StoredServerVersion {
+        source,
+        title,
+        place,
+        time,
+        excluded_days,
+    } = from_json(stored.as_str()?)?;
+    let source = match source {
+        StoredSource::Feed { feed_id } => EventSource::Feed(FeedId::parse(&feed_id)?),
+        StoredSource::Unknown => EventSource::Unknown,
+    };
+    let (time, recurrence) = EventTimeCodec::decode(&time)?;
+    let content = EventContent {
+        title,
+        place,
+        time,
+        recurrence,
+        excluded_days,
+    };
+    Some((source, content))
 }
 
 fn edit(value: &impl Serialize) -> ScalarValue {
@@ -180,6 +281,11 @@ fn time_in(fields: &Fields) -> Option<(EventTime, Option<EventRecurrence>)> {
 
 fn trashed_at_in(fields: &Fields) -> Option<Timestamp> {
     let unix_millis = edited::<Option<i64>>(fields, schema::TRASHED_AT)??;
+    Some(Timestamp { unix_millis })
+}
+
+fn created_at_in(fields: &Fields) -> Option<Timestamp> {
+    let unix_millis = fields.get(schema::CREATED_AT)?.as_i64()?;
     Some(Timestamp { unix_millis })
 }
 
@@ -209,7 +315,7 @@ mod tests {
     use jiff::civil::date;
 
     use super::*;
-    use crate::{event::test_data::*, household::AreaId};
+    use crate::{event::test_data::*, feed::test_data::FEED_ID, household::AreaId};
 
     fn area() -> AreaDocument {
         AreaDocument {
@@ -269,6 +375,93 @@ mod tests {
         );
         let area = EventDocumentMapper::write(area, &private);
         assert_eq!(list(&area), [private]);
+    }
+
+    fn from_feed() -> EventEntry {
+        let event = Event {
+            source: EventSource::Feed(FEED_ID),
+            busy_id: None,
+            ..full_event()
+        };
+        entry(event, EventVisibility::Shared)
+    }
+
+    fn list_shared(area: &AreaDocument) -> Vec<EventEntry> {
+        EventDocumentMapper::list(area, Visibility::Shared)
+    }
+
+    #[test]
+    fn an_event_of_a_feed_is_kept_as_one_value_and_always_as_the_feed_has_it() {
+        let changed = EventEntry {
+            event: Event {
+                title: "Judo".into(),
+                place: None,
+                recurrence: None,
+                excluded_days: BTreeSet::new(),
+                person_ids: BTreeSet::new(),
+                ..from_feed().event
+            },
+            ..from_feed()
+        };
+        let mut area = area();
+        for entry in [from_feed(), changed, from_feed()] {
+            area = EventDocumentMapper::write(area, &entry);
+            assert_eq!(list_shared(&area), [entry]);
+        }
+        let heads = area.document.get_heads();
+        area = EventDocumentMapper::write(area, &from_feed());
+        assert_eq!(area.document.get_heads(), heads);
+
+        // Whatever another device types next to it does not count.
+        put(&mut area, schema::TITLE, edit(&"forged"));
+        put(&mut area, schema::TRASHED_AT, edit(&Some(1)));
+        assert_eq!(list_shared(&area), [from_feed()]);
+
+        area = EventDocumentMapper::remove(area, full_event().event_id);
+        let prefix = schema::event_prefix(full_event().event_id);
+        assert!(EntryFields::read(&area.document, &prefix).is_empty());
+    }
+
+    /// One device removes it while the other gets a new version.
+    #[test]
+    fn a_new_version_survives_a_removal_as_a_whole() {
+        let mut one = EventDocumentMapper::write(area(), &from_feed());
+        one.document.commit();
+        let mut other = AreaDocument {
+            document: one.document.fork(),
+            ..one
+        };
+        let mut changed = from_feed();
+        changed.event.title = "Judo".into();
+        other = EventDocumentMapper::write(other, &changed);
+        one = EventDocumentMapper::remove(one, full_event().event_id);
+        one.document.merge(&mut other.document).unwrap();
+        let left = list_shared(&one).remove(0).event;
+        assert_eq!(left.title, "Judo");
+        assert_eq!(left.source, EventSource::Feed(FEED_ID));
+        assert_eq!(left.time, full_event().time);
+        assert_eq!(left.created_at, Timestamp { unix_millis: 0 });
+    }
+
+    #[test]
+    fn a_source_of_a_newer_app_is_shown_and_left_alone() {
+        let mut area = EventDocumentMapper::write(area(), &from_feed());
+        let read = |area: &AreaDocument| {
+            let prefix = schema::event_prefix(full_event().event_id);
+            EntryFields::read(&area.document, &prefix)[schema::SERVER_VERSION].clone()
+        };
+        let newer = read(&area).as_str().unwrap().replace("Feed", "Newer");
+        put(&mut area, schema::SERVER_VERSION, newer.as_str());
+        let mut entry = list_shared(&area).remove(0);
+        assert_eq!(entry.event.source, EventSource::Unknown);
+        assert_eq!(entry.event.title, full_event().title);
+        entry.event.title = "Judo".into();
+        let mut area = EventDocumentMapper::write(area, &entry);
+        assert_eq!(read(&area).as_str(), Some(newer.as_str()));
+        assert_eq!(list_shared(&area)[0].event.title, full_event().title);
+
+        put(&mut area, schema::SERVER_VERSION, "{}");
+        assert_eq!(list_shared(&area), []);
     }
 
     #[test]

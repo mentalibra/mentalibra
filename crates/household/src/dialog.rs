@@ -283,6 +283,8 @@ pub struct CalendarRow {
     pub start: Option<Time>,
     /// When it ends, if that is on this day.
     pub end: Option<Time>,
+    /// Good to know, but nothing to do, like holidays.
+    pub is_notice: bool,
     pub subject: CalendarRowSubject,
 }
 
@@ -315,6 +317,28 @@ pub struct EventSummary {
     pub can_edit: bool,
     /// Whom it is about.
     pub person_names: Vec<String>,
+    /// The feed it comes from.
+    pub feed_name: Option<String>,
+}
+
+/// What the page about subscribed calendars shows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FeedsSummary {
+    /// By name.
+    pub feeds: Vec<FeedSummary>,
+    /// Whom the events can be about.
+    pub persons: Vec<PersonName>,
+}
+
+/// A calendar that is subscribed to, as the page shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FeedSummary {
+    pub feed_id: String,
+    pub name: String,
+    /// Where it comes from. Nobody sees the link again: it may hold a key.
+    pub host: Option<String>,
+    pub person_ids: Vec<String>,
+    pub is_reminding: bool,
 }
 
 /// What is on today, for whoever uses this device.
@@ -627,4 +651,46 @@ pub enum SaveSettingsOutcome {
 pub enum TestReminderOutcome {
     Scheduled,
     NotAllowed,
+}
+
+/// How the others may wake this phone.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "kind", content = "value")]
+pub enum WakeMethod {
+    /// Not at all: it looks by itself every now and then.
+    PeriodicOnly,
+    /// Through the app with this identifier.
+    Distributor(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum WakeMethodOutcome {
+    Chosen,
+    /// The app has been removed in the meantime.
+    NoDistributor,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum WakeState {
+    PeriodicOnly,
+    /// The push service has not sent an address yet.
+    Registering,
+    On,
+    /// Somebody has removed the chosen app.
+    DistributorMissing,
+}
+
+/// What the page about waking shows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WakeSettings {
+    pub state: WakeState,
+    pub distributors: Vec<DistributorSummary>,
+    pub chosen_distributor_id: Option<String>,
+}
+
+/// An app that passes signals on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DistributorSummary {
+    pub distributor_id: String,
+    pub name: String,
 }

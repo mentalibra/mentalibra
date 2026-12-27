@@ -6,6 +6,7 @@
 
 mod aead;
 pub mod area_store;
+pub mod background_key_deriver;
 pub mod device_log_store;
 pub mod encryptor;
 pub mod household_file_provider;
@@ -23,3 +24,4 @@ pub mod reminder_store;
 pub mod save_error;
 pub mod secret_provider;
 pub mod shown_notice_store;
+pub mod wake_number_store;

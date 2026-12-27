@@ -3,7 +3,7 @@
 use jiff::civil::Time;
 
 use crate::{
-    event::{EventRule, EventTime},
+    event::{CalendarEntry, CalendarSubject, EventRule, EventSource, EventTime},
     event_draft::{
         EventDraft, EventEdit, EventEditProblem, EventEntry, EventProblem, EventRhythmDraft,
         EventVisibility,
@@ -15,7 +15,7 @@ use crate::{
 };
 
 /// Most characters of a title or a place.
-const MAX_TEXT_CHARS: usize = 200;
+pub(crate) const MAX_TEXT_CHARS: usize = 200;
 
 /// Most days an event that comes back can last. So a calendar never has to
 /// look far into the past.
@@ -93,11 +93,29 @@ impl EventRules {
         }
     }
 
-    /// Whether this app knows when it takes place. It could only guess at the
-    /// rule of another calendar.
+    /// Whether it belongs to Mentalibra. Whatever comes from another calendar
+    /// is changed only there.
+    pub fn is_own(entry: &EventEntry) -> bool {
+        entry.event.source == EventSource::Mentalibra
+    }
+
+    /// Whether it lasts whole days and comes from a feed, like holidays. That
+    /// is good to know, but nothing to do.
+    pub fn is_notice(entry: &CalendarEntry) -> bool {
+        let CalendarSubject::Event(occurrence) = &entry.subject else {
+            return false;
+        };
+        let source = occurrence.entry.event.source;
+        entry.hours.is_none() && matches!(source, EventSource::Feed(_))
+    }
+
+    /// Whether this app may change it and knows when it takes place. It could
+    /// only guess at the rule of another calendar.
     pub fn can_edit(entry: &EventEntry) -> bool {
         let recurrence = entry.event.recurrence.as_ref();
-        !recurrence.is_some_and(|recurrence| matches!(recurrence.rule, EventRule::Imported(_)))
+        Self::is_own(entry)
+            && !recurrence
+                .is_some_and(|recurrence| matches!(recurrence.rule, EventRule::Imported(_)))
     }
 }
 
@@ -162,6 +180,7 @@ mod tests {
     use super::*;
     use crate::{
         event::{Event, EventRecurrence, test_data::*},
+        feed::test_data::FEED_ID,
         household::Timestamp,
         task_draft::RhythmDraft,
     };
@@ -417,6 +436,13 @@ mod tests {
             ..plain_event()
         };
         assert_eq!(check(imported, &edit("Judo", None)), OUTDATED);
+        for source in [EventSource::Feed(FEED_ID), EventSource::Unknown] {
+            let foreign = Event {
+                source,
+                ..plain_event()
+            };
+            assert_eq!(check(foreign, &edit("Judo", None)), OUTDATED);
+        }
     }
 
     #[test]

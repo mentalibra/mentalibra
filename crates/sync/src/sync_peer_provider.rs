@@ -55,6 +55,8 @@ pub struct ExchangedAreas {
     /// The areas the other device changed. If its history contradicts the own
     /// one, this is its version alone.
     pub changed: Vec<KeyedArea>,
+    /// Every area of which both devices now have the same.
+    pub synced: Vec<AreaId>,
 }
 
 /// A device that wants to sync. Nothing was exchanged yet; dropping it turns
@@ -393,6 +395,7 @@ async fn sync_each(
         } else {
             outcome.changed.then(|| into_document(document))
         };
+        exchanged.synced.push(area_id);
         if let Some(document) = received {
             exchanged.changed.push(KeyedArea {
                 document: AreaDocument { area_id, document },

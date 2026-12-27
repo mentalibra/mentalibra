@@ -32,15 +32,17 @@ pub struct Unreadable;
 pub struct JoinApprovalEnvelope;
 
 impl JoinApprovalEnvelope {
-    /// Another device of the same member gets every open area, somebody new
-    /// only the family area. Whose it is follows from the device log alone.
+    /// Another device of the same member gets the family area and, if it is
+    /// open, the private one, somebody new only the family area. Whose it is
+    /// follows from the device log alone. The background area is not needed:
+    /// the new device derives its keys and gets the content with a sync.
     pub fn seal(open: OpenHousehold, device: &DeviceAccess, known: &KnownDevices) -> JoinApproval {
         let family = open.keyring.family_key.area_id;
+        let private = open.keyring.personal_key_wrapped.area_id;
         let own_member = find_member(known, open.keyring.device_id);
+        let is_own = own_member.is_some() && find_member(known, device.device_id) == own_member;
         let mut shared = open.documents;
-        if own_member.is_none() || find_member(known, device.device_id) != own_member {
-            shared.retain(|area| area.area_id == family);
-        }
+        shared.retain(|area| area.area_id == family || (is_own && area.area_id == private));
         let (keys, areas) = KeyMatcher::match_keys_to_areas(shared, &open.area_keys)
             .into_iter()
             .map(|mut area| {
@@ -98,6 +100,9 @@ impl JoinApprovalEnvelope {
             .map(|area| open_area(area, &keys))
             .collect::<Option<Vec<_>>>()
             .ok_or(Unreadable)?;
+        if documents.len() != keys.len() {
+            return Err(Unreadable);
+        }
         let family = HouseholdDocumentMapper::find_family_area(&documents).ok_or(Unreadable)?;
         let position = keys
             .iter()
@@ -115,12 +120,26 @@ impl JoinApprovalEnvelope {
         let own = devices
             .find(|device| device.public_keys == public_keys && device.state == DeviceState::Active)
             .ok_or(Unreadable)?;
+        let personal_key = keys.pop();
+        if let Some(key) = &personal_key {
+            // Otherwise it could be the family key, which everybody has.
+            if key.area_id == family || key.secret.expose() == family_key.secret.expose() {
+                return Err(Unreadable);
+            }
+            let mut private = documents.iter().filter(|area| area.area_id == key.area_id);
+            let owner = private
+                .next()
+                .and_then(HouseholdDocumentMapper::find_private_owner);
+            if owner != Some(own.member_id) {
+                return Err(Unreadable);
+            }
+        }
         Ok(ApprovedDevice {
             member_id: own.member_id,
             device_id: own.device_id,
             device_secrets,
             family_key,
-            personal_key: keys.pop(),
+            personal_key,
             documents,
             known_devices,
         })
@@ -165,6 +184,7 @@ mod tests {
     use mentalibra_core::{
         device_log::{DeviceLog, EntryId, Ownership},
         device_log_merge::DeviceLogMerge,
+        household::{Area, AreaId, Timestamp},
         log_identifiers::LogIdentifiers,
     };
     use mentalibra_store::secret_provider::SecretProvider;
@@ -265,6 +285,73 @@ mod tests {
         other_sealing_key.sealing = SecretProvider::draw_device_secrets().sealing;
         let altered = add_to_log(&log, &phone, &other_sealing_key, Ownership::NewPerson);
         assert!(open(altered).is_err(), "another sealing key");
+    }
+
+    /// What a changed app on the device that approves could send.
+    #[test]
+    fn only_the_private_area_of_this_person_comes_along() {
+        let session = founded();
+        let phone = session.read_locked_keyring().device_secrets;
+        let log = session.read_known_devices().log;
+        let new = SecretProvider::draw_device_secrets();
+        let own = add_to_log(&log, &phone, &new, Ownership::OwnDevice);
+        let good = seal(&session, own.clone(), &new);
+        let opened = JoinApprovalEnvelope::open(&good, new.clone()).unwrap();
+        let private = session.read_locked_keyring().personal_key_wrapped.area_id;
+        assert_eq!(opened.personal_key.unwrap().area_id, private);
+
+        let family = || session.read_open_household().into_family_area();
+        let is_accepted = |areas: [KeyedArea; 2]| {
+            let mut sealed = good.clone();
+            (sealed.keys, sealed.areas) = areas
+                .into_iter()
+                .map(|mut area| {
+                    let bytes = AreaCodec::encode_area(&mut area.document);
+                    let key = KeyWrapper::wrap_for_device(&area.key, &new.public_keys().sealing);
+                    (key, Encryptor::encrypt_area(&area.key, &bytes))
+                })
+                .unzip();
+            JoinApprovalEnvelope::open(&sealed, new.clone()).is_ok()
+        };
+        let with_second = |document: AreaDocument| {
+            let mut key = SecretProvider::draw_personal_key();
+            key.area_id = document.area_id;
+            is_accepted([family(), KeyedArea { document, key }])
+        };
+        let area_id = AreaId::from_bytes([9; 16]);
+        let private_of = |member_id| {
+            let area = Area { area_id, member_id };
+            HouseholdDocumentMapper::write_private_document(&area, Timestamp { unix_millis: 0 })
+        };
+        assert!(with_second(private_of(opened.member_id)));
+        assert!(!with_second(private_of(MemberId::from_bytes([1; 16]))));
+        let background = HouseholdDocumentMapper::write_background_document(area_id);
+        assert!(!with_second(background));
+        // Then everybody in the household would know the personal key.
+        let KeyedArea { key, .. } = family();
+        let disguised = Area {
+            area_id: key.area_id,
+            member_id: opened.member_id,
+        };
+        let now = Timestamp { unix_millis: 0 };
+        let document = HouseholdDocumentMapper::write_private_document(&disguised, now);
+        assert!(!is_accepted([KeyedArea { document, key }, family()]));
+
+        let own_area = private_of(opened.member_id);
+        let mut key = family().key;
+        key.area_id = area_id;
+        let same_secret = KeyedArea {
+            document: own_area,
+            key,
+        };
+        assert!(!is_accepted([family(), same_secret]));
+
+        let mut incomplete = good.clone();
+        incomplete.areas.pop();
+        assert!(JoinApprovalEnvelope::open(&incomplete, new.clone()).is_err());
+        let mut twice = good;
+        twice.areas.push(twice.areas[0].clone());
+        assert!(JoinApprovalEnvelope::open(&twice, new).is_err());
     }
 
     #[test]

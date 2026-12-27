@@ -29,7 +29,7 @@ use crate::{
     key_rotation_rules::{KeyRecipients, KeyRotationRules, KeyStep},
     session::{KnownDevices, Session},
     sync_notices::{SyncNotice, SyncNotices},
-    sync_queue::{SyncQueue, SyncTrigger},
+    sync_queue::SyncQueue,
 };
 
 /// What became of the family key.
@@ -92,7 +92,7 @@ impl FamilyKeyRotation {
         let saving = self.session.wait_for_saving();
         self.adopt_key();
         drop(saving);
-        self.sync_queue.add(SyncTrigger::Changed);
+        self.ask_for_sync(AdoptedKey::Reissued);
     }
 
     /// Takes over a family document that another device sent, unless it breaks
@@ -144,7 +144,8 @@ impl FamilyKeyRotation {
     /// would go on calling each other.
     fn ask_for_sync(&self, step: AdoptedKey) {
         if step == AdoptedKey::Reissued {
-            self.sync_queue.add(SyncTrigger::Changed);
+            let family_key = self.session.read_locked_keyring().family_key;
+            self.sync_queue.add_change(family_key.area_id);
         }
     }
 

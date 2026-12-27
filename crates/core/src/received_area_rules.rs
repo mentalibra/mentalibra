@@ -22,7 +22,8 @@ pub struct ReceivedAreaRules;
 impl ReceivedAreaRules {
     /// Compares the merged area with the own version it came from.
     ///
-    /// What the app writes only once must still be the same single write. A
+    /// What the app writes only once must still be the same single write, or
+    /// in a background area the same value. A
     /// second value counts even if it lost: Automerge keeps it, and together
     /// with the next change it could win.
     pub fn check_merged_area(
@@ -50,10 +51,10 @@ mod tests {
         area_codec::AreaCodec,
         area_merge::AreaMerge,
         area_schema::{
-            AREA_ID, FOUNDED_AT, HOUSEHOLD, ID, KIND, KIND_FAMILY, KIND_PRIVATE, MEMBER_ID,
-            MEMBERS, NAME,
+            AREA_ID, FOUNDED_AT, HOUSEHOLD, ID, KIND, KIND_BACKGROUND, KIND_FAMILY, KIND_PRIVATE,
+            MEMBER_ID, MEMBERS, NAME,
         },
-        household::StoreProblem,
+        household::{AreaId, StoreProblem},
         household_document_mapper::{HouseholdDocumentMapper, test_data::*},
         log_identifiers::LogIdentifiers,
     };
@@ -276,5 +277,96 @@ mod tests {
             document.delete(ROOT, MEMBERS).unwrap();
         });
         assert_eq!(without_members, Ok(()));
+    }
+
+    fn background(area: u8) -> AreaDocument {
+        HouseholdDocumentMapper::write_background_document(AreaId::from_bytes([area; 16]))
+    }
+
+    #[test]
+    fn a_background_area_created_on_two_devices_becomes_one() {
+        let (mut phone, mut laptop) = (background(1), background(1));
+        phone.document.put(ROOT, "from phone", 1).unwrap();
+        laptop.document.put(ROOT, "from laptop", 2).unwrap();
+        for (own, other) in [(&phone, &laptop), (&laptop, &phone)] {
+            let mut merged = AreaMerge::run(own.clone(), other.clone()).unwrap().document;
+            assert_eq!(ReceivedAreaRules::check_merged_area(own, &merged), Ok(()));
+            let saved = AreaCodec::encode_area(&mut merged);
+            let mut loaded = AreaCodec::decode_area(&saved).unwrap();
+            assert_eq!(loaded.area_id, own.area_id);
+            for key in ["from phone", "from laptop"] {
+                assert!(loaded.document.get(ROOT, key).unwrap().is_some(), "{key}");
+            }
+            // A third device that starts with an empty one, and another round.
+            let third = AreaMerge::run(background(1), loaded.clone()).unwrap();
+            assert_eq!(
+                ReceivedAreaRules::check_merged_area(&background(1), &third.document),
+                Ok(())
+            );
+            let again = AreaMerge::run(copy(&mut loaded), third.document).unwrap();
+            assert_eq!(
+                ReceivedAreaRules::check_merged_area(&loaded, &again.document),
+                Ok(())
+            );
+        }
+    }
+
+    #[test]
+    fn a_background_area_keeps_its_identity_and_kind() {
+        for (key, value) in [
+            (AREA_ID, "ab".repeat(16)),
+            (KIND, KIND_FAMILY.into()),
+            (KIND, KIND_PRIVATE.into()),
+            (KIND, "something else".into()),
+            (SCHEMA, KIND_BACKGROUND.into()),
+            (MEMBER_ID, "ab".repeat(16)),
+            (HOUSEHOLD, "ab".repeat(16)),
+        ] {
+            let own = background(1);
+            let mut hostile = background(1);
+            hostile.document.put(ROOT, key, value.as_str()).unwrap();
+            let changed = check(own.clone(), |document| {
+                document.put(ROOT, key, value.as_str()).unwrap();
+            });
+            assert_eq!(changed, INVALID, "{key} changed to {value}");
+            let mut merged = AreaMerge::run(own.clone(), hostile).unwrap().document;
+            assert_eq!(
+                ReceivedAreaRules::check_merged_area(&own, &merged),
+                INVALID,
+                "{key} created as {value}"
+            );
+            if [AREA_ID, KIND, SCHEMA].contains(&key) {
+                assert!(AreaCodec::decode_area(&AreaCodec::encode_area(&mut merged)).is_err());
+            }
+        }
+        let deleted = check(background(1), |document| {
+            document.delete(ROOT, KIND).unwrap();
+        });
+        assert_eq!(deleted, INVALID);
+        let with_household = check(background(1), |document| {
+            document.put_object(ROOT, HOUSEHOLD, ObjType::Map).unwrap();
+        });
+        assert_eq!(with_household, INVALID);
+        let newer = check(background(1), |document| {
+            document.put(ROOT, SCHEMA, SCHEMA_VERSION + 1).unwrap();
+        });
+        assert_eq!(newer, Err(ReceivedAreaProblem::NewerApp));
+    }
+
+    #[test]
+    fn no_other_area_turns_into_a_background_area() {
+        for area in [family, private] {
+            let turned = check(area(), |document| {
+                document.put(ROOT, KIND, KIND_BACKGROUND).unwrap();
+            });
+            assert_eq!(turned, INVALID);
+        }
+    }
+
+    #[test]
+    fn nobody_finds_a_household_in_a_background_area() {
+        let mut area = family();
+        area.document.put(ROOT, KIND, KIND_BACKGROUND).unwrap();
+        assert_eq!(HouseholdDocumentMapper::find_family_area(&[area]), None);
     }
 }

@@ -14,7 +14,10 @@ export type FramedPageName =
   | "private"
   | "vault"
   | "pairing"
-  | "newSheet";
+  | "newSheet"
+  | "feeds"
+  | "background"
+  | "wake";
 
 /** From "today", back leaves the app. */
 const before: Record<FramedPageName, FramedPageName | null> = {
@@ -29,6 +32,9 @@ const before: Record<FramedPageName, FramedPageName | null> = {
   vault: "more",
   pairing: "more",
   newSheet: "more",
+  feeds: "more",
+  background: "more",
+  wake: "more",
 };
 
 /**

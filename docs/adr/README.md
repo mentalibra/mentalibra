@@ -25,3 +25,4 @@ Every important decision lives in its own short file: context, decision, consequ
 | [0019](0019-repair-of-contradicting-histories.md) | Repair of contradicting histories | accepted |
 | [0020](0020-entries-at-the-root-of-an-area.md) | Every entry has a key of its own at the root of its area | accepted |
 | [0021](0021-the-app-updates-itself.md) | The app updates itself with releases that the project has signed | accepted |
+| [0022](0022-background-area.md) | A background area for each person that opens without the app PIN | accepted |

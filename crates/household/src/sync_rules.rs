@@ -71,15 +71,17 @@ impl SyncRules {
         Self::find_sync_partner(&known.access, this_device, endpoint_key).filter(|_| may_share)
     }
 
-    /// The family area for everybody, and the private one only for other
-    /// devices of the same person. Only open areas count.
+    /// The family area for everybody, and the private one and the background
+    /// area only for other devices of the same person. Only open areas count.
     pub fn select_shared_areas(partner: &SyncPartner, open: OpenHousehold) -> Vec<KeyedArea> {
         let family = open.keyring.family_key.area_id;
         let private = open.keyring.personal_key_wrapped.area_id;
+        let background = open.keyring.background.map(|keys| keys.area_key.area_id);
         let mut areas = KeyMatcher::match_keys_to_areas(open.documents, &open.area_keys);
         areas.retain(|area| {
             let area_id = area.document.area_id;
-            area_id == family || (area_id == private && partner.is_own)
+            let is_personal = area_id == private || Some(area_id) == background;
+            area_id == family || (is_personal && partner.is_own)
         });
         areas
     }
@@ -197,14 +199,17 @@ mod tests {
     }
 
     #[test]
-    fn private_area_goes_only_to_devices_of_its_owner() {
+    fn personal_areas_go_only_to_devices_of_their_owner() {
         let home = household();
         let ring = home.session.read_locked_keyring();
         let (family, private) = (ring.family_key.area_id, ring.personal_key_wrapped.area_id);
-        assert_eq!(home.shared_with(&home.laptop), [family, private]);
+        let background = ring.background.unwrap().area_key.area_id;
+        let everything = [family, private, background];
+        assert_eq!(home.shared_with(&home.laptop), everything);
         assert_eq!(home.shared_with(&home.robin), [family]);
         home.session.forget_private_area();
-        assert_eq!(home.shared_with(&home.laptop), [family]);
+        assert_eq!(home.shared_with(&home.laptop), [family, background]);
+        assert_eq!(home.shared_with(&home.robin), [family]);
     }
 
     #[test]
@@ -212,6 +217,7 @@ mod tests {
         let home = household();
         let mut open = home.session.read_open_household();
         open.keyring.personal_key_wrapped.area_id = AreaId::from_bytes([1; 16]);
+        open.keyring.background = None;
         let laptop = home.find(&home.laptop).unwrap();
         assert_eq!(SyncRules::select_shared_areas(&laptop, open).len(), 1);
     }

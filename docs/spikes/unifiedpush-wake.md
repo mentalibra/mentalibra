@@ -1,5 +1,8 @@
 # Spike #4 – Wake a phone via UnifiedPush and ntfy
 
+> The plugin and the page of this spike are gone. How the app does it now is in
+> [ADR 0012](../adr/0012-wake-and-background-sync-without-google.md).
+
 Issue: [#4](https://github.com/mentalibra/mentalibra/issues/4)
 
 ## What was built

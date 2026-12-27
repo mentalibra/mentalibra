@@ -35,6 +35,12 @@
 //!              { "value": ... } in JSON), created_at, person:<id>
 //!              In the private area also busy_id, former_busy:<id>,
 //!              moved_from, moved_to: the created_at in the family area
+//!              From another calendar: server_version (JSON), what that one
+//!              says, always replaced as a whole. It takes the place of
+//!              title, place, time and excluded:<day>
+//!   feed:<id>:<field>
+//!              name, url, person:<id>, is_reminding, was_empty. Of a removed
+//!              one only removed_at is left, for good
 //!
 //! family area
 //!   busy:<id>:<field>
@@ -42,12 +48,26 @@
 //!   reminders:<member id>
 //!              how this member wants to be reminded (JSON)
 //!
-//! Events and blocks have no map of their own: each field is a value at the
+//!   job:<id>:<field>
+//!              kind, needs (JSON), every_minutes, next_run_at, claim,
+//!              last_run (JSON)
+//!   device_status:<device id>:<field>
+//!              has_mains_power, seen_at
+//!   wake_endpoint:<device id>
+//!              signature (64 bytes) and signed bytes
+//!
+//! background area, one per person, derived from the personal key
+//!   schema, area_id, kind
+//!              Every own device writes them itself, all the same
+//!
+//! Events, blocks and jobs have no map of their own: each field is a value at the
 //! root. So several devices can create the same one at the same time, and
 //! what one deleted can come back.
 //! ```
 
-use crate::household::{BusyId, EventId, ItemId, ListId, MemberId, TaskId};
+use crate::household::{
+    BusyId, DeviceId, EventId, FeedId, ItemId, JobId, ListId, MemberId, TaskId,
+};
 
 /// Version of this layout. Raise it only for changes older apps cannot read.
 pub(crate) const SCHEMA_VERSION: i64 = 0;
@@ -58,6 +78,7 @@ pub(crate) const KIND: &str = "kind";
 pub(crate) const KIND_FAMILY: &str = "family";
 pub(crate) const KIND_PRIVATE: &str = "private";
 pub(crate) const KIND_VAULT: &str = "vault";
+pub(crate) const KIND_BACKGROUND: &str = "background";
 
 pub(crate) const HOUSEHOLD: &str = "household";
 pub(crate) const MEMBERS: &str = "members";
@@ -114,10 +135,32 @@ pub(crate) const EXCLUDED: &str = "excluded:";
 /// Starts the field of a block that an event does not have any more.
 pub(crate) const FORMER_BUSY: &str = "former_busy:";
 
+/// What another calendar says about an event.
+pub(crate) const SERVER_VERSION: &str = "server_version";
+
+pub(crate) const URL: &str = "url";
+pub(crate) const IS_REMINDING: &str = "is_reminding";
+pub(crate) const WAS_EMPTY: &str = "was_empty";
+pub(crate) const REMOVED_AT: &str = "removed_at";
+
+pub(crate) const NEEDS: &str = "needs";
+pub(crate) const EVERY_MINUTES: &str = "every_minutes";
+pub(crate) const NEXT_RUN_AT: &str = "next_run_at";
+pub(crate) const CLAIM: &str = "claim";
+pub(crate) const LAST_RUN: &str = "last_run";
+pub(crate) const HAS_MAINS_POWER: &str = "has_mains_power";
+pub(crate) const SEEN_AT: &str = "seen_at";
+
 /// Starts the keys of all events.
 pub(crate) const EVENT: &str = "event:";
 /// Starts the keys of all busy blocks.
 pub(crate) const BUSY: &str = "busy:";
+/// Starts the keys of all feeds.
+pub(crate) const FEED: &str = "feed:";
+/// Starts the keys of all jobs.
+pub(crate) const JOB: &str = "job:";
+/// Starts the keys of what the devices can do.
+pub(crate) const DEVICE_STATUS: &str = "device_status:";
 /// Starts the key of a list.
 pub(crate) const LIST: &str = "list:";
 /// Starts the key of an entry of a list.
@@ -128,6 +171,8 @@ pub(crate) const TASK: &str = "task:";
 pub(crate) const PERSON: &str = "person:";
 /// Starts the key of the reminder preferences of a member.
 pub(crate) const REMINDERS: &str = "reminders:";
+/// Starts the key of where a phone can be woken.
+pub(crate) const WAKE_ENDPOINT: &str = "wake_endpoint:";
 pub(crate) const FAMILY_KEY_UPDATE_OF: &str = "family_key_update:";
 
 /// Where the task is, at the root of its area.
@@ -154,6 +199,21 @@ pub(crate) fn event_prefix(event_id: EventId) -> String {
 /// area.
 pub(crate) fn busy_prefix(busy_id: BusyId) -> String {
     format!("{BUSY}{busy_id}:")
+}
+
+/// Starts the keys of everything about the feed, at the root of its area.
+pub(crate) fn feed_prefix(feed_id: FeedId) -> String {
+    format!("{FEED}{feed_id}:")
+}
+
+/// Starts the keys of everything about the job, at the root of its area.
+pub(crate) fn job_prefix(job_id: JobId) -> String {
+    format!("{JOB}{job_id}:")
+}
+
+/// Starts the keys of what the device can do, at the root of the area.
+pub(crate) fn device_status_prefix(device_id: DeviceId) -> String {
+    format!("{DEVICE_STATUS}{device_id}:")
 }
 
 /// Where the reminder preferences of the member are, at the root of the family

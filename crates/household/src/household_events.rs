@@ -8,6 +8,7 @@ use mentalibra_core::{
     event_draft::{EventEditProblem, EventEntry, EventProblem, EventVisibility},
     event_entries::EventEntries,
     event_placement::EventPlacement,
+    event_rules::EventRules,
     household::{EventId, MemberId},
     visibility::Visibility,
 };
@@ -101,7 +102,7 @@ impl HouseholdEvents {
             let areas = AreaSelection::list(open);
             let (areas, mut steps) = OpenAreas::finish_moves(areas, EventPlacement::finish);
             let entry = EventEntries::find(Self::list_from(&areas), event_id)?;
-            if area_of(entry.visibility) != area {
+            if area_of(entry.visibility) != area || !EventRules::is_own(&entry) {
                 return None;
             }
             steps.extend(place(areas, area, &change(entry), me)?);
@@ -242,7 +243,7 @@ mod tests {
 
     use jiff::civil::date;
     use mentalibra_core::{
-        event::{Event, EventTime},
+        event::{Event, EventSource, EventTime},
         household::{AreaId, BusyId, Timestamp},
     };
     use mentalibra_store::{area_store::AreaStore, household_file_provider::HouseholdFileProvider};
@@ -281,6 +282,7 @@ mod tests {
         EventEntry {
             event: Event {
                 event_id: EVENT,
+                source: EventSource::Mentalibra,
                 title: "Judo".into(),
                 place: None,
                 time: EventTime::AllDay {

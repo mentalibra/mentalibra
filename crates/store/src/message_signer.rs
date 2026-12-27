@@ -12,6 +12,8 @@ use mentalibra_core::{
     device_log_merge::DeviceLogMerge,
     family_key_update_codec::FamilyKeyUpdateCodec,
     household::{DevicePublicKeys, FamilyKeyUpdate, SignedKeyUpdate, VerifiedKeyUpdate},
+    wake_endpoint::{SignedWakeEndpoint, WakeEndpoint},
+    wake_endpoint_codec::WakeEndpointCodec,
 };
 
 use crate::keys::{DeviceSecrets, Secret};
@@ -22,6 +24,7 @@ const ENTRY_CONTEXT: &[u8] = b"mentalibra/device-log/1";
 const CONSENT_CONTEXT: &[u8] = b"mentalibra/join-consent/1";
 
 const KEY_UPDATE_CONTEXT: &[u8] = b"mentalibra/family-key/1";
+const WAKE_ENDPOINT_CONTEXT: &[u8] = b"mentalibra/wake-endpoint/1";
 
 /// The entry is malformed, or a signature in it does not fit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,6 +33,10 @@ pub struct InvalidEntry;
 /// The key update is malformed, or somebody else signed it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InvalidKeyUpdate;
+
+/// The wake endpoint is malformed, or somebody else signed it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InvalidWakeEndpoint;
 
 /// Signs with the key that also proves the device's identity when it connects.
 #[derive(Debug)]
@@ -93,6 +100,31 @@ impl MessageSigner {
             update_id: FamilyKeyUpdateCodec::identify(&signed.bytes),
             update,
         })
+    }
+
+    /// Signs where this phone can be woken.
+    pub fn sign_wake_endpoint(
+        endpoint: &WakeEndpoint,
+        endpoint_secret: &Secret,
+    ) -> SignedWakeEndpoint {
+        let bytes = WakeEndpointCodec::encode(endpoint);
+        let signature = sign(WAKE_ENDPOINT_CONTEXT, &bytes, endpoint_secret);
+        SignedWakeEndpoint { bytes, signature }
+    }
+
+    /// Checks the form and the signature of the phone. Whether the endpoint
+    /// counts is not decided here.
+    pub fn verify_wake_endpoint(
+        signed: &SignedWakeEndpoint,
+    ) -> Result<WakeEndpoint, InvalidWakeEndpoint> {
+        let endpoint = WakeEndpointCodec::decode(&signed.bytes).ok_or(InvalidWakeEndpoint)?;
+        let is_signed = is_signed_by(
+            &endpoint.author,
+            WAKE_ENDPOINT_CONTEXT,
+            &signed.bytes,
+            &signed.signature,
+        );
+        is_signed.then_some(endpoint).ok_or(InvalidWakeEndpoint)
     }
 
     /// The new device agrees to be added in exactly this way.
@@ -382,5 +414,49 @@ mod tests {
         // Other apps must come to the same result.
         assert_eq!(ENTRY_CONTEXT, b"mentalibra/device-log/1");
         assert_eq!(CONSENT_CONTEXT, b"mentalibra/join-consent/1");
+    }
+
+    fn wake_endpoint() -> WakeEndpoint {
+        WakeEndpoint {
+            household_anchor: HOUSEHOLD,
+            author: public_keys(1).endpoint,
+            url: Some("https://push.example/topic".into()),
+            number: 1,
+        }
+    }
+
+    #[test]
+    fn only_the_phone_itself_signs_its_wake_endpoint() {
+        let endpoint = wake_endpoint();
+        let signed = MessageSigner::sign_wake_endpoint(&endpoint, &secrets(1).endpoint);
+        assert_eq!(
+            MessageSigner::verify_wake_endpoint(&signed),
+            Ok(endpoint.clone())
+        );
+        let invalid = Err(InvalidWakeEndpoint);
+        let forged = MessageSigner::sign_wake_endpoint(&endpoint, &secrets(2).endpoint);
+        assert_eq!(MessageSigner::verify_wake_endpoint(&forged), invalid);
+        let mut altered = signed;
+        altered.bytes = WakeEndpointCodec::encode(&WakeEndpoint {
+            number: 2,
+            ..endpoint
+        });
+        assert_eq!(MessageSigner::verify_wake_endpoint(&altered), invalid);
+        altered.bytes.clear();
+        assert_eq!(MessageSigner::verify_wake_endpoint(&altered), invalid);
+    }
+
+    #[test]
+    fn a_signature_for_something_else_is_no_wake_endpoint() {
+        let bytes = WakeEndpointCodec::encode(&wake_endpoint());
+        for context in [ENTRY_CONTEXT, CONSENT_CONTEXT, KEY_UPDATE_CONTEXT] {
+            let signature = sign(context, &bytes, &secrets(1).endpoint);
+            let bytes = bytes.clone();
+            let signed = SignedWakeEndpoint { bytes, signature };
+            assert_eq!(
+                MessageSigner::verify_wake_endpoint(&signed),
+                Err(InvalidWakeEndpoint)
+            );
+        }
     }
 }

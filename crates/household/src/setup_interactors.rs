@@ -25,6 +25,7 @@ use mentalibra_store::{
 use serde::Serialize;
 
 use crate::{
+    background_area::BackgroundArea,
     clock_provider::ClockProvider,
     dialog::{HouseholdSummary, InputProblem},
     family_keys::FamilyKeys,
@@ -71,6 +72,7 @@ pub enum UnlockOutcome {
 pub struct SetupInteractors {
     keyrings: KeyringStore,
     personal_key: PersonalKey,
+    background_area: BackgroundArea,
     areas: AreaStore,
     device_log: DeviceLogStore,
     households: HouseholdStore,
@@ -88,6 +90,7 @@ impl SetupInteractors {
         Self {
             households: HouseholdStore::new(areas.clone(), device_log.clone(), keyrings.clone()),
             personal_key: PersonalKey::new(keyrings.clone(), session.clone()),
+            background_area: BackgroundArea::new(keyrings.clone(), areas.clone(), session.clone()),
             keyrings,
             areas,
             device_log,
@@ -95,8 +98,8 @@ impl SetupInteractors {
         }
     }
 
-    /// Looks for a household. Only the family area is loaded, so that this
-    /// device can sync before somebody unlocks it.
+    /// Looks for a household. Only the family area and the background area are
+    /// loaded, so that this device can sync before somebody unlocks it.
     pub fn start(&mut self) -> StartOutcome {
         // A sync must not save between loading and holding.
         let _saving = self.session.wait_for_saving();
@@ -125,6 +128,7 @@ impl SetupInteractors {
                     }
                 }
                 self.session.hold_locked_household(keyring, family_area);
+                self.background_area.open();
                 self.session.install_known_devices(known_devices);
                 StartOutcome::Locked
             }
@@ -160,11 +164,13 @@ impl SetupInteractors {
             &known_devices.decisions,
         )?;
         self.session.install_known_devices(known_devices);
+        let _saving = self.session.wait_for_saving();
         self.session.open_session(OpenHousehold {
             keyring,
-            area_keys: vec![keys.family_key, keys.personal_key],
+            area_keys: vec![keys.family_key, keys.personal_key.clone()],
             documents,
         });
+        self.background_area.prepare(&keys.personal_key);
         Ok(CreateOutcome::Created(HouseholdSummary::from(&household)))
     }
 
@@ -181,7 +187,7 @@ impl SetupInteractors {
         // A sync must not save between loading and opening.
         let _saving = self.session.wait_for_saving();
         let keyring = self.session.read_locked_keyring();
-        let area_keys = vec![keyring.family_key.clone(), personal_key];
+        let area_keys = vec![keyring.family_key.clone(), personal_key.clone()];
         let documents = match self.areas.load_areas(&area_keys) {
             Ok(documents) => documents,
             Err(problem) => return Ok(UnlockOutcome::Unreadable(problem)),
@@ -192,6 +198,7 @@ impl SetupInteractors {
             area_keys,
             documents,
         });
+        self.background_area.prepare(&personal_key);
         let log = self.session.read_known_devices().log;
         Ok(match SetupRules::determine_setup_state(&household, &log) {
             SetupState::Ready(summary) => UnlockOutcome::Ready(summary),
@@ -598,7 +605,7 @@ mod tests {
             app.unlock_app(PIN).unwrap(),
             UnlockOutcome::SheetMissing(summary())
         );
-        assert_eq!(app.session.read_open_household().documents.len(), 2);
+        assert_eq!(app.session.read_open_household().documents.len(), 3);
     }
 
     #[test]
@@ -645,8 +652,8 @@ mod tests {
         let mut app = launch(&device);
         app.create_household(&draft(), PIN).unwrap();
         let open = app.session.read_open_household();
-        assert_eq!(open.area_keys.len(), 2);
-        assert_eq!(open.documents.len(), 2);
+        assert_eq!(open.area_keys.len(), 3);
+        assert_eq!(open.documents.len(), 3);
     }
 
     #[test]

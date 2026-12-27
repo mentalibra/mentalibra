@@ -194,7 +194,7 @@ fn setup_requires_an_open_private_area_and_valid_input_from_the_page() {
         vault.open_vault(PASSWORD, session.lock_generation()),
         OpenVaultOutcome::Locked
     );
-    assert_eq!(area_count(&device), 2);
+    assert_eq!(area_count(&device), 3);
 }
 
 #[test]
@@ -219,7 +219,7 @@ fn the_vault_stays_out_of_the_household_and_out_of_another_devices_sync() {
         SetUpVaultOutcome::Created
     );
     assert_eq!(vault.status(), VaultStatus::Open);
-    assert_eq!(area_count(&device), 3);
+    assert_eq!(area_count(&device), 4);
     for (path, bytes) in originals {
         assert_eq!(fs::read(path).unwrap(), bytes);
     }
@@ -235,8 +235,8 @@ fn the_vault_stays_out_of_the_household_and_out_of_another_devices_sync() {
     } = session.read_syncable_household().unwrap();
     assert!(keyring.vault.is_none());
     assert_eq!(keyring.vault_attempts, PinAttemptRecord::default());
-    assert_eq!(area_keys.len(), 2);
-    assert_eq!(documents.len(), 2);
+    assert_eq!(area_keys.len(), 3);
+    assert_eq!(documents.len(), 3);
     let household = HouseholdDocumentMapper::read_household(&documents);
     assert_eq!(
         household,
@@ -260,7 +260,7 @@ fn the_vault_stays_out_of_the_household_and_out_of_another_devices_sync() {
         &find_partner().unwrap(),
         session.read_syncable_household().unwrap(),
     );
-    assert_eq!(shared.len(), 2);
+    assert_eq!(shared.len(), 3);
     assert!(shared.iter().all(|area| area.key.area_id != id));
     device.remove_device(&session, LogIdentifiers::device_id(&peer.endpoint));
     assert!(find_partner().is_none());
@@ -294,7 +294,7 @@ fn two_concurrent_setups_create_only_one_vault() {
     assert!(outcomes.contains(&SetUpVaultOutcome::Invalid(vec![
         InputProblem::VaultAlreadyExists
     ])));
-    assert_eq!(area_count(&device), 3);
+    assert_eq!(area_count(&device), 4);
 }
 
 #[test]
@@ -328,7 +328,7 @@ fn failure_recording_the_vault_leaves_only_the_orphan_and_can_be_retried() {
         vault.set_up_vault(PASSWORD, true, session.lock_generation()),
         SetUpVaultOutcome::SaveFailed
     );
-    assert_eq!(area_count(&device), 3);
+    assert_eq!(area_count(&device), 4);
     assert!(saved(&device).vault.is_none());
     assert_eq!(vault.status(), VaultStatus::NotSetUp);
     fs::remove_dir(blocked).unwrap();
@@ -336,7 +336,7 @@ fn failure_recording_the_vault_leaves_only_the_orphan_and_can_be_retried() {
         vault.set_up_vault(PASSWORD, true, session.lock_generation()),
         SetUpVaultOutcome::Created
     );
-    assert_eq!(area_count(&device), 4);
+    assert_eq!(area_count(&device), 5);
 }
 
 #[test]
@@ -517,7 +517,7 @@ fn a_lock_while_waiting_to_begin_invalidates_both_requests() {
         vault.set_up_with(PASSWORD, true, generation, derive),
         SetUpVaultOutcome::Locked
     );
-    assert_eq!(area_count(&device), 2);
+    assert_eq!(area_count(&device), 3);
     assert_eq!(
         vault.set_up_vault(PASSWORD, true, session.lock_generation()),
         SetUpVaultOutcome::Created
@@ -587,7 +587,7 @@ fn recording_error_after_replacement_reloads_the_saved_vault() {
         vault.set_up_vault(PASSWORD, true, session.lock_generation()),
         SetUpVaultOutcome::Invalid(vec![InputProblem::VaultAlreadyExists])
     );
-    assert_eq!(area_count(&device), 2);
+    assert_eq!(area_count(&device), 3);
 }
 
 #[test]

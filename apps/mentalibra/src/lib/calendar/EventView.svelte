@@ -2,7 +2,7 @@
   import type { Snippet } from "svelte";
   import { pickLocale, t } from "#lib/i18n.ts";
   import { rhythmText } from "#lib/tasks/rhythm.ts";
-  import { formatDay, type EventSummary } from "./calendar.ts";
+  import { formatDay, titleOf, type EventSummary } from "./calendar.ts";
 
   type Props = {
     event: EventSummary;
@@ -34,12 +34,14 @@
       rhythm,
       event.draft.visibility === "BusyOnly" && t(locale, "busyOnlyMark"),
       event.draft.visibility === "Private" && t(locale, "privateMark"),
+      event.feed_name !== null &&
+        t(locale, "fromFeed").replace("{name}", () => event.feed_name ?? ""),
     ].filter(Boolean),
   );
 </script>
 
 {#snippet text()}
-  <strong>{event.draft.title}</strong>
+  <strong>{titleOf(locale, event)}</strong>
   <span>{details.join(" · ")}</span>
 {/snippet}
 

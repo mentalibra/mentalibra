@@ -6,8 +6,9 @@ use mentalibra_store::{area_store::AreaStore, household_file_provider::Household
 
 use crate::{
     area_changes::AreaChanges, clock_provider::ClockProvider, dialog::TodaySummary,
-    household_persons::HouseholdPersons, household_schedule::HouseholdSchedule, session::Session,
-    sync_notices::SyncNotices, sync_queue::SyncQueue, today_overview::TodayOverview,
+    household_feeds::HouseholdFeeds, household_persons::HouseholdPersons,
+    household_schedule::HouseholdSchedule, session::Session, sync_notices::SyncNotices,
+    sync_queue::SyncQueue, today_overview::TodayOverview,
 };
 
 /// Shows what is on today. Tasks are changed by their own interactors.
@@ -15,6 +16,7 @@ use crate::{
 pub struct TodayInteractors {
     session: Session,
     persons: HouseholdPersons,
+    feeds: HouseholdFeeds,
 }
 
 impl TodayInteractors {
@@ -28,7 +30,8 @@ impl TodayInteractors {
         let areas = AreaStore::new(HouseholdFileProvider::new(folder));
         let area_changes = AreaChanges::new(session.clone(), areas, sync_queue, notices);
         Self {
-            persons: HouseholdPersons::new(session.clone(), area_changes),
+            persons: HouseholdPersons::new(session.clone(), area_changes.clone()),
+            feeds: HouseholdFeeds::new(session.clone(), area_changes),
             session,
         }
     }
@@ -39,7 +42,12 @@ impl TodayInteractors {
         let local_time = ClockProvider::read_local_time();
         let open = self.session.read_open_household();
         let items = HouseholdSchedule::list(open, self.persons.find_own(), &local_time);
-        TodayOverview::build(items, self.persons.list_names(), &local_time)
+        TodayOverview::build(
+            items,
+            self.persons.list_names(),
+            &self.feeds.list(),
+            &local_time,
+        )
     }
 }
 

@@ -58,6 +58,10 @@ impl Encryptor {
         key: &AreaKey,
         area: &EncryptedArea,
     ) -> Result<Zeroizing<Vec<u8>>, StoreProblem> {
+        // A newer app wrote it. That must not look like damage.
+        if area.format > FORMAT {
+            return Err(StoreProblem::UnknownFormat);
+        }
         let header = area_header(area.format, area.area_id, area.key_version);
         aead::open(&key.secret, &header, &area.nonce, &area.ciphertext)
             .ok_or(StoreProblem::AreaDamaged(key.area_id))
@@ -140,11 +144,20 @@ mod tests {
     }
 
     #[test]
+    fn a_newer_layout_is_not_taken_for_damage() {
+        let key = area_key();
+        let mut area = Encryptor::encrypt_area(&key, PLAINTEXT);
+        area.format += 1;
+        let problem = Encryptor::decrypt_area(&key, &area).err();
+        assert_eq!(problem, Some(StoreProblem::UnknownFormat));
+    }
+
+    #[test]
     fn every_part_of_an_encrypted_area_is_protected() {
         let key = area_key();
         let damaged = Some(StoreProblem::AreaDamaged(key.area_id));
         let changes: [fn(&mut EncryptedArea); 5] = [
-            |a| a.format += 1,
+            |a| a.format -= 1,
             |a| a.area_id = AreaId::from_bytes([9; 16]),
             |a| a.key_version += 1,
             |a| a.nonce[0] ^= 1,

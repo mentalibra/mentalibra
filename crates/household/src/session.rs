@@ -34,6 +34,16 @@ impl OpenHousehold {
             .expect("an open household has its family document");
         KeyedArea { document, key }
     }
+
+    /// An open area with its key. `None` if it is not open.
+    pub fn into_area(self, area_id: AreaId) -> Option<KeyedArea> {
+        let mut documents = self.documents.into_iter();
+        let mut keys = self.area_keys.into_iter();
+        Some(KeyedArea {
+            document: documents.find(|document| document.area_id == area_id)?,
+            key: keys.find(|key| key.area_id == area_id)?,
+        })
+    }
 }
 
 /// What this device knows about the devices of the household.
@@ -82,8 +92,20 @@ impl SessionState {
         self.open_vault = None;
     }
 
+    fn documents(&mut self) -> &mut [AreaDocument] {
+        match &mut self.household {
+            State::Open(open) => &mut open.documents,
+            State::Locked(locked) => &mut locked.documents,
+            State::Empty => &mut [],
+        }
+    }
+
     fn is_private_area_open(&self) -> bool {
-        matches!(&self.household, State::Open(open) if open.area_keys.len() > 1)
+        let State::Open(open) = &self.household else {
+            return false;
+        };
+        let private = open.keyring.personal_key_wrapped.area_id;
+        open.area_keys.iter().any(|key| key.area_id == private)
     }
 }
 
@@ -91,7 +113,8 @@ impl SessionState {
 #[derive(Debug)]
 struct LockedHousehold {
     keyring: Keyring,
-    /// The family area, or nothing if it could not be read.
+    /// The family area, or nothing if it could not be read, and the
+    /// background area.
     documents: Vec<AreaDocument>,
 }
 
@@ -150,10 +173,18 @@ impl Session {
         known_devices.expect("the device log is loaded together with the keyring")
     }
 
-    /// Opens the household.
-    pub fn open_session(&self, household: OpenHousehold) {
+    /// Opens the household. A background area that is held already stays.
+    pub fn open_session(&self, mut household: OpenHousehold) {
         let mut state = self.state();
         state.forget_vault();
+        if let Some(keys) = &household.keyring.background {
+            let area_id = keys.area_key.area_id;
+            let mut held = state.documents().iter_mut();
+            if let Some(area) = held.find(|area| area.area_id == area_id) {
+                household.area_keys.push(keys.area_key.clone());
+                household.documents.push(copy_area(area));
+            }
+        }
         state.household = State::Open(household);
     }
 
@@ -167,15 +198,27 @@ impl Session {
     }
 
     /// A copy of what may be synced right now: every open area, or only the
-    /// family area while the app is locked. `None` without a household.
+    /// family area and the background area while the app is locked. `None`
+    /// without a household.
     pub fn read_syncable_household(&self) -> Option<OpenHousehold> {
         let mut syncable = match &mut self.state().household {
             State::Open(open) => copy_household(open),
-            State::Locked(LockedHousehold { keyring, documents }) => OpenHousehold {
-                keyring: keyring.clone(),
-                area_keys: vec![keyring.family_key.clone()],
-                documents: vec![copy_area(documents.first_mut()?)],
-            },
+            State::Locked(LockedHousehold { keyring, documents }) => {
+                let is_held = |key: &AreaKey| {
+                    let mut held = documents.iter();
+                    held.any(|document| document.area_id == key.area_id)
+                };
+                if !is_held(&keyring.family_key) {
+                    return None;
+                }
+                let mut area_keys = keys_without_pin(keyring);
+                area_keys.retain(is_held);
+                OpenHousehold {
+                    keyring: keyring.clone(),
+                    area_keys,
+                    documents: documents.iter_mut().map(copy_area).collect(),
+                }
+            }
             State::Empty => return None,
         };
         syncable.keyring.vault = None;
@@ -185,19 +228,15 @@ impl Session {
 
     /// Replaces an open area with what `change` makes of it, without letting
     /// anybody else in between. Returns the new version, or `None` if the
-    /// area is not open. While the app is locked, only the family area is.
+    /// area is not open. While the app is locked, the private area is not.
     pub fn change_open_area(
         &self,
         area_id: AreaId,
         change: impl FnOnce(AreaDocument) -> AreaDocument,
     ) -> Option<AreaDocument> {
         let mut state = self.state();
-        let open_areas = match &mut state.household {
-            State::Open(open) => open.documents.as_mut_slice(),
-            State::Locked(locked) => locked.documents.as_mut_slice(),
-            State::Empty => &mut [],
-        };
-        let area = open_areas.iter_mut().find(|area| area.area_id == area_id)?;
+        let mut documents = state.documents().iter_mut();
+        let area = documents.find(|area| area.area_id == area_id)?;
         *area = change(area.clone());
         Some(area.clone())
     }
@@ -237,13 +276,37 @@ impl Session {
         open.documents.push(area.document);
     }
 
+    /// Keeps the background area, locked or open, in place of the one held
+    /// before.
+    ///
+    /// # Panics
+    /// If no household is held yet.
+    pub fn hold_background_area(&self, area: KeyedArea) {
+        let KeyedArea { document, key } = area;
+        let mut state = self.state();
+        let documents = match &mut state.household {
+            State::Locked(locked) => &mut locked.documents,
+            State::Open(open) => {
+                open.area_keys.retain(|held| held.area_id != key.area_id);
+                open.area_keys.push(key);
+                &mut open.documents
+            }
+            State::Empty => panic!("a background area belongs to a loaded household"),
+        };
+        documents.retain(|held| held.area_id != document.area_id);
+        documents.push(document);
+    }
+
     /// Installs the saved family document and its active key together.
     pub fn install_family_area(&self, keyring: Keyring, area: AreaDocument) {
         let mut state = self.state();
         match &mut state.household {
             State::Locked(locked) => {
                 locked.keyring = keyring;
-                locked.documents = vec![area];
+                locked
+                    .documents
+                    .retain(|document| document.area_id != area.area_id);
+                locked.documents.push(area);
             }
             State::Open(open) => {
                 let area_id = area.area_id;
@@ -258,20 +321,28 @@ impl Session {
         }
     }
 
-    /// Drops every area but the family area, keys included. Does nothing
+    /// Drops every area that needs the app PIN, keys included. Does nothing
     /// while the household is locked.
     pub fn forget_private_area(&self) {
         let mut state = self.state();
         state.forget_vault();
         if let State::Open(open) = &mut state.household {
-            let family = open.keyring.family_key.area_id;
+            let kept = keys_without_pin(&open.keyring);
+            let is_kept = |area_id| kept.iter().any(|key| key.area_id == area_id);
             // Dropping a key overwrites its secret.
-            open.area_keys.retain(|key| key.area_id == family);
-            open.documents.retain(|document| document.area_id == family);
+            open.area_keys.retain(|key| is_kept(key.area_id));
+            open.documents.retain(|document| is_kept(document.area_id));
         }
     }
 
-    /// Whether more than the family area is open.
+    /// Whether the area is in memory, locked or open.
+    pub fn is_area_held(&self, area_id: AreaId) -> bool {
+        let mut state = self.state();
+        let mut documents = state.documents().iter();
+        documents.any(|area| area.area_id == area_id)
+    }
+
+    /// Whether the own private area is open.
     pub fn is_private_area_open(&self) -> bool {
         self.state().is_private_area_open()
     }
@@ -332,6 +403,17 @@ impl Session {
     fn state(&self) -> MutexGuard<'_, SessionState> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+/// The keys that open their areas while the app is locked.
+fn keys_without_pin(keyring: &Keyring) -> Vec<AreaKey> {
+    let background = keyring
+        .background
+        .as_ref()
+        .map(|keys| keys.area_key.clone());
+    std::iter::once(keyring.family_key.clone())
+        .chain(background)
+        .collect()
 }
 
 fn copy_household(open: &mut OpenHousehold) -> OpenHousehold {

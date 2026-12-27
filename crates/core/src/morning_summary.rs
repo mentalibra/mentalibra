@@ -5,6 +5,7 @@ use jiff::civil::Date;
 use crate::{
     event::{CalendarEntry, CalendarSubject},
     event_draft::EventVisibility,
+    event_rules::EventRules,
     household::Timestamp,
     local_time::LocalTime,
     planned_reminders::{find_end, is_open, to_timestamp},
@@ -60,7 +61,12 @@ fn create_event(entry: &CalendarEntry, day: Date, local_time: &LocalTime) -> Opt
         return None;
     };
     let is_shared = occurrence.entry.visibility == EventVisibility::Shared;
-    let is_that_day = entry.first_day <= day && day <= entry.last_day;
+    // Holidays are worth a line on their first day only.
+    let last_day = match EventRules::is_notice(entry) {
+        true => entry.first_day,
+        false => entry.last_day,
+    };
+    let is_that_day = entry.first_day <= day && day <= last_day;
     let is_over = find_end(entry, &local_time.time_zone)? <= local_time.now;
     let starts = entry.hours.filter(|_| entry.first_day == day);
     (is_shared && is_that_day && !is_over).then(|| ReminderItem {
@@ -109,7 +115,7 @@ fn create_private(time: &PrivateTime, day: Date, local_time: &LocalTime) -> Opti
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::reminder::test_data::*;
+    use crate::{event::EventSource, household::FeedId, reminder::test_data::*};
 
     fn describe(items: &[ReminderItem]) -> Vec<String> {
         let describe = |item: &ReminderItem| {
@@ -126,6 +132,27 @@ mod tests {
             TODAY,
             &local(TODAY, hour, 0),
         ))
+    }
+
+    #[test]
+    fn holidays_from_a_feed_are_named_once() {
+        let yesterday = TODAY.yesterday().unwrap();
+        let from_feed = |title, first_day, hours| {
+            let mut entry = event(title, first_day, hours);
+            entry.last_day = TOMORROW;
+            with_event(entry, |entry| {
+                entry.event.source = EventSource::Feed(FeedId::from_bytes([5; 16]));
+            })
+        };
+        let sources = ReminderSources {
+            entries: vec![
+                from_feed("Old", yesterday, None),
+                from_feed("New", TODAY, None),
+                from_feed("Camp", yesterday, Some((clock(9, 0), clock(23, 0)))),
+            ],
+            ..usual()
+        };
+        assert_eq!(list(&sources, 7), ["Event New ", "Event Camp "]);
     }
 
     #[test]

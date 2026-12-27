@@ -1,6 +1,5 @@
 <script lang="ts">
   import { pickLocale, t, type MessageKey } from "#lib/i18n.ts";
-  import { current } from "./current-page.svelte.ts";
   import Field from "./Field.svelte";
   import PageFrame from "./PageFrame.svelte";
   import {
@@ -12,9 +11,9 @@
     verifyTestLine,
     type RecoverySheet,
   } from "./recovery.ts";
-  import type { HouseholdSummary } from "./setup.ts";
 
-  let { household }: { household: HouseholdSummary } = $props();
+  /** `onverified`: the sheet is copied and works. */
+  let { onverified }: { onverified: () => void } = $props();
 
   const locale = pickLocale(navigator.language);
   let sheet = $state<RecoverySheet | null>(null);
@@ -46,7 +45,7 @@
     try {
       const outcome = await verifyTestLine({ line_number: lineNumber, digits });
       if (outcome.kind === "Verified") {
-        current.page = { name: "today", household };
+        onverified();
       } else {
         problem = problemAfterLine(outcome);
       }

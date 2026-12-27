@@ -7,12 +7,15 @@ use mentalibra_core::household::DeviceId;
 use serde::Deserialize;
 
 use crate::{
-    keys::{AreaKey, DeviceSecrets, Keyring, PinAttemptRecord, PinParameters, PinWrappedKey},
+    keys::{
+        AreaKey, DeviceSecrets, Keyring, PinAttemptRecord, PinParameters, PinWrappedKey, VaultWrap,
+    },
     pin_key_deriver::argon2_cost,
 };
 
 /// First byte of every encoded keyring. Raise it when the layout changes.
-const FORMAT: u8 = 4;
+const FORMAT: u8 = 5;
+const FORMAT_WITHOUT_BACKGROUND: u8 = 4;
 const FORMAT_WITHOUT_VAULT: u8 = 3;
 const FORMAT_WITHOUT_ROTATION: u8 = 2;
 
@@ -40,6 +43,9 @@ impl KeyringCodec {
     pub fn decode_keyring(bytes: &[u8]) -> Result<Keyring, StoreProblem> {
         let keyring = match bytes.split_first() {
             Some((&FORMAT, content)) => decode_whole::<Keyring>(content),
+            Some((&FORMAT_WITHOUT_BACKGROUND, content)) => {
+                decode_whole::<KeyringBeforeBackground>(content).map(Keyring::from)
+            }
             Some((&FORMAT_WITHOUT_VAULT, content)) => {
                 decode_whole::<KeyringBeforeVault>(content).map(Keyring::from)
             }
@@ -63,6 +69,24 @@ fn decode_whole<'a, T: Deserialize<'a>>(content: &'a [u8]) -> Option<T> {
     match postcard::take_from_bytes::<T>(content) {
         Ok((value, [])) => Some(value),
         _ => None,
+    }
+}
+
+/// Format 4 added the vault.
+#[derive(Deserialize)]
+struct KeyringBeforeBackground {
+    base: KeyringBeforeVault,
+    vault: Option<VaultWrap>,
+    vault_attempts: PinAttemptRecord,
+}
+
+impl From<KeyringBeforeBackground> for Keyring {
+    fn from(old: KeyringBeforeBackground) -> Self {
+        Self {
+            vault: old.vault,
+            vault_attempts: old.vault_attempts,
+            ..Self::from(old.base)
+        }
     }
 }
 
@@ -108,6 +132,7 @@ impl From<KeyringBeforeRotation> for Keyring {
             pending_family_key: None,
             vault: None,
             vault_attempts: PinAttemptRecord::default(),
+            background: None,
         }
     }
 }
@@ -135,6 +160,7 @@ impl From<KeyringWithoutAttempts> for Keyring {
             pending_family_key: None,
             vault: None,
             vault_attempts: PinAttemptRecord::default(),
+            background: None,
         }
     }
 }
@@ -145,8 +171,9 @@ mod tests {
 
     use super::*;
     use crate::{
+        background_key_deriver::BackgroundKeyDeriver,
         key_wrapper::KeyWrapper,
-        keys::{PinAttemptRecord, PinKey, Secret},
+        keys::{BackgroundKeys, PinAttemptRecord, PinKey, Secret},
         pin_key_deriver::test_data::cheap_parameters,
         secret_provider::{SecretProvider, draw_bytes},
     };
@@ -211,8 +238,9 @@ mod tests {
         let mut keyring = keyring(&pin_key);
         keyring.pin_attempts.failed = 3;
         let mut bytes = KeyringCodec::encode_keyring(&keyring).to_vec();
-        // The PIN attempts, rotation fields and vault fields occupy seven bytes.
-        bytes.truncate(bytes.len() - 7);
+        // The PIN attempts, rotation fields and vault fields, and the missing
+        // background keys occupy eight bytes.
+        bytes.truncate(bytes.len() - 8);
         bytes[0] = 1;
 
         let decoded = KeyringCodec::decode_keyring(&bytes).unwrap();
@@ -226,7 +254,7 @@ mod tests {
         let mut original = keyring(&pin_key());
         original.pin_attempts.failed = 3;
         let mut bytes = KeyringCodec::encode_keyring(&original).to_vec();
-        bytes.truncate(bytes.len() - 5);
+        bytes.truncate(bytes.len() - 6);
         bytes[0] = 2;
         let decoded = KeyringCodec::decode_keyring(&bytes).unwrap();
         assert_eq!(decoded.pin_attempts.failed, 3);
@@ -258,7 +286,7 @@ mod tests {
         original.family_key_author = Some(original.device_id);
         original.pending_family_key = Some((original.family_key.clone(), original.device_id));
         let mut bytes = KeyringCodec::encode_keyring(&original).to_vec();
-        bytes.truncate(bytes.len() - 3);
+        bytes.truncate(bytes.len() - 4);
         bytes[0] = 3;
         let decoded = KeyringCodec::decode_keyring(&bytes).unwrap();
         assert!(decoded.vault.is_none());
@@ -290,6 +318,50 @@ mod tests {
         assert_eq!(restored.wrapped.version, wrap.wrapped.version);
         assert_eq!(restored.wrapped.nonce, wrap.wrapped.nonce);
         assert_eq!(restored.wrapped.ciphertext, wrap.wrapped.ciphertext);
+    }
+
+    #[test]
+    fn format_4_keeps_the_vault_and_has_no_background_keys_yet() {
+        let mut original = keyring(&pin_key());
+        original.family_key_author = Some(original.device_id);
+        original.vault = Some(KeyWrapper::wrap_vault_key(
+            &pin_key(),
+            &SecretProvider::draw_vault_secrets(),
+        ));
+        original.vault_attempts.failed = 4;
+        let mut bytes = KeyringCodec::encode_keyring(&original).to_vec();
+        bytes.pop();
+        bytes[0] = 4;
+        let decoded = KeyringCodec::decode_keyring(&bytes).unwrap();
+        assert!(decoded.background.is_none());
+        assert_eq!(decoded.vault_attempts, original.vault_attempts);
+        assert_eq!(decoded.family_key_author, original.family_key_author);
+        let ciphertext = |keyring: Keyring| keyring.vault.unwrap().wrapped.ciphertext;
+        assert_eq!(ciphertext(decoded), ciphertext(original));
+    }
+
+    #[test]
+    fn the_fullest_keyring_fits_and_keeps_its_background_keys() {
+        let pin_key = pin_key();
+        let mut original = keyring(&pin_key);
+        let personal = KeyWrapper::unlock_personal_key(&original, &pin_key).unwrap();
+        let keys = BackgroundKeyDeriver::derive(&personal);
+        original.background = Some(keys.clone());
+        original.family_key_author = Some(original.device_id);
+        original.pending_family_key = Some((original.family_key.clone(), original.device_id));
+        original.vault = Some(KeyWrapper::wrap_vault_key(
+            &pin_key,
+            &SecretProvider::draw_vault_secrets(),
+        ));
+        let bytes = KeyringCodec::encode_keyring(&original);
+        assert!(bytes.len() < CAPACITY, "{}", bytes.len());
+        let decoded = KeyringCodec::decode_keyring(&bytes).unwrap();
+        let decoded = decoded.background.unwrap();
+        assert_eq!(decoded.area_key.area_id, keys.area_key.area_id);
+        assert_eq!(decoded.area_key.version, keys.area_key.version);
+        let secret = |keys: &BackgroundKeys| *keys.area_key.secret.expose();
+        assert_eq!(secret(&decoded), secret(&keys));
+        assert_eq!(decoded.inbox_public_key, keys.inbox_public_key);
     }
 
     #[test]

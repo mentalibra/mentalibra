@@ -24,10 +24,11 @@ use crate::{
     device_sync::DeviceSync,
     dialog::{HouseholdSummary, SyncNoticeSummary},
     family_key_rotation::FamilyKeyRotation,
+    partner_sync::PartnerSync,
     session::Session,
     sync_notices::SyncNotices,
     sync_queue::{SyncQueue, SyncTrigger},
-    sync_rules::SyncRules,
+    wake_signals::WakeSignals,
 };
 
 /// Called from another thread after another device has synced with this one.
@@ -42,6 +43,7 @@ pub struct SyncInteractors {
     rotation: FamilyKeyRotation,
     notices: SyncNotices,
     sync_queue: SyncQueue,
+    wake_signals: WakeSignals,
     on_synced: SyncListener,
 }
 
@@ -92,6 +94,7 @@ impl SyncInteractors {
             session,
             peers,
             sync_queue,
+            wake_signals: WakeSignals::default(),
             on_synced,
         }
     }
@@ -133,16 +136,28 @@ impl SyncInteractors {
     /// interrupted is finished. The app also starts a sync after unlocking.
     pub fn sync_changes(&self, trigger: SyncTrigger) -> Option<HouseholdSummary> {
         debug!("sync: {trigger:?}");
-        let open = self.session.read_syncable_household()?;
+        self.session.read_syncable_household()?;
         if let Err(error) = self.device_log_changes.receive(Vec::new()) {
             warn!("the device log is still not saved: {error}");
         }
         self.rotation.catch_up();
-        let access = self.session.read_known_devices().access;
-        for partner in SyncRules::select_sync_partners(&access, open.keyring.device_id) {
-            self.device_sync.run(&partner);
-        }
+        self.partner_sync().run();
         summarize(&self.session)
+    }
+
+    /// For whoever has to sync in the middle of something else.
+    pub fn partner_sync(&self) -> PartnerSync {
+        PartnerSync::new(
+            self.session.clone(),
+            self.device_sync.clone(),
+            self.sync_queue.clone(),
+            self.wake_signals.clone(),
+        )
+    }
+
+    /// Which phones still have to be woken.
+    pub fn wake_signals(&self) -> WakeSignals {
+        self.wake_signals.clone()
     }
 
     /// What keeps the devices from staying in sync right now.
@@ -169,8 +184,8 @@ fn answer_sync(
     connection: SyncConnection,
 ) -> Option<HouseholdSummary> {
     session.read_syncable_household()?;
-    let is_known = device_sync.upgrade()?.answer(connection);
-    is_known.then(|| summarize(session)).flatten()
+    device_sync.upgrade()?.answer(connection)?;
+    summarize(session)
 }
 
 /// Whoever is not active any more loses the connection at once, also in the
@@ -195,64 +210,57 @@ fn summarize(session: &Session) -> Option<HouseholdSummary> {
     Some(HouseholdSummary::from(&household))
 }
 
+/// A device in a household for the tests of whatever syncs.
 #[cfg(test)]
-mod tests {
+pub(crate) mod test_data {
     use std::{
         sync::mpsc::{self, Receiver},
         time::Duration,
     };
 
-    use automerge::{ActorId, AutoCommit, ROOT, ReadDoc, transaction::Transactable};
+    use automerge::{ROOT, ReadDoc, transaction::Transactable};
     use mentalibra_core::{
-        device_log::{LogChange, Ownership, RemovalDecisions, SignedEntry},
-        household::{AreaDocument, DeviceId, DevicePublicKeys, FamilyKeyUpdate, SignedKeyUpdate},
-        log_identifiers::LogIdentifiers,
+        device_log::{LogChange, Ownership},
+        household::{AreaDocument, AreaId, DeviceId},
     };
     use mentalibra_store::{
-        key_wrapper::KeyWrapper,
+        keyring_protector::KeyringProtector,
+        keyring_store::KeyringStore,
         keys::{JoinApproval, KeyedArea},
-        message_signer::MessageSigner,
         secret_provider::SecretProvider,
     };
-    use mentalibra_sync::sync_peer_provider::test_data::{loopback_peers, try_for_a_while};
+    use mentalibra_sync::sync_peer_provider::test_data::try_for_a_while;
 
     use super::*;
     use crate::{
+        background_area::BackgroundArea,
         clock_provider::ClockProvider,
-        device_sync::list_entries,
-        dialog::SyncNoticeKind,
-        family_key_update_factory::FamilyKeyUpdateFactory,
         household_devices::HouseholdDevices,
         household_invitation_rules::HouseholdInvitationPurpose,
         join_approval_envelope::JoinApprovalEnvelope,
         join_request_factory::JoinRequestFactory,
-        key_rotation_rules::KeyRotationRules,
         log_entry_factory::LogEntryFactory,
         member_factory::MemberFactory,
         private_area::PrivateArea,
         session::OpenHousehold,
-        setup_interactors::{
-            UnlockOutcome,
-            test_data::{PIN, TestDevice, consent_with, draft, forge_entry, id_of, offer},
-        },
-        sync_notices::SyncNotice,
+        setup_interactors::test_data::{PIN, TestDevice, draft, forge_entry, id_of, offer},
         sync_queue::{SyncPauses, SyncRequests},
         waiting_request::WaitingJoin,
     };
 
     /// A device of a household with everything it was told.
-    struct TestHome {
-        session: Session,
-        sync: SyncInteractors,
-        synced: Receiver<HouseholdSummary>,
-        queue: SyncQueue,
-        requests: SyncRequests,
-        notices: SyncNotices,
-        device: TestDevice,
+    pub(crate) struct TestHome {
+        pub(crate) session: Session,
+        pub(crate) sync: SyncInteractors,
+        pub(crate) synced: Receiver<HouseholdSummary>,
+        pub(crate) queue: SyncQueue,
+        pub(crate) requests: SyncRequests,
+        pub(crate) notices: SyncNotices,
+        pub(crate) device: TestDevice,
     }
 
     impl TestHome {
-        fn new(peers: SyncPeerProvider) -> Self {
+        pub(crate) fn new(peers: SyncPeerProvider) -> Self {
             let device = TestDevice::new();
             let session = Session::default();
             let (sender, synced) = mpsc::channel();
@@ -285,7 +293,7 @@ mod tests {
             }
         }
 
-        fn founded(peers: SyncPeerProvider) -> Self {
+        pub(crate) fn founded(peers: SyncPeerProvider) -> Self {
             let home = Self::new(peers);
             home.device
                 .launch_app(&home.session)
@@ -295,7 +303,11 @@ mod tests {
         }
 
         /// A device that joined the household of `self`, without a network.
-        fn invite(&self, peers: SyncPeerProvider, purpose: HouseholdInvitationPurpose) -> Self {
+        pub(crate) fn invite(
+            &self,
+            peers: SyncPeerProvider,
+            purpose: HouseholdInvitationPurpose,
+        ) -> Self {
             let secrets = SecretProvider::draw_device_secrets();
             let waiting = WaitingJoin {
                 request_id: 1,
@@ -335,36 +347,44 @@ mod tests {
             joined.session.install_known_devices(known);
             joined.session.open_session(OpenHousehold {
                 keyring,
-                area_keys: vec![keys.family_key, keys.personal_key],
+                area_keys: vec![keys.family_key, keys.personal_key.clone()],
                 documents,
             });
+            joined.background_area().prepare(&keys.personal_key);
             joined
         }
 
-        fn log_changes(&self) -> DeviceLogChanges {
+        pub(crate) fn background_area(&self) -> BackgroundArea {
+            let files = HouseholdFileProvider::new(self.device.folder.path());
+            let protector = KeyringProtector::new(self.device.keystore.clone());
+            let keyrings = KeyringStore::new(files, protector);
+            BackgroundArea::new(keyrings, self.areas(), self.session.clone())
+        }
+
+        pub(crate) fn log_changes(&self) -> DeviceLogChanges {
             self.device.log_changes(&self.session)
         }
 
         /// Like the device page.
-        fn remove(&self, device_id: DeviceId) {
+        pub(crate) fn remove(&self, device_id: DeviceId) {
             self.device.remove_device(&self.session, device_id);
             self.rotation().run();
         }
 
         /// Whatever a changed app on this device could write.
-        fn forge_entry(&self, change: LogChange) {
+        pub(crate) fn forge_entry(&self, change: LogChange) {
             let entry = forge_entry(&self.session, change);
             self.log_changes().receive(vec![entry]).unwrap();
         }
 
         /// What another device passes on about the devices.
-        fn hear_from(&self, other: &TestHome) {
+        pub(crate) fn hear_from(&self, other: &TestHome) {
             let log = other.session.read_known_devices().log;
             let entries = log.entries.into_values().map(|entry| entry.signed);
             self.log_changes().receive(entries.collect()).unwrap();
         }
 
-        fn changes(&self) -> AreaChanges {
+        pub(crate) fn changes(&self) -> AreaChanges {
             AreaChanges::new(
                 self.session.clone(),
                 self.areas(),
@@ -373,11 +393,11 @@ mod tests {
             )
         }
 
-        fn areas(&self) -> AreaStore {
+        pub(crate) fn areas(&self) -> AreaStore {
             AreaStore::new(HouseholdFileProvider::new(self.device.folder.path()))
         }
 
-        fn rotation(&self) -> FamilyKeyRotation {
+        pub(crate) fn rotation(&self) -> FamilyKeyRotation {
             FamilyKeyRotation::new(
                 self.device.folder.path(),
                 self.device.keystore.clone(),
@@ -387,41 +407,45 @@ mod tests {
             )
         }
 
-        fn device_id(&self) -> DeviceId {
+        pub(crate) fn device_id(&self) -> DeviceId {
             self.session.read_locked_keyring().device_id
         }
 
         /// The family area and the private one.
-        fn open_areas(&self) -> (KeyedArea, KeyedArea) {
-            let open = self.session.read_open_household();
-            let family = open.keyring.family_key.area_id;
-            let find = |is_family: bool| {
-                let wanted = |area_id| (area_id == family) == is_family;
-                let key = open.area_keys.iter().find(|key| wanted(key.area_id));
-                let document = open.documents.iter().find(|area| wanted(area.area_id));
-                KeyedArea {
-                    document: document.unwrap().clone(),
-                    key: key.unwrap().clone(),
-                }
-            };
-            (find(true), find(false))
+        pub(crate) fn open_areas(&self) -> (KeyedArea, KeyedArea) {
+            let keyring = self.session.read_locked_keyring();
+            (
+                self.open_area(keyring.family_key.area_id),
+                self.open_area(keyring.personal_key_wrapped.area_id),
+            )
         }
 
-        fn note(&self, mut area: KeyedArea, note: &str) {
+        pub(crate) fn open_area(&self, area_id: AreaId) -> KeyedArea {
+            let open = self.session.read_syncable_household().unwrap();
+            open.into_area(area_id).unwrap()
+        }
+
+        /// Also while the app is locked.
+        pub(crate) fn note_in_background(&self, note: &str) {
+            let keys = self.session.read_locked_keyring().background.unwrap();
+            self.note(self.open_area(keys.area_key.area_id), note);
+        }
+
+        pub(crate) fn note(&self, mut area: KeyedArea, note: &str) {
             area.document.document.put(ROOT, note, true).unwrap();
             self.changes().commit(area).unwrap();
         }
 
-        fn note_for_family(&self, note: &str) {
+        pub(crate) fn note_for_family(&self, note: &str) {
             self.note(self.open_areas().0, note);
         }
 
-        fn note_in_private(&self, note: &str) {
+        pub(crate) fn note_in_private(&self, note: &str) {
             self.note(self.open_areas().1, note);
         }
 
         /// Whether a note is open here, and whether it lies on the disk.
-        fn has_note(&self, note: &str) -> (bool, bool) {
+        pub(crate) fn has_note(&self, note: &str) -> (bool, bool) {
             // Not in the middle of a change of key, like every other reader.
             let _saving = self.session.wait_for_saving();
             let open = self.session.read_open_household();
@@ -430,7 +454,7 @@ mod tests {
         }
 
         /// Syncs until every partner that is switched on was reached.
-        fn sync_until(&self, is_done: impl Fn() -> bool) {
+        pub(crate) fn sync_until(&self, is_done: impl Fn() -> bool) {
             try_for_a_while(|| {
                 self.sync.sync_changes(SyncTrigger::Changed);
                 is_done().then_some(())
@@ -439,20 +463,57 @@ mod tests {
         }
     }
 
-    fn contains(areas: &[AreaDocument], note: &str) -> bool {
+    pub(crate) fn contains(areas: &[AreaDocument], note: &str) -> bool {
         areas
             .iter()
             .any(|area| area.document.get(ROOT, note).unwrap().is_some())
     }
 
-    const BOTH: (bool, bool) = (true, true);
-    const NEITHER: (bool, bool) = (false, false);
+    pub(crate) const BOTH: (bool, bool) = (true, true);
+    pub(crate) const NEITHER: (bool, bool) = (false, false);
 
-    fn robin() -> HouseholdInvitationPurpose {
+    pub(crate) fn robin() -> HouseholdInvitationPurpose {
         HouseholdInvitationPurpose::NewPerson {
             name: "Robin".into(),
         }
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        sync::mpsc::{self},
+        time::Duration,
+    };
+
+    use automerge::{ActorId, AutoCommit, ROOT, ReadDoc, transaction::Transactable};
+    use mentalibra_core::{
+        device_log::{LogChange, Ownership, RemovalDecisions, SignedEntry},
+        household::{AreaDocument, DeviceId, DevicePublicKeys, FamilyKeyUpdate, SignedKeyUpdate},
+        log_identifiers::LogIdentifiers,
+    };
+    use mentalibra_store::{
+        key_wrapper::KeyWrapper, keys::KeyedArea, message_signer::MessageSigner,
+        secret_provider::SecretProvider,
+    };
+    use mentalibra_sync::sync_peer_provider::test_data::loopback_peers;
+
+    use super::{test_data::*, *};
+    use crate::sync_rules::SyncRules;
+    use crate::{
+        device_sync::list_entries,
+        dialog::SyncNoticeKind,
+        family_key_update_factory::FamilyKeyUpdateFactory,
+        household_devices::HouseholdDevices,
+        household_invitation_rules::HouseholdInvitationPurpose,
+        key_rotation_rules::KeyRotationRules,
+        log_entry_factory::LogEntryFactory,
+        setup_interactors::{
+            UnlockOutcome,
+            test_data::{PIN, consent_with, draft, offer},
+        },
+        sync_notices::SyncNotice,
+    };
 
     /// The phone confirms a recovery sheet. A new device restores with it
     /// as a person called like the phone's, finishes joining and syncs.
@@ -790,6 +851,76 @@ mod tests {
         assert!(!laptop.session.is_private_area_open());
     }
 
+    /// The two devices of Alex created their background area on their own.
+    #[test]
+    fn a_background_area_reaches_the_own_devices_even_while_they_are_locked() {
+        let (phone, laptop, robin) = trio();
+        phone.note_in_background("account");
+        laptop.note_in_background("calendar");
+        phone.sync_until(|| {
+            laptop.has_note("account") == BOTH && phone.has_note("calendar") == BOTH
+        });
+        for home in [&phone, &laptop] {
+            assert_eq!(home.notices.list(), []);
+        }
+
+        // Started again, nobody has typed the PIN yet.
+        let mut app = laptop.device.launch_app(&laptop.session);
+        app.start();
+        let holds = |home: &TestHome, note| {
+            let open = home.session.read_syncable_household().unwrap();
+            contains(&open.documents, note)
+        };
+        assert!(holds(&laptop, "account"));
+        laptop.note_in_background("while locked");
+        phone.note_in_background("progress");
+        phone.note_in_private("diary");
+        phone.sync_until(|| holds(&laptop, "progress") && holds(&phone, "while locked"));
+        assert!(!laptop.session.is_open());
+        assert!(!holds(&laptop, "diary"));
+
+        app.unlock_app(PIN).unwrap();
+        for note in ["account", "calendar", "while locked", "progress"] {
+            assert_eq!(laptop.has_note(note), BOTH, "{note}");
+            assert_eq!(robin.has_note(note), NEITHER, "{note}");
+        }
+    }
+
+    /// Robin has got hold of everything there is to know about the area.
+    #[test]
+    fn the_keys_of_a_background_area_do_not_open_the_way_to_it() {
+        let (phone, laptop, robin) = trio();
+        phone.note_in_background("account");
+        let exchange = |thief: &TestHome| {
+            let endpoint = phone.session.read_locked_keyring().device_secrets;
+            let endpoint = endpoint.public_keys().endpoint;
+            let peers = &thief.sync.peers;
+            let connection = peers.connect(&endpoint).unwrap();
+            let log = thief.session.read_known_devices().log;
+            peers.exchange_entries(&connection, list_entries(&log));
+            let keys = phone.session.read_locked_keyring().background.unwrap();
+            let mut stolen = phone.open_area(keys.area_key.area_id);
+            stolen.document =
+                HouseholdDocumentMapper::write_background_document(keys.area_key.area_id);
+            let document = &mut stolen.document.document;
+            document.put(ROOT, "trap", true).unwrap();
+            let exchanged = peers.exchange_areas(connection, vec![stolen], Arc::new(|| true));
+            exchanged.is_ok_and(|exchanged| {
+                let changed = exchanged.changed.into_iter();
+                let changed: Vec<AreaDocument> = changed.map(|area| area.document).collect();
+                contains(&changed, "account")
+            })
+        };
+        assert!(!exchange(&robin));
+        assert_eq!(phone.has_note("trap"), NEITHER);
+
+        // The own laptop gets it like this, until it is removed.
+        assert!(exchange(&laptop));
+        phone.remove(laptop.device_id());
+        phone.note_in_background("after removal");
+        assert!(!exchange(&laptop));
+    }
+
     #[test]
     fn stranger_gets_no_answer() {
         let mut peers = loopback_peers(2).into_iter();
@@ -1056,7 +1187,7 @@ mod tests {
                 SyncNotice::InvalidChanges(sender)
             ]
         );
-        assert_eq!(phone.session.read_open_household().documents.len(), 2);
+        assert_eq!(phone.session.read_open_household().documents.len(), 3);
     }
 
     /// The updates in the document that somebody signed.

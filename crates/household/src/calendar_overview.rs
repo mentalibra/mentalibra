@@ -7,15 +7,23 @@ use jiff::{
     civil::{Date, Weekday},
 };
 use mentalibra_core::{
-    event::{CalendarEntry, CalendarSubject, DateRange, EventOccurrence},
+    event::{CalendarEntry, CalendarSubject, DateRange, EventOccurrence, EventSource},
     event_draft::{EventEntry, EventVisibility},
     event_rules::EventRules,
+    feed::Feed,
     household::MemberId,
 };
 
 use crate::dialog::{
     CalendarDay, CalendarRow, CalendarRowSubject, CalendarView, EventKey, EventSummary, PersonName,
 };
+
+/// Whom and what the calendar can name.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CalendarNames<'a> {
+    pub persons: &'a [PersonName],
+    pub feeds: &'a [Feed],
+}
 
 /// Sorts events into days.
 #[derive(Debug)]
@@ -48,7 +56,7 @@ impl CalendarOverview {
     pub fn build(
         days: DateRange,
         mut entries: Vec<CalendarEntry>,
-        persons: &[PersonName],
+        names: CalendarNames<'_>,
     ) -> Vec<CalendarDay> {
         // The same order on every day and every device.
         entries.sort_by_cached_key(|entry| {
@@ -69,13 +77,16 @@ impl CalendarOverview {
             .take_while(|date| *date <= days.last_day)
             .map(|date| CalendarDay {
                 date,
-                rows: list_rows(date, &entries, persons),
+                rows: list_rows(date, &entries, names),
             })
             .collect()
     }
 
     /// The events in the trash, the latest first.
-    pub fn list_deleted(mut entries: Vec<EventEntry>, persons: &[PersonName]) -> Vec<EventSummary> {
+    pub fn list_deleted(
+        mut entries: Vec<EventEntry>,
+        names: CalendarNames<'_>,
+    ) -> Vec<EventSummary> {
         entries.retain(|entry| entry.event.trashed_at.is_some());
         entries.sort_by_key(|EventEntry { event, .. }| {
             (Reverse(event.trashed_at), event.created_at, event.event_id)
@@ -86,12 +97,12 @@ impl CalendarOverview {
             entry,
         });
         entries
-            .map(|occurrence| create_summary(&occurrence, persons))
+            .map(|occurrence| create_summary(&occurrence, names))
             .collect()
     }
 }
 
-fn list_rows(date: Date, entries: &[CalendarEntry], persons: &[PersonName]) -> Vec<CalendarRow> {
+fn list_rows(date: Date, entries: &[CalendarEntry], names: CalendarNames<'_>) -> Vec<CalendarRow> {
     let entries = entries.iter();
     let touches = |entry: &&CalendarEntry| entry.first_day <= date && date <= entry.last_day;
     let mut rows: Vec<_> = entries
@@ -105,11 +116,12 @@ fn list_rows(date: Date, entries: &[CalendarEntry], persons: &[PersonName]) -> V
                 .hours
                 .filter(|_| entry.last_day == date)
                 .map(|hours| hours.end),
+            is_notice: EventRules::is_notice(entry),
             subject: match &entry.subject {
                 CalendarSubject::Event(occurrence) => {
-                    CalendarRowSubject::Event(Box::new(create_summary(occurrence, persons)))
+                    CalendarRowSubject::Event(Box::new(create_summary(occurrence, names)))
                 }
-                CalendarSubject::Busy(member_id) => create_busy(*member_id, persons),
+                CalendarSubject::Busy(member_id) => create_busy(*member_id, names.persons),
             },
         })
         .collect();
@@ -127,7 +139,7 @@ fn create_busy(member_id: MemberId, persons: &[PersonName]) -> CalendarRowSubjec
 }
 
 /// Nobody is named who does not belong to the household any more.
-fn create_summary(occurrence: &EventOccurrence, persons: &[PersonName]) -> EventSummary {
+fn create_summary(occurrence: &EventOccurrence, names: CalendarNames<'_>) -> EventSummary {
     let EventOccurrence {
         entry,
         time,
@@ -147,10 +159,16 @@ fn create_summary(occurrence: &EventOccurrence, persons: &[PersonName]) -> Event
         person_names: event
             .person_ids
             .iter()
-            .filter_map(|id| find_person(*id, persons))
+            .filter_map(|id| find_person(*id, names.persons))
             .map(|person| person.name.clone())
             .collect(),
+        feed_name: find_feed(event.source, names.feeds).map(|feed| feed.name.clone()),
     }
+}
+
+fn find_feed(source: EventSource, feeds: &[Feed]) -> Option<&Feed> {
+    let mut feeds = feeds.iter();
+    feeds.find(|feed| source == EventSource::Feed(feed.feed_id))
 }
 
 fn find_person(id: MemberId, persons: &[PersonName]) -> Option<&PersonName> {
@@ -164,7 +182,7 @@ mod tests {
 
     use jiff::civil::{Time, date, time};
     use mentalibra_core::{
-        event::{CalendarHours, Event, EventTime},
+        event::{CalendarHours, Event, EventSource, EventTime},
         household::{EventId, Timestamp},
     };
 
@@ -209,6 +227,7 @@ mod tests {
         EventEntry {
             event: Event {
                 event_id: EventId::from_bytes([1; 16]),
+                source: EventSource::Mentalibra,
                 title: title.into(),
                 place: None,
                 time: EventTime::AllDay {
@@ -240,6 +259,13 @@ mod tests {
         vec![person(3, "Alex", true), person(4, "Robin", false)]
     }
 
+    const fn names(persons: &[PersonName]) -> CalendarNames<'_> {
+        CalendarNames {
+            persons,
+            feeds: &[],
+        }
+    }
+
     fn at(hour: i8) -> Time {
         time(hour, 0, 0, 0)
     }
@@ -268,7 +294,7 @@ mod tests {
 
     /// The titles of each day, with the hours that show there.
     fn list(entries: Vec<CalendarEntry>, range: DateRange) -> Vec<Vec<String>> {
-        let days = CalendarOverview::build(range, entries, &persons()).into_iter();
+        let days = CalendarOverview::build(range, entries, names(&persons())).into_iter();
         days.map(|day| {
             let rows = day.rows.into_iter();
             rows.map(|row| {
@@ -331,7 +357,7 @@ mod tests {
         use EventVisibility::{BusyOnly, Private, Shared};
         for (visibility, is_private) in [(Shared, false), (BusyOnly, true), (Private, true)] {
             let deleted = vec![event("Judo", visibility, Some(1))];
-            let summary = CalendarOverview::list_deleted(deleted, &persons()).remove(0);
+            let summary = CalendarOverview::list_deleted(deleted, names(&persons())).remove(0);
             assert_eq!(summary.key.is_private, is_private);
             assert_eq!(summary.draft.visibility, visibility);
             assert_eq!(summary.person_names, ["Alex"]);
@@ -347,7 +373,7 @@ mod tests {
             shared("There", None),
             shared("Second", Some(2)),
         ];
-        let deleted = CalendarOverview::list_deleted(entries, &persons()).into_iter();
+        let deleted = CalendarOverview::list_deleted(entries, names(&persons())).into_iter();
         let titles: Vec<_> = deleted.map(|event| event.draft.title).collect();
         assert_eq!(titles, ["Second", "First"]);
     }

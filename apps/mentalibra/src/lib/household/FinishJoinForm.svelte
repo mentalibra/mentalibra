@@ -1,5 +1,6 @@
 <script lang="ts">
   import { pickLocale, t, type MessageKey } from "#lib/i18n.ts";
+  import { pageAfterSetup } from "#lib/settings/wake.ts";
   import { current } from "./current-page.svelte.ts";
   import Field from "./Field.svelte";
   import { finishJoining, type ApprovedJoin } from "./pairing.ts";
@@ -37,7 +38,7 @@
       if (outcome.kind === "Finished") {
         // The joined household is open, its private area included.
         privateArea.open = true;
-        current.page = { name: "today", household: outcome.value };
+        current.page = await pageAfterSetup(outcome.value);
       }
     } catch {
       problem = "householdNotSaved";
