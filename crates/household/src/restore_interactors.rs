@@ -20,6 +20,7 @@ use mentalibra_store::{
 use serde::Serialize;
 
 use crate::{
+    background_area::BackgroundArea,
     clock_provider::ClockProvider,
     dialog::{BackupPreview, HouseholdSummary, InputProblem, RestoreDraft},
     pending_backup::PendingBackup,
@@ -55,6 +56,7 @@ pub enum RestoreHouseholdOutcome {
 #[derive(Debug)]
 pub struct RestoreInteractors {
     households: HouseholdStore,
+    background_area: BackgroundArea,
     session: Session,
     pending: PendingBackup,
 }
@@ -64,12 +66,12 @@ impl RestoreInteractors {
     pub fn new(folder: &Path, keystore: KeystoreProvider, session: Session) -> Self {
         let files = HouseholdFileProvider::new(folder);
         let protector = KeyringProtector::new(keystore);
+        let areas = AreaStore::new(files.clone());
+        let device_log = DeviceLogStore::new(files.clone(), protector.clone());
+        let keyrings = KeyringStore::new(files, protector);
         Self {
-            households: HouseholdStore::new(
-                AreaStore::new(files.clone()),
-                DeviceLogStore::new(files.clone(), protector.clone()),
-                KeyringStore::new(files, protector),
-            ),
+            background_area: BackgroundArea::new(keyrings.clone(), areas.clone(), session.clone()),
+            households: HouseholdStore::new(areas, device_log, keyrings),
             session,
             pending: PendingBackup::default(),
         }
@@ -140,11 +142,13 @@ impl RestoreInteractors {
         self.pending.discard();
         let household = HouseholdDocumentMapper::read_household(&founded.documents);
         self.session.install_known_devices(founded.known_devices);
+        let _saving = self.session.wait_for_saving();
         self.session.open_session(OpenHousehold {
             keyring,
-            area_keys: vec![founded.keys.family_key, founded.keys.personal_key],
+            area_keys: vec![founded.keys.family_key, founded.keys.personal_key.clone()],
             documents: founded.documents,
         });
+        self.background_area.prepare(&founded.keys.personal_key);
         Ok(RestoreHouseholdOutcome::Restored(HouseholdSummary::from(
             &household,
         )))
@@ -350,6 +354,8 @@ mod tests {
         let preview = open(&mut page, &app.read_backup(), &lines);
         let draft = draft(member_id(&preview, "Alex"));
         page.restore_household(&draft, PIN).unwrap();
+        let background = session.read_locked_keyring().background.unwrap();
+        assert!(session.is_area_held(background.area_key.area_id));
         let known = session.read_known_devices();
         let former = app.session.read_known_devices().log;
         let entries = former.entries.into_values().map(|entry| entry.signed);

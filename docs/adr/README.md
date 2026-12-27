@@ -27,3 +27,4 @@ Every important decision lives in its own short file: context, decision, consequ
 | [0021](0021-the-app-updates-itself.md) | The app updates itself with releases that the project has signed | accepted |
 | [0022](0022-background-area.md) | A background area for each person that opens without the app PIN | accepted |
 | [0023](0023-number-comparison-when-pairing.md) | Devices compare a number when pairing | accepted |
+| [0024](0024-encrypted-backups-in-a-folder.md) | Encrypted backups in a folder of the household's choice | accepted |

@@ -3,20 +3,28 @@
 use automerge::{AutoCommit, ObjId, ObjType, ROOT, ReadDoc, Value};
 use sha2::{Digest, Sha256};
 
-use crate::{area_schema::BACKUP_STATUS, household::AreaDocument};
+use crate::{area_schema as schema, household::AreaDocument};
+
+/// What the devices write all the time without anybody changing anything.
+const NO_CONTENT: [&str; 4] = [
+    schema::BACKUP_STATUS,
+    schema::DEVICE_STATUS,
+    schema::JOB,
+    schema::WAKE_ENDPOINT,
+];
 
 /// Calculates the fingerprint of what the app shows of an area.
 #[derive(Debug)]
 pub struct AreaFingerprint;
 
 impl AreaFingerprint {
-    /// Leaves out what the devices tell of their backups. Otherwise each
-    /// backup would be a reason for the next one.
+    /// Leaves out what the devices tell of themselves. Otherwise each backup
+    /// would be a reason for the next one.
     pub fn calculate(area: &AreaDocument) -> [u8; 32] {
         let mut hasher = Sha256::new();
         let document = &area.document;
         for key in document.keys(ROOT) {
-            if !key.starts_with(BACKUP_STATUS) {
+            if !NO_CONTENT.iter().any(|kind| key.starts_with(kind)) {
                 add_entry(&mut hasher, document, &ROOT, &key);
             }
         }
@@ -87,11 +95,14 @@ mod tests {
     }
 
     #[test]
-    fn telling_of_a_backup_is_no_change() {
+    fn what_devices_tell_of_themselves_is_no_change() {
         let area = family();
         let before = AreaFingerprint::calculate(&area);
         let device = DeviceId::from_bytes([1; 16]);
-        let area = BackupStatusEntries::note(area, device, date(2027, 1, 5));
+        let mut area = BackupStatusEntries::note(area, device, date(2027, 1, 5));
+        for key in ["device_status:1:seen_at", "job:1:claim", "wake_endpoint:1"] {
+            put(&mut area.document, &ROOT, key, 5);
+        }
         assert_eq!(before, AreaFingerprint::calculate(&area));
     }
 

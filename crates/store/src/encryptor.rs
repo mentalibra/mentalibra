@@ -110,7 +110,11 @@ fn area_header(format: u8, area_id: AreaId, key_version: u32) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{keys::Secret, secret_provider::draw_bytes};
+    use crate::{
+        backup::{BackupPartKind, test_data::header},
+        keys::Secret,
+        secret_provider::draw_bytes,
+    };
 
     const PLAINTEXT: &[u8] = b"made-up test content";
 
@@ -124,6 +128,16 @@ mod tests {
             version: 7,
             secret: Secret::new(draw_bytes()),
         }
+    }
+
+    #[test]
+    fn a_part_of_a_backup_is_bound_to_its_header() {
+        let key = BackupKey(Secret::new(draw_bytes()));
+        let mut part = Encryptor::encrypt_part(&key, header(BackupPartKind::Family), PLAINTEXT);
+        let opened = Encryptor::decrypt_part(&key, &part).unwrap();
+        assert_eq!(opened.as_slice(), PLAINTEXT);
+        part.header.salt[0] ^= 1;
+        assert!(Encryptor::decrypt_part(&key, &part).is_none());
     }
 
     #[test]

@@ -208,9 +208,21 @@ mod tests {
         assert_eq!(BackupCodec::decode(&bytes), Ok(largest));
         let larger = backup(MAX_FILE_BYTES - empty + 1);
         assert_eq!(BackupCodec::encode(&larger), Err(TooLarge));
-        let bytes = [&bytes[..], &[0]].concat();
+        let bytes = to_bytes(&larger, [MARK, &[FORMAT]].concat());
         let read = BackupCodec::decode(&bytes);
         assert_eq!(read, Err(BackupFileProblem::Damaged));
+    }
+
+    #[test]
+    fn the_unencrypted_bytes_are_never_moved() {
+        let family = FamilyBackup {
+            content: vec![0; 2000],
+            device_log: vec![0; 3000],
+            decisions: vec![0; 4000],
+            ..family()
+        };
+        let bytes = BackupCodec::encode_family(&family);
+        assert_eq!(bytes.capacity(), 9000 + 1024);
     }
 
     #[test]

@@ -208,7 +208,11 @@ pub(crate) mod test_data {
         }
 
         pub fn choose_folder(&self) -> ChooseFolderOutcome {
-            *self.picker.0.lock().unwrap() = Some(backup_folder(self.place.path()));
+            self.choose(self.place.path())
+        }
+
+        pub fn choose(&self, path: &Path) -> ChooseFolderOutcome {
+            *self.picker.0.lock().unwrap() = Some(backup_folder(path));
             self.page.choose_backup_folder().unwrap()
         }
 
@@ -296,7 +300,7 @@ pub(crate) mod test_data {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
+    use std::{collections::BTreeSet, fs};
 
     use mentalibra_core::{
         device_log::Ownership, household::Member,
@@ -304,6 +308,7 @@ mod tests {
     };
 
     use super::{test_data::*, *};
+    use crate::backup_folder_provider::{BackupFolderProvider, test_data::backup_folder};
 
     /// Changes the household and makes the last backup look a day old.
     fn after_a_day(app: &BackedUpDevice, name: &str) {
@@ -398,6 +403,11 @@ mod tests {
         app.replace_sheet();
         app.page.back_up_if_due();
         assert_eq!(app.files().len(), 2);
+
+        let folder = backup_folder(app.place.path());
+        let files = BackupFolderProvider::list_files(&folder, "").unwrap();
+        let sheets: BTreeSet<_> = files.iter().map(|file| file.sheet_id.unwrap()).collect();
+        assert_eq!(sheets.len(), 2, "every file tells its sheet");
     }
 
     #[test]
@@ -415,6 +425,23 @@ mod tests {
         assert!(status.last_saved_at < saved_at);
         assert!(status.last_saved_at.is_some());
         fs::rename(&elsewhere, app.place.path()).unwrap();
+    }
+
+    #[test]
+    fn another_folder_has_no_backup_yet() {
+        let app = BackedUpDevice::new();
+        app.replace_sheet();
+        app.choose_folder();
+        let failed = ChooseFolderOutcome::Failed(BackupProblem::FolderGone);
+        let elsewhere = app.place.path().with_added_extension("elsewhere");
+        fs::rename(app.place.path(), &elsewhere).unwrap();
+        assert_eq!(app.choose_folder(), failed);
+        let status = app.page.show_backup_status();
+        assert!(status.last_saved_at.is_some(), "the same folder as before");
+        fs::rename(&elsewhere, app.place.path()).unwrap();
+
+        assert_eq!(app.choose(&elsewhere), failed);
+        assert_eq!(app.page.show_backup_status().last_saved_at, None);
     }
 
     #[test]

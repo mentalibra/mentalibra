@@ -356,6 +356,8 @@ mod tests {
         assert_eq!(opened.unwrap_err(), OpenProblem::Damaged, "removed");
     }
 
+    type Change = Box<dyn Fn(&mut FamilyBackup)>;
+
     #[test]
     fn what_does_not_belong_together_is_damaged() {
         let household = TestHousehold::new();
@@ -365,7 +367,7 @@ mod tests {
         let empty = AreaCodec::encode_area(&mut empty);
         let private = AreaCodec::encode_area(&mut household.documents[1].clone());
         let private_id = household.documents[1].area_id;
-        let changes: [(&str, Box<dyn Fn(&mut FamilyBackup)>); 8] = [
+        let changes: [(&str, Change); 8] = [
             (
                 "member",
                 Box::new(|f| f.member_id = MemberId::from_bytes([1; 16])),
