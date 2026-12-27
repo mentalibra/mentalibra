@@ -1,6 +1,7 @@
 //! What the app can do with a household. Knows nothing about the UI.
 
 pub mod alarm_provider;
+mod approved_join_mapping;
 pub mod area_access_interactors;
 pub mod area_changes;
 pub mod area_selection;

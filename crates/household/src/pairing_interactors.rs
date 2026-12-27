@@ -38,7 +38,7 @@ use crate::{
     join_rules::{JoinRules, JoiningAs},
     log_entry_factory::LogEntryFactory,
     open_household_invitations::{NoneLeft, OpenHouseholdInvitations, TakeProblem},
-    pending_join_approval::{ApprovedDevice, Outdated, PendingJoinApproval},
+    pending_join_approval::{Outdated, PendingJoinApproval},
     private_area::PrivateArea,
     session::{OpenHousehold, Session},
     setup_rules::SetupRules,
@@ -122,16 +122,6 @@ pub struct ApprovedJoin {
     pub household: HouseholdSummary,
     /// The page hands it back with the PIN: only this approval is saved.
     pub approval_id: String,
-}
-
-impl ApprovedJoin {
-    /// `asked_as` are the keys this device drew for the attempt.
-    pub(crate) fn of(approved: &ApprovedDevice, asked_as: &DevicePublicKeys) -> Self {
-        Self {
-            household: summarize(&approved.documents),
-            approval_id: PendingJoinApproval::approval_id(asked_as),
-        }
-    }
 }
 
 /// What became of accepting an approval.
@@ -591,7 +581,7 @@ fn receive_join_approval(
     if !offer.is_some_and(|offer| JoinRules::check_approval(&approved, &offer).is_ok()) {
         return rejected();
     }
-    let answer = ApprovedJoin::of(&approved, asked_as);
+    let answer = ApprovedJoin::from((&approved, asked_as));
     if pending.hold_approval_for(asked_as, approved) {
         JoinAnswer::Approved(answer)
     } else {
