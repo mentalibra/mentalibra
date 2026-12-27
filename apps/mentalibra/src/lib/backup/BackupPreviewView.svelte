@@ -17,6 +17,10 @@
   <dt>{t(locale, "backupPeople")}</dt>
   <dd>{preview.members.map((member) => member.name).join(", ")}</dd>
 </dl>
+{#if preview.is_disputed}
+  <p role="alert">{t(locale, "backupDisputed")}</p>
+{/if}
+<p>{t(locale, "backupMayBeOutdated")}</p>
 <p>{t(locale, "backupNotIncluded")}</p>
 
 <style>

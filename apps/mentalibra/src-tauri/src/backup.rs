@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use base64::{Engine, engine::general_purpose::STANDARD};
 use mentalibra_household::{
     backup_interactors::{BackUpOutcome, BackupInteractors, ChooseFolderOutcome},
     dialog::{BackupStatus, RestoreDraft},
@@ -57,12 +58,15 @@ pub fn dismiss_backup_notice(
 pub fn open_backup(
     app: AppHandle,
     interactors: State<'_, SharedInteractors>,
-    bytes: Vec<u8>,
+    content: String,
     lines: Vec<String>,
-) -> OpenBackupOutcome {
-    interactors.run(&app, |interactors| {
+) -> Result<OpenBackupOutcome, String> {
+    let bytes = STANDARD
+        .decode(content)
+        .map_err(|error| error.to_string())?;
+    Ok(interactors.run(&app, |interactors| {
         interactors.restore.open_backup(&bytes, &lines)
-    })
+    }))
 }
 
 #[tauri::command(async)]

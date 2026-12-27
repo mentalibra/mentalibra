@@ -3408,6 +3408,7 @@ name = "mentalibra-app"
 version = "0.1.0"
 dependencies = [
  "automerge",
+ "base64 0.22.1",
  "iroh",
  "jni 0.21.1",
  "llama-cpp-2",

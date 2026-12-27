@@ -300,6 +300,7 @@ mod tests {
         assert_eq!(preview.household_name, "Sample household");
         assert_eq!(preview.saved_by_device, "Test phone");
         assert_eq!(preview.saved_by_member, "Alex");
+        assert!(!preview.is_disputed);
         assert_eq!(preview.members.len(), 2);
         let start = device.launch_app(&Session::default()).start();
         assert_eq!(start, StartOutcome::NoHousehold, "nothing is saved yet");

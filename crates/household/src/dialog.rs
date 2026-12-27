@@ -609,6 +609,8 @@ pub struct BackupPreview {
     pub saved_at: Timestamp,
     pub saved_by_device: String,
     pub saved_by_member: String,
+    /// The household had not agreed whether that device still belongs to it.
+    pub is_disputed: bool,
     pub members: Vec<BackupMember>,
 }
 

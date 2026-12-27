@@ -778,6 +778,10 @@ export const messages = {
     backupSavedAt: "Saved on",
     backupSavedBy: "Saved by",
     backupPeople: "People",
+    backupDisputed:
+      "When this backup was made, devices of your household had removed each other. Restore it only if you are sure that you can trust this device.",
+    backupMayBeOutdated:
+      "The app cannot tell whether there is a newer backup, or whether this device was removed later.",
     backupNotIncluded:
       "Private entries and the vault are not in the backup yet.",
     backupGoodToKnow: "Good to know",
@@ -1596,6 +1600,10 @@ export const messages = {
     backupSavedAt: "Gesichert am",
     backupSavedBy: "Gesichert von",
     backupPeople: "Personen",
+    backupDisputed:
+      "Als diese Sicherung entstand, hatten sich Geräte eures Haushalts gegenseitig entfernt. Stell sie nur wieder her, wenn du sicher bist, dass du diesem Gerät trauen kannst.",
+    backupMayBeOutdated:
+      "Die App kann nicht erkennen, ob es eine neuere Sicherung gibt oder ob dieses Gerät später entfernt wurde.",
     backupNotIncluded:
       "Private Einträge und der Tresor sind noch nicht in der Sicherung.",
     backupGoodToKnow: "Gut zu wissen",

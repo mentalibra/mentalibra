@@ -46,7 +46,11 @@ impl BackupCodec {
             .ok_or(BackupFileProblem::NoBackup)?;
         match content.split_first() {
             Some((&FORMAT, content)) if bytes.len() <= MAX_FILE_BYTES => {
-                from_bytes(content).ok_or(BackupFileProblem::Damaged)
+                match from_bytes::<SealedBackup>(content) {
+                    // Nobody would read it, and the person would not know.
+                    Some(backup) if backup.private.is_some() => Err(BackupFileProblem::NewerFormat),
+                    backup => backup.ok_or(BackupFileProblem::Damaged),
+                }
             }
             Some((&format, _)) if format > FORMAT => Err(BackupFileProblem::NewerFormat),
             _ => Err(BackupFileProblem::Damaged),
@@ -132,13 +136,20 @@ mod tests {
 
     #[test]
     fn a_file_is_read_as_it_was_written() {
-        let mut backup = backup(3);
-        backup.private = Some(backup.family.clone());
+        let backup = backup(3);
         let bytes = BackupCodec::encode(&backup).unwrap();
         assert_eq!(BackupCodec::decode(&bytes), Ok(backup));
         let family = family();
         let read = BackupCodec::decode_family(&BackupCodec::encode_family(&family));
         assert!(read == Some(family));
+    }
+
+    #[test]
+    fn a_private_part_is_not_passed_over() {
+        let mut backup = backup(3);
+        backup.private = Some(backup.family.clone());
+        let read = BackupCodec::decode(&BackupCodec::encode(&backup).unwrap());
+        assert_eq!(read, Err(BackupFileProblem::NewerFormat));
     }
 
     /// Backups are opened years later.

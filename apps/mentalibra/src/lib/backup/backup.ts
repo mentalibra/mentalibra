@@ -44,6 +44,8 @@ export type BackupPreview = {
   saved_at: Timestamp;
   saved_by_device: string;
   saved_by_member: string;
+  /** The household had not agreed whether that device still belongs to it. */
+  is_disputed: boolean;
   members: BackupMember[];
 };
 
@@ -72,8 +74,27 @@ export const backUpNow = () => invoke<BackUpOutcome>("back_up_now");
 
 export const dismissBackupNotice = () => invoke<void>("dismiss_backup_notice");
 
-export const openBackup = (bytes: Uint8Array, lines: string[]) =>
-  invoke<OpenBackupOutcome>("open_backup", { bytes: Array.from(bytes), lines });
+/** Rejects if the file cannot be read. */
+export async function openBackup(file: Blob, lines: string[]) {
+  const content = await readBase64(file);
+  return invoke<OpenBackupOutcome>("open_backup", { content, lines });
+}
+
+/**
+ * As text, because the bytes would reach the app as a list of numbers, many
+ * times as large.
+ */
+const readBase64 = (file: Blob) =>
+  new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(reader.error);
+    // Begins with the kind of file, up to the first comma.
+    reader.onload = () => {
+      const url = String(reader.result);
+      resolve(url.slice(url.indexOf(",") + 1));
+    };
+    reader.readAsDataURL(file);
+  });
 
 export const closeBackup = () => invoke<void>("close_backup");
 

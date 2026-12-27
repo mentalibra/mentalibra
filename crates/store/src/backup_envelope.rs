@@ -2,15 +2,15 @@
 
 use mentalibra_core::{
     area_codec::AreaCodec,
-    device_log::{DeviceAccess, EntryId, SignedEntry},
+    device_log::{EntryId, SignedEntry},
     device_log_codec::DeviceLogCodec,
     household::RecoveryCode,
 };
 
 use crate::{
     backup::{
-        BackupContent, BackupPartKind, FamilyBackup, OpenProblem, OpenedFamily, SealedBackup,
-        SealedPart,
+        BackupAuthor, BackupContent, BackupPartKind, FamilyBackup, OpenProblem, OpenedFamily,
+        SealedBackup, SealedPart,
     },
     backup_codec::BackupCodec,
     backup_part_rules::BackupPartRules,
@@ -45,7 +45,7 @@ impl BackupEnvelope {
         let own_key = content.device_secrets.public_keys().endpoint;
         DeviceLogCodec::decode_log(&content.family.device_log)
             .and_then(|(anchor, entries)| find_author(&content.family, anchor, entries))
-            .filter(|author| author.public_keys.endpoint == own_key)
+            .filter(|author| author.device.public_keys.endpoint == own_key)
             .and_then(|author| read_content(&content.family, author))
             .ok_or(SealProblem::WouldNotOpen)?;
         seal_unchecked(content)
@@ -88,7 +88,7 @@ fn open_signed(bytes: &[u8], code: &RecoveryCode) -> Option<OpenedFamily> {
         return None;
     }
     let saved_by = find_author(&family, household_anchor, entries)?;
-    let endpoint = &saved_by.public_keys.endpoint;
+    let endpoint = &saved_by.device.public_keys.endpoint;
     MessageSigner::verify_part(BackupPartKind::Family, &signed, endpoint)
         .then(|| read_content(&family, saved_by))?
 }
@@ -97,7 +97,7 @@ fn find_author(
     family: &FamilyBackup,
     household_anchor: EntryId,
     entries: Vec<SignedEntry>,
-) -> Option<DeviceAccess> {
+) -> Option<BackupAuthor> {
     if entries.len() > MAX_LOG_ENTRIES {
         return None;
     }
@@ -106,7 +106,7 @@ fn find_author(
     BackupPartRules::find_author(family, &log, &decisions)
 }
 
-fn read_content(family: &FamilyBackup, saved_by: DeviceAccess) -> Option<OpenedFamily> {
+fn read_content(family: &FamilyBackup, saved_by: BackupAuthor) -> Option<OpenedFamily> {
     let document = AreaCodec::decode_area(&family.content).ok()?;
     let document = BackupPartRules::check_family(family, document)?;
     Some(OpenedFamily {
@@ -199,7 +199,8 @@ pub(crate) mod test_data {
 #[cfg(test)]
 mod tests {
     use mentalibra_core::{
-        device_log::{EntryId, JoinOffer, LogChange, LogEntry, Ownership},
+        device_log::{JoinOffer, LogChange, LogEntry, Ownership, RemovalDecisions},
+        device_log_merge::DeviceLogMerge,
         household::{AreaId, DeviceId, MemberId, Timestamp},
         household_document_mapper::HouseholdDocumentMapper,
         log_identifiers::LogIdentifiers,
@@ -291,8 +292,8 @@ mod tests {
         let opened = BackupEnvelope::open(&sealed.family, &household.code).unwrap();
         assert_eq!(opened.backup_id, content.family.backup_id);
         assert_eq!(opened.saved_at, content.family.saved_at);
-        assert_eq!(opened.saved_by.device_id, content.family.device_id);
-        assert_eq!(opened.saved_by.name, "Tablet");
+        assert_eq!(opened.saved_by.device.device_id, content.family.device_id);
+        assert_eq!(opened.saved_by.device.name, "Tablet");
         assert_eq!(
             HouseholdDocumentMapper::read_household(&[opened.document]),
             HouseholdDocumentMapper::read_household(&household.documents)
@@ -400,6 +401,49 @@ mod tests {
         write(&mut household, removal);
         let opened = seal_and_open(&household, |content| save_as(content, &tablet));
         assert_eq!(opened.unwrap_err(), OpenProblem::Damaged, "removed");
+    }
+
+    /// Two devices removed each other, and the file itself says who was right.
+    #[test]
+    fn an_author_who_vouches_for_itself_is_marked() {
+        let mut household = TestHousehold::new();
+        let tablet = add_device(&mut household);
+        assert!(
+            !seal_and_open(&household, |_| {})
+                .unwrap()
+                .saved_by
+                .is_disputed
+        );
+        let anchor = household.log.household_anchor;
+        let last = last_entry(&household);
+        let phone = household.keys.device_secrets.clone();
+        let removal = |author: &DeviceSecrets, target: &DeviceSecrets| {
+            let target = target.public_keys().endpoint;
+            let entry = LogEntry {
+                household_anchor: Some(anchor),
+                author: author.public_keys().endpoint,
+                parents: vec![last],
+                affects_access: true,
+                change: LogChange::DevicesRemoved {
+                    device_ids: vec![LogIdentifiers::device_id(&target)],
+                },
+                written_at: Timestamp { unix_millis: 3 },
+            };
+            MessageSigner::sign_entry(&entry, &author.endpoint).unwrap()
+        };
+        let by_phone = removal(&phone, &tablet);
+        let by_tablet = removal(&tablet, &phone);
+        let decisions = RemovalDecisions {
+            decisions: [(by_phone.entry_id, false), (by_tablet.entry_id, true)].into(),
+        };
+        household.log = DeviceLogMerge::add(household.log, vec![by_phone, by_tablet]);
+        let opened = seal_and_open(&household, |content| save_as(content, &tablet));
+        assert_eq!(opened.unwrap_err(), OpenProblem::Damaged, "undecided");
+        let opened = seal_and_open(&household, |content| {
+            save_as(content, &tablet);
+            content.family.decisions = DeviceLogCodec::encode_decisions(&decisions);
+        });
+        assert!(opened.unwrap().saved_by.is_disputed);
     }
 
     type Change = Box<dyn Fn(&mut FamilyBackup)>;

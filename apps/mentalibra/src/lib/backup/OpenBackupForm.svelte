@@ -40,8 +40,7 @@
     }
     busy = true;
     try {
-      const bytes = new Uint8Array(await file.arrayBuffer());
-      const outcome = await openBackup(bytes, lines);
+      const outcome = await openBackup(file, lines);
       typos = outcome.kind === "Typos" ? outcome.value : [];
       problem = problemAfterOpen(outcome);
       if (outcome.kind === "Opened") onopened(outcome.value);

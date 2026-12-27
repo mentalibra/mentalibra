@@ -8,7 +8,7 @@ use mentalibra_core::{
     household_document_mapper::HouseholdDocumentMapper,
 };
 
-use crate::backup::FamilyBackup;
+use crate::backup::{BackupAuthor, FamilyBackup};
 
 /// Checks the family part of a backup.
 #[derive(Debug)]
@@ -17,19 +17,25 @@ pub struct BackupPartRules;
 impl BackupPartRules {
     /// The device that says it made the backup, if it belonged to that person
     /// and to the household then. Answers count only where the log itself
-    /// shows a dispute.
+    /// shows a dispute. The device brought them itself, so the person has to
+    /// hear if it belongs to the household only because of them.
     pub fn find_author(
         family: &FamilyBackup,
         log: &DeviceLog,
         decisions: &RemovalDecisions,
-    ) -> Option<DeviceAccess> {
+    ) -> Option<BackupAuthor> {
         let undecided = DeviceLogRules::decide_access(log, &RemovalDecisions::default());
         let decisions = DisputedRemovals::take_over(decisions, &undecided);
         let access = DeviceLogRules::decide_access(log, &decisions);
-        access.devices.into_iter().find(|device| {
+        let is_active = |device: &DeviceAccess| {
             device.device_id == family.device_id
                 && device.member_id == family.member_id
                 && device.state == DeviceState::Active
+        };
+        let device = access.devices.into_iter().find(is_active)?;
+        Some(BackupAuthor {
+            device,
+            is_disputed: !undecided.devices.iter().any(is_active),
         })
     }
 

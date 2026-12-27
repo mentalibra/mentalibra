@@ -120,13 +120,21 @@ impl fmt::Debug for SignedPart {
     }
 }
 
+/// The device that made a backup, as the device log had it then.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackupAuthor {
+    pub device: DeviceAccess,
+    /// Devices of the household had removed each other, and this one belongs
+    /// to it only by an answer that it brought itself.
+    pub is_disputed: bool,
+}
+
 /// A family part that passed every check.
 #[derive(Debug, Clone)]
 pub struct OpenedFamily {
     pub backup_id: BackupId,
     pub saved_at: Timestamp,
-    /// The device that made the backup, as the device log had it then.
-    pub saved_by: DeviceAccess,
+    pub saved_by: BackupAuthor,
     pub document: AreaDocument,
 }
 

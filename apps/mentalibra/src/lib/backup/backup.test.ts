@@ -23,6 +23,7 @@ describe("problemAfterOpen", () => {
       saved_at: { unix_millis: 0 },
       saved_by_device: "Laptop",
       saved_by_member: "Alex",
+      is_disputed: false,
       members: [],
     };
     expect(problemAfterOpen({ kind: "Opened", value })).toBeNull();
