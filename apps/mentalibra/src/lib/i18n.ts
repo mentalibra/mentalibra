@@ -726,6 +726,80 @@ export const messages = {
       "No device of your household answered in time. Open Mentalibra on one of them, then try again here.",
     restoreNotReachable:
       "This device could not start waiting. Check the network, or whether another device is already waiting with this sheet.",
+    backupTitle: "Backup",
+    backupPurpose:
+      "A backup brings your household back if all your devices are lost at once. It is encrypted. Only your recovery sheet opens it.",
+    backupNeverSaved: "This device has not made a backup yet.",
+    backupLastSaved: "Last backup of this device:",
+    backupOthersSaved: "Another device last made one on",
+    backupFolder: "Folder:",
+    backupChooseFolder: "Choose a folder",
+    backupOtherFolder: "Choose another folder",
+    backupFolderAdvice:
+      "Choose a folder that is not only on this device, for example one that your cloud storage copies, or a USB stick. Mentalibra then saves there once a day if something changed.",
+    backUpNow: "Back up now",
+    backingUp: "Backing up …",
+    backupOnlyWindows:
+      "For now, backups are made on a Windows computer of your household. You can check one here.",
+    backupNeedsSheet:
+      "Backups need a recovery sheet from this version of the app. Please make a new one first.",
+    backupNoSheet:
+      "No backup was made, because your household has no recovery sheet that could open it.",
+    backupFolderGone:
+      "The folder cannot be found. Connect the drive again or choose another folder.",
+    backupNoSpace: "There is not enough space in the folder.",
+    backupNotWritable:
+      "Mentalibra could not write to the folder. Choose another one.",
+    backupTooLarge: "Your household has become too large for a backup.",
+    backupCopyDamaged:
+      "The new backup could not be read back correctly. The older ones are still there. Check the drive.",
+    backupNotShown: "The state of the backups could not be read.",
+    backupFolderNotSaved:
+      "The folder could not be remembered on this device. Check the free storage and try again.",
+    backupCheck: "Check a backup",
+    backupCheckIntro:
+      "This shows whether your recovery sheet really opens the backup. Nothing is changed.",
+    backupCheckPassed: "Your recovery sheet opens this backup.",
+    backupFile: "Backup file",
+    backupFileMissing: "Please choose the backup file.",
+    backupSheetLines:
+      "Type the five lines of the recovery sheet that was valid when the backup was made.",
+    backupOpen: "Open the backup",
+    backupOtherSheet:
+      "The backup does not open with this recovery sheet. Take the sheet that was valid when the backup was made.",
+    backupNoBackup: "This file is not a backup of Mentalibra.",
+    backupNewerFormat:
+      "A newer version of Mentalibra made this backup. Update the app first.",
+    backupDamaged:
+      "This backup is damaged or was not made by your household. Take another one.",
+    backupNotRead: "The file could not be read. Please try again.",
+    backupSavedAt: "Saved on",
+    backupSavedBy: "Saved by",
+    backupPeople: "People",
+    backupNotIncluded:
+      "Private entries and the vault are not in the backup yet.",
+    backupGoodToKnow: "Good to know",
+    backupSecondSheet:
+      "If the sheet and your devices are lost in the same fire, no backup helps. Keep a second copy of the sheet somewhere else, for example with your grandparents.",
+    backupOldSheet:
+      "A new recovery sheet only protects new backups. If somebody else may have the old one, delete the old backups yourself, also from the bin of your cloud storage.",
+    backupLostDevices:
+      "Every device only deletes its own old backups. You can delete those of a lost device yourself.",
+    backupNotice:
+      "No backup of your household is known from the last two weeks.",
+    restoreQuestion:
+      "Does Mentalibra still work on another device of your household? Then that device lets this one in, and nothing is lost.",
+    restoreFromDevice: "Yes, on another device",
+    restoreFromBackup: "No, restore from a backup",
+    restoreBackupIntro:
+      "You need the newest backup file and your recovery sheet. A new household is made with everything that is in the backup.",
+    backupWho: "Who are you?",
+    backupWhoMissing: "Please choose who you are.",
+    backupOthersJoinAgain:
+      "The other people are still shown, but have to join again with an invitation. Lost devices no longer have access.",
+    backupOutdated:
+      "The backup is no longer open. Nothing was saved. Please start again.",
+    later: "Later",
   },
   de: {
     ...reminderTexts.de,
@@ -1467,6 +1541,81 @@ export const messages = {
       "Kein Gerät deines Haushalts hat rechtzeitig geantwortet. Öffne Mentalibra auf einem davon und versuche es hier noch einmal.",
     restoreNotReachable:
       "Dieses Gerät konnte nicht anfangen zu warten. Prüfe das Netz, oder ob schon ein anderes Gerät mit diesem Blatt wartet.",
+    backupTitle: "Sicherung",
+    backupPurpose:
+      "Eine Sicherung bringt euren Haushalt zurück, wenn alle Geräte auf einmal verloren sind. Sie ist verschlüsselt. Nur euer Notfallblatt öffnet sie.",
+    backupNeverSaved: "Dieses Gerät hat noch keine Sicherung gemacht.",
+    backupLastSaved: "Letzte Sicherung dieses Geräts:",
+    backupOthersSaved: "Ein anderes Gerät hat zuletzt gesichert am",
+    backupFolder: "Ordner:",
+    backupChooseFolder: "Ordner wählen",
+    backupOtherFolder: "Anderen Ordner wählen",
+    backupFolderAdvice:
+      "Wähle einen Ordner, der nicht nur auf diesem Gerät liegt, zum Beispiel einen, den euer Cloudspeicher kopiert, oder einen USB-Stick. Mentalibra sichert dann einmal am Tag dorthin, wenn sich etwas geändert hat.",
+    backUpNow: "Jetzt sichern",
+    backingUp: "Sichert …",
+    backupOnlyWindows:
+      "Gesichert wird vorerst auf einem Windows-Rechner eures Haushalts. Prüfen kannst du eine Sicherung auch hier.",
+    backupNeedsSheet:
+      "Für Sicherungen braucht ihr ein Notfallblatt aus dieser Version der App. Bitte lege zuerst ein neues an.",
+    backupNoSheet:
+      "Es wurde nicht gesichert, weil euer Haushalt kein Notfallblatt hat, das die Sicherung öffnen könnte.",
+    backupFolderGone:
+      "Der Ordner ist nicht zu finden. Schließe das Laufwerk wieder an oder wähle einen anderen Ordner.",
+    backupNoSpace: "Im Ordner ist nicht genug Platz.",
+    backupNotWritable:
+      "Mentalibra konnte nicht in den Ordner schreiben. Wähle einen anderen.",
+    backupTooLarge: "Euer Haushalt ist für eine Sicherung zu groß geworden.",
+    backupCopyDamaged:
+      "Die neue Sicherung ließ sich nicht richtig zurücklesen. Die älteren sind noch da. Prüfe das Laufwerk.",
+    backupNotShown: "Der Stand der Sicherungen konnte nicht gelesen werden.",
+    backupFolderNotSaved:
+      "Der Ordner konnte auf diesem Gerät nicht gemerkt werden. Prüfe den freien Speicherplatz und versuche es noch einmal.",
+    backupCheck: "Sicherung prüfen",
+    backupCheckIntro:
+      "So siehst du, ob euer Notfallblatt die Sicherung wirklich öffnet. Dabei wird nichts verändert.",
+    backupCheckPassed: "Euer Notfallblatt öffnet diese Sicherung.",
+    backupFile: "Sicherungsdatei",
+    backupFileMissing: "Bitte wähle die Sicherungsdatei aus.",
+    backupSheetLines:
+      "Tippe die fünf Zeilen des Notfallblatts ab, das galt, als die Sicherung entstand.",
+    backupOpen: "Sicherung öffnen",
+    backupOtherSheet:
+      "Die Sicherung geht mit diesem Notfallblatt nicht auf. Nimm das Blatt, das galt, als sie entstand.",
+    backupNoBackup: "Diese Datei ist keine Sicherung von Mentalibra.",
+    backupNewerFormat:
+      "Diese Sicherung stammt aus einer neueren Version von Mentalibra. Aktualisiere zuerst die App.",
+    backupDamaged:
+      "Diese Sicherung ist beschädigt oder stammt nicht aus eurem Haushalt. Nimm eine andere.",
+    backupNotRead:
+      "Die Datei konnte nicht gelesen werden. Bitte versuche es noch einmal.",
+    backupSavedAt: "Gesichert am",
+    backupSavedBy: "Gesichert von",
+    backupPeople: "Personen",
+    backupNotIncluded:
+      "Private Einträge und der Tresor sind noch nicht in der Sicherung.",
+    backupGoodToKnow: "Gut zu wissen",
+    backupSecondSheet:
+      "Verbrennen Blatt und Geräte zusammen, hilft keine Sicherung. Bewahrt ein zweites Exemplar des Blatts woanders auf, zum Beispiel bei den Großeltern.",
+    backupOldSheet:
+      "Ein neues Notfallblatt schützt nur neue Sicherungen. Hat vielleicht jemand anderes das alte, lösche die alten Sicherungen selbst, auch aus dem Papierkorb des Cloudspeichers.",
+    backupLostDevices:
+      "Jedes Gerät löscht nur seine eigenen alten Sicherungen. Die eines verlorenen Geräts kannst du selbst löschen.",
+    backupNotice:
+      "Aus den letzten zwei Wochen ist keine Sicherung eures Haushalts bekannt.",
+    restoreQuestion:
+      "Läuft Mentalibra noch auf einem anderen Gerät eures Haushalts? Dann nimmt dieses Gerät das neue auf, und nichts geht verloren.",
+    restoreFromDevice: "Ja, auf einem anderen Gerät",
+    restoreFromBackup: "Nein, aus einer Sicherung holen",
+    restoreBackupIntro:
+      "Du brauchst die neueste Sicherungsdatei und euer Notfallblatt. Es entsteht ein neuer Haushalt mit allem, was in der Sicherung steckt.",
+    backupWho: "Wer bist du?",
+    backupWhoMissing: "Bitte wähle aus, wer du bist.",
+    backupOthersJoinAgain:
+      "Die anderen Personen sind weiter zu sehen, müssen aber mit einer Einladung neu beitreten. Verlorene Geräte haben keinen Zugang mehr.",
+    backupOutdated:
+      "Die Sicherung ist nicht mehr geöffnet. Es wurde nichts gespeichert. Bitte fang neu an.",
+    later: "Später",
   },
 } as const;
 

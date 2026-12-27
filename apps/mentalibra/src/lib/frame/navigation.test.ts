@@ -17,6 +17,7 @@ const framed: Record<FramedPageName, true> = {
   feeds: true,
   background: true,
   wake: true,
+  backup: true,
 };
 const framedNames = Object.keys(framed) as FramedPageName[];
 
@@ -47,6 +48,7 @@ describe("pageBefore", () => {
   it("leads from a page behind “More” back to it", () => {
     expect(pageBefore("private")).toBe("more");
     expect(pageBefore("newSheet")).toBe("more");
+    expect(pageBefore("backup")).toBe("more");
   });
 
   it("has nowhere to go while setting up or unlocking", () => {

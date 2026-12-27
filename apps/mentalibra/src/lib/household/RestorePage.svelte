@@ -1,4 +1,5 @@
 <script lang="ts">
+  import RestoreBackupForm from "#lib/backup/RestoreBackupForm.svelte";
   import { pickLocale, t, type MessageKey } from "#lib/i18n.ts";
   import { current } from "./current-page.svelte.ts";
   import Field from "./Field.svelte";
@@ -16,9 +17,12 @@
     restoreFamilyArea,
     SHEET_LINES,
   } from "./recovery.ts";
+  import SheetLinesFields from "./SheetLinesFields.svelte";
 
   const locale = pickLocale(navigator.language);
-  let step = $state<"lines" | "waiting" | "pin">("lines");
+  let step = $state<"question" | "backup" | "lines" | "waiting" | "pin">(
+    "question",
+  );
   let lines = $state(Array.from({ length: SHEET_LINES }, () => ""));
   let typos = $state<number[]>([]);
   let personName = $state("");
@@ -91,22 +95,24 @@
 </script>
 
 <PageFrame title={t(locale, "restoreTitle")}>
-  {#if step === "lines"}
+  {#if step === "question"}
+    <p>{t(locale, "restoreQuestion")}</p>
+    <button onclick={() => (step = "lines")}>
+      {t(locale, "restoreFromDevice")}
+    </button>
+    <button onclick={() => (step = "backup")}>
+      {t(locale, "restoreFromBackup")}
+    </button>
+    <button class="quiet" onclick={() => (current.page = { name: "setup" })}>
+      {t(locale, "back")}
+    </button>
+  {:else if step === "backup"}
+    <RestoreBackupForm oncancel={() => (step = "question")} />
+  {:else if step === "lines"}
     <p>{t(locale, "restoreIntro")}</p>
     <p><strong>{t(locale, "newestSheet")}</strong></p>
     <form onsubmit={restore} novalidate>
-      {#each lines.keys() as index (index)}
-        <Field
-          label={`${t(locale, "testLine")} ${index + 1}`}
-          problem={typos.includes(index + 1)
-            ? t(locale, "lineTypo")
-            : undefined}
-          bind:value={lines[index]}
-          inputmode="numeric"
-          autocomplete="off"
-          spellcheck="false"
-        />
-      {/each}
+      <SheetLinesFields bind:lines {typos} />
       <Field
         label={t(locale, "memberName")}
         problem={personMissing ? t(locale, "nameMissing") : undefined}
@@ -123,11 +129,7 @@
         <p role="alert">{t(locale, problem)}</p>
       {/if}
       <button disabled={busy}>{t(locale, "restore")}</button>
-      <button
-        type="button"
-        class="quiet"
-        onclick={() => (current.page = { name: "setup" })}
-      >
+      <button type="button" class="quiet" onclick={() => (step = "question")}>
         {t(locale, "back")}
       </button>
     </form>
