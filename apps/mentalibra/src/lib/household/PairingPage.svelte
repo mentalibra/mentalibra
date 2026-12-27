@@ -8,6 +8,7 @@
   import JoinRequestView from "./JoinRequestView.svelte";
   import PageFrame from "./PageFrame.svelte";
   import {
+    findAdded,
     inviteOwnDevice,
     invitePerson,
     removeDevices,
@@ -23,7 +24,8 @@
   let invitation = $state<Invitation | null>(null);
   let personName = $state("");
   let notice = $state<MessageKey | null>(null);
-  let addedDevice = $state("");
+  let addedName = $state("");
+  let addedId = $state<string>();
   let busy = $state(false);
   let removalTarget = $state<string | null>(null);
   let disputed = $state<DisputedRemoval[]>([]);
@@ -43,12 +45,16 @@
     try {
       const created = await create();
       invitation = created;
+      joinRequest.invitationId = created.invitation_id;
       // A request for an earlier invitation ends with it. One for this
       // invitation may be here already.
       if (joinRequest.waiting?.invitation_id !== created.invitation_id) {
         joinRequest.waiting = null;
       }
-      if (addedDevice !== "") notice = "deviceAddedBefore";
+      devices = await showDevices();
+      if (devices.some(({ device_id }) => device_id === addedId)) {
+        notice = "deviceAddedBefore";
+      }
     } finally {
       busy = false;
     }
@@ -82,13 +88,13 @@
     void showDevices().then((shown) => (devices = shown));
   }
 
-  /** A newer invitation may be open by now. */
+  /** A newer invitation may be open by now. Then its page stays as it is. */
   function finishInvitation(result: MessageKey, asked: JoinRequestSummary) {
-    if (invitation?.invitation_id === asked.invitation_id) {
+    if (asked.invitation_id === joinRequest.invitationId) {
       invitation = null;
       personName = "";
+      notice = result;
     }
-    notice = result;
     if (result === "requestOutdated") {
       void showDevices().then((shown) => (devices = shown));
     }
@@ -144,7 +150,7 @@
 
   {#if notice}
     <p role="status">
-      {t(locale, notice).replace("{device}", () => addedDevice)}
+      {t(locale, notice).replace("{device}", () => addedName)}
     </p>
   {/if}
   {#if joinRequest.waiting}
@@ -152,8 +158,10 @@
       <JoinRequestView
         request={joinRequest.waiting}
         onconfirm={(confirmed, asked) => {
+          const added = findAdded(devices, confirmed, asked.device_name);
+          addedId = added?.device_id;
+          addedName = asked.device_name;
           devices = confirmed;
-          addedDevice = asked.device_name;
           finishInvitation("deviceAdded", asked);
         }}
         onreject={(asked) => finishInvitation("deviceTurnedAway", asked)}

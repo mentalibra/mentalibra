@@ -37,6 +37,8 @@
   let triesLeft = $state<number | null>(null);
   let pinNeeded = $state(false);
   let busy = $state(false);
+  let isExpired = $state(false);
+  let isDecided = false;
 
   const question = $derived(
     asked.person_name === null
@@ -48,6 +50,7 @@
 
   /** A newer request may wait by now. */
   function finish() {
+    isDecided = true;
     if (joinRequest.waiting?.request_id === asked.request_id) {
       joinRequest.waiting = null;
     }
@@ -94,20 +97,27 @@
   // The invitation runs out while somebody still looks for the number.
   $effect(() => {
     const timer = setTimeout(
-      () => void reject(() => onfail("requestExpired", asked)),
+      () => (isExpired = true),
       Math.max(0, asked.expires_at.unix_millis - Date.now()),
     );
     return () => clearTimeout(timer);
+  });
+
+  // A confirmation that runs at that moment may still succeed.
+  $effect(() => {
+    if (isExpired && !busy && !isDecided) {
+      void reject(() => onfail("requestExpired", asked));
+    }
   });
 </script>
 
 <section role="alert">
   <p><strong>{question}</strong></p>
   <p>{t(locale, "confirmOnlyKnown")}</p>
-  {#if pinNeeded}
+  {#if pinNeeded && !isExpired}
     <p>{t(locale, "pinToShareArea")}</p>
     <PrivatePinForm onopen={confirm} />
-  {:else}
+  {:else if !isExpired}
     <form
       onsubmit={(event) => {
         event.preventDefault();

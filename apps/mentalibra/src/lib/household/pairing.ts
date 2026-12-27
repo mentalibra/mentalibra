@@ -149,6 +149,18 @@ export const findAnswer = (
       (kind === "Approved" ? value.approval_id : value) === attemptId,
   );
 
+/** The device that was just let in, unless it was removed again already. */
+export const findAdded = (
+  before: DeviceSummary[],
+  now: DeviceSummary[],
+  deviceName: string,
+): DeviceSummary | undefined =>
+  now.find(
+    (device) =>
+      device.device_name === deviceName &&
+      !before.some(({ device_id }) => device_id === device.device_id),
+  );
+
 /** What went wrong, or null if joining goes on. */
 export function problemAfterJoin(
   outcome: JoinOutcome | AgreeOutcome,
