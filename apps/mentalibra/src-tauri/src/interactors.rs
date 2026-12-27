@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use mentalibra_core::job::{BackgroundSummary, JobTrigger};
 use mentalibra_household::{
     area_access_interactors::AreaAccessInteractors,
+    backup_interactors::BackupInteractors,
     calendar_interactors::CalendarInteractors,
     dialog::SyncNoticeSummary,
     feed_interactors::FeedInteractors,
@@ -14,6 +15,7 @@ use mentalibra_household::{
     private_interactors::PrivateInteractors,
     recovery_interactors::RecoveryInteractors,
     recovery_notice_interactors::RecoveryNoticeInteractors,
+    restore_interactors::RestoreInteractors,
     settings_interactors::SettingsInteractors,
     setup_interactors::{SetupInteractors, StartOutcome},
     sync_queue::SyncTrigger,
@@ -38,6 +40,7 @@ pub struct Interactors {
     pub setup: SetupInteractors,
     pub recovery: RecoveryInteractors,
     pub recovery_notices: RecoveryNoticeInteractors,
+    pub restore: RestoreInteractors,
     pub private: PrivateInteractors,
     pub vault: VaultInteractors,
     pub pairing: PairingInteractors,
@@ -91,6 +94,7 @@ impl Interactors {
                 keystore.clone(),
                 session.clone(),
             ),
+            restore: RestoreInteractors::new(&folder, keystore.clone(), session.clone()),
             private: PrivateInteractors::new(&folder, keystore.clone(), session.clone()),
             vault: VaultInteractors::new(&folder, keystore, session),
             pairing,
@@ -168,6 +172,12 @@ impl Interactors {
     /// Never waits.
     pub fn request_job(&self, trigger: JobTrigger) {
         self.synced.job_queue.add(trigger);
+    }
+
+    /// Backups take long, and so does choosing a folder. Neither may hold up
+    /// the other pages.
+    pub fn share_backup(&self) -> Arc<BackupInteractors> {
+        self.synced.backup.clone()
     }
 
     /// Sets the alarm again.

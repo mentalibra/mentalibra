@@ -53,6 +53,8 @@ sys-locale = "0.3"
 # The version that the notification plugin of Tauri uses.
 tauri-winrt-notification = "0.8"
 windows-sys = { version = "0.61", features = ["Win32_System_Power"] }
+# Asks for the folder of the backups with the dialog of Windows.
+rfd = { version = "0.18", default-features = false }
 
 [features]
 spike-llm = ["dep:llama-cpp-2"]

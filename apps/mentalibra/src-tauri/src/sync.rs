@@ -20,6 +20,7 @@ use mentalibra_dav::{
     web_file_provider::{HttpsFileProvider, WebFileProvider},
 };
 use mentalibra_household::{
+    backup_interactors::BackupInteractors,
     dialog::{DeviceSummary, HouseholdSummary, SyncNoticeSummary},
     job_interactors::JobInteractors,
     job_queue::{JobQueue, JobRequests},
@@ -40,13 +41,13 @@ use mentalibra_store::{
 use mentalibra_sync::{
     rendezvous_provider::RendezvousProvider, sync_peer_provider::SyncPeerProvider,
 };
-#[cfg(windows)]
-use tauri::Manager;
 use tauri::{AppHandle, Emitter, State};
+#[cfg(windows)]
+use tauri::{Manager, WebviewWindow};
 
 use crate::{
-    android_context::with_context, device_system::DeviceSystem, interactors::SharedInteractors,
-    reminder_system::ReminderSystem, wake_system::WakeSystem,
+    android_context::with_context, device_system::DeviceSystem, folder_dialog::SystemFolderDialog,
+    interactors::SharedInteractors, reminder_system::ReminderSystem, wake_system::WakeSystem,
 };
 
 /// Long enough for several changes at once, short enough to be done before the
@@ -75,6 +76,7 @@ pub struct SyncedHousehold {
     pub wake: Arc<WakeInteractors>,
     /// The calendars that others offer.
     pub files: Arc<dyn WebFileProvider>,
+    pub backup: Arc<BackupInteractors>,
     sync: Arc<SyncInteractors>,
     /// Android's one-time sync lets recovering devices in by itself.
     #[cfg(target_os = "android")]
@@ -149,7 +151,7 @@ impl SyncedHousehold {
         // Lets in devices that hold the recovery sheet, also while locked.
         let recovery = Arc::new(RecoveryInteractors::new(
             folder,
-            keystore,
+            keystore.clone(),
             session.clone(),
             sync_queue.clone(),
             notices.clone(),
@@ -157,11 +159,20 @@ impl SyncedHousehold {
             PendingJoinApproval::default(),
             Arc::new(|_| {}),
         ));
+        let backup = Arc::new(BackupInteractors::new(
+            folder,
+            keystore.clone(),
+            session.clone(),
+            sync_queue.clone(),
+            notices.clone(),
+            Arc::new(SystemFolderDialog),
+        ));
         let (synced, wake_requests) = mpsc::channel();
         sync_in_background(
             sync.clone(),
             recovery.clone(),
             reminders.clone(),
+            backup.clone(),
             job_queue.clone(),
             synced.clone(),
             requests,
@@ -182,6 +193,7 @@ impl SyncedHousehold {
             job_queue,
             wake,
             files,
+            backup,
             sync,
             #[cfg(target_os = "android")]
             recovery,
@@ -308,12 +320,13 @@ pub fn announce_to_pages(app: &AppHandle) {
     let _ = PAGES.set(app.clone());
 }
 
-/// Syncs whenever it is time, for as long as the process runs. Does not block
+/// Syncs and backs up whenever it is time, at least every quarter of an hour, for as long as the process runs. Does not block
 /// the interactions of the pages.
 fn sync_in_background(
     sync: Arc<SyncInteractors>,
     recovery: Arc<RecoveryInteractors>,
     reminders: Arc<ReminderInteractors>,
+    backup: Arc<BackupInteractors>,
     job_queue: JobQueue,
     synced: Sender<()>,
     requests: SyncRequests,
@@ -333,6 +346,7 @@ fn sync_in_background(
                     SyncTrigger::Started => JobTrigger::Started,
                     _ => JobTrigger::Synced,
                 });
+                backup.back_up_if_due();
             }
         })
         .expect("the system can start a thread");
@@ -403,6 +417,12 @@ fn remind_in_background(reminders: Arc<ReminderInteractors>, system: Arc<Reminde
         .expect("the system can start a thread");
 }
 
+/// The window of the app, for a dialog that belongs to it.
+#[cfg(windows)]
+pub fn find_window() -> Option<WebviewWindow> {
+    PAGES.get()?.get_webview_window("main")
+}
+
 /// For whoever clicked on a reminder. Without a page the app starts there.
 #[cfg(any(windows, target_os = "android"))]
 pub fn open_today() {
@@ -410,7 +430,7 @@ pub fn open_today() {
         return;
     };
     #[cfg(windows)]
-    if let Some(window) = app.get_webview_window("main") {
+    if let Some(window) = find_window() {
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
