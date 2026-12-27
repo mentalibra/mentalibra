@@ -7,6 +7,7 @@ use jiff::{
 
 use crate::{
     household::Timestamp,
+    local_time::LocalTime,
     task::{DueTime, TimeZoneProblem},
     task_occurrence::LocalDue,
 };
@@ -48,6 +49,13 @@ impl TimeZoneConversion {
     /// What calendar and clock show there at this point in time.
     pub fn to_datetime(at: Timestamp, time_zone: &str) -> Result<DateTime, TimeZoneProblem> {
         Ok(find_time_zone(time_zone)?.to_datetime(to_jiff_timestamp(at)?))
+    }
+
+    /// What calendar and clock of this device show. Midnight if its time zone
+    /// is unknown.
+    pub fn read_clock_face(local_time: &LocalTime) -> DateTime {
+        Self::to_datetime(local_time.now, &local_time.time_zone)
+            .unwrap_or_else(|_| local_time.today.to_datetime(jiff::civil::Time::MIN))
     }
 
     /// Which day it is there at this point in time.
@@ -222,6 +230,20 @@ mod tests {
             RecurrenceSchedule::find_next(&daily(due), due, on),
             Ok(date(2026, 12, 23))
         );
+    }
+
+    #[test]
+    fn the_clock_face_follows_the_place() {
+        let mut local_time = LocalTime {
+            now: utc("2026-12-22T23:30Z"),
+            today: date(2026, 12, 23),
+            time_zone: "Europe/Berlin".into(),
+        };
+        let shown = TimeZoneConversion::read_clock_face(&local_time);
+        assert_eq!(shown, date(2026, 12, 23).at(0, 30, 0, 0));
+        local_time.time_zone = "Nowhere/Land".into();
+        let shown = TimeZoneConversion::read_clock_face(&local_time);
+        assert_eq!(shown, date(2026, 12, 23).at(0, 0, 0, 0));
     }
 
     #[test]

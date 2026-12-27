@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use mentalibra_core::{
     area_fingerprint::AreaFingerprint, backup_status_entries::BackupStatusEntries,
-    local_time::LocalTime,
+    household::SheetId, local_time::LocalTime,
 };
 use mentalibra_store::{
     backup::{BackupFailure, BackupFolder, BackupProblem, BackupRecord, BackupSettings},
@@ -59,6 +59,8 @@ impl HouseholdBackup {
             Ok(None) => return Ok(false),
             Ok(Some(record)) => {
                 self.remember(folder, |settings| {
+                    settings.former_sheets =
+                        BackupRules::find_former_sheets(settings, record.sheet_id, record.saved_at);
                     settings.last_backup = Some(record.clone());
                     settings.last_failure = None;
                 });
@@ -68,6 +70,7 @@ impl HouseholdBackup {
                 settings.last_failure = Some(BackupFailure {
                     problem: *problem,
                     failed_at: local_time.now,
+                    sheet_id: self.find_sheet_id(),
                 });
             }),
         }
@@ -114,8 +117,21 @@ impl HouseholdBackup {
         let content = BackupContentFactory::create(household, &known, own_device, sheet, now);
         let sealed = BackupEnvelope::seal(&content).map_err(|_| BackupProblem::NoSheet)?;
         let bytes = BackupCodec::encode(&sealed).map_err(|_| BackupProblem::TooLarge)?;
-        BackupFiles::save(folder, &settings.label, record.sheet_id, &bytes, local_time)?;
+        let former_sheets = BackupRules::find_former_sheets(settings, record.sheet_id, now);
+        BackupFiles::save(
+            folder,
+            &settings.label,
+            record.sheet_id,
+            &former_sheets,
+            &bytes,
+            local_time,
+        )?;
         Ok(Some(record))
+    }
+
+    fn find_sheet_id(&self) -> Option<SheetId> {
+        let sheet = self.session.read_known_devices().access.valid_sheet;
+        sheet.map(|valid| valid.sheet.sheet_id)
     }
 
     /// Nothing if another folder was chosen meanwhile: it is still empty.

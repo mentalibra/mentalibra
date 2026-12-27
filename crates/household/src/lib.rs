@@ -7,6 +7,7 @@ pub mod area_changes;
 pub mod area_selection;
 pub mod background_area;
 pub mod backup_content_factory;
+mod backup_file_name_codec;
 pub mod backup_files;
 pub mod backup_folder_provider;
 pub mod backup_interactors;

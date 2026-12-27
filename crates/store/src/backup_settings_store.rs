@@ -38,6 +38,7 @@ impl BackupSettingsStore {
             folder: None,
             last_backup: None,
             last_failure: None,
+            former_sheets: Vec::new(),
             notice_dismissed_at: None,
         })
     }
@@ -76,7 +77,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        backup::{BackupFailure, BackupFolder, BackupProblem, BackupRecord},
+        backup::{BackupFailure, BackupFolder, BackupProblem, BackupRecord, FormerSheet},
         keystore_provider::test_data::memory_keystore,
     };
 
@@ -103,7 +104,12 @@ mod tests {
                 settings.last_failure = Some(BackupFailure {
                     problem: BackupProblem::NoSpace,
                     failed_at: NOW,
+                    sheet_id: Some(SheetId::from_bytes([2; 16])),
                 });
+                settings.former_sheets = vec![FormerSheet {
+                    sheet_id: SheetId::from_bytes([3; 16]),
+                    replaced_at: NOW,
+                }];
             })
             .unwrap();
         assert_eq!(saved.label.len(), 8);
@@ -134,7 +140,7 @@ mod tests {
         let saved = store.change_settings(|_| {}).unwrap();
         assert_eq!(store.load_settings(), saved);
         let protector = KeyringProtector::new(keystore);
-        for content in [vec![], vec![FORMAT], vec![FORMAT + 1, 0, 0, 0, 0, 0]] {
+        for content in [vec![], vec![FORMAT], vec![FORMAT + 1, 0, 0, 0, 0, 0, 0]] {
             let blob = protector.protect_bytes(&content).unwrap();
             store.files.write_backups_file(&blob).unwrap();
             assert_ne!(store.load_settings().label, saved.label);

@@ -184,6 +184,24 @@ pub struct BackupRecord {
 pub struct BackupFailure {
     pub problem: BackupProblem,
     pub failed_at: Timestamp,
+    /// The sheet that counted then. A new one is worth a try at once.
+    pub sheet_id: Option<SheetId>,
+}
+
+/// A sheet for which this device made backups before it was replaced.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FormerSheet {
+    pub sheet_id: SheetId,
+    /// When this device made the first backup for the next sheet.
+    pub replaced_at: Timestamp,
+}
+
+/// What the readable start of a backup file tells about it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BackupStart {
+    pub sheet_id: SheetId,
+    /// How long the whole file has to be.
+    pub file_length: u64,
 }
 
 /// What this device remembers of its backups. Never synced.
@@ -194,6 +212,7 @@ pub struct BackupSettings {
     pub folder: Option<BackupFolder>,
     pub last_backup: Option<BackupRecord>,
     pub last_failure: Option<BackupFailure>,
+    pub former_sheets: Vec<FormerSheet>,
     /// When "Today" was last told not to remind of a missing backup.
     pub notice_dismissed_at: Option<Timestamp>,
 }

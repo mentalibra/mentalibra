@@ -2,10 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use jiff::{
-    ToSpan,
-    civil::{Date, DateTime},
-};
+use jiff::ToSpan;
 use mentalibra_core::{
     backup_status_entries::BackupStatusEntry,
     device_log::{HouseholdAccess, LogSheet},
@@ -14,10 +11,12 @@ use mentalibra_core::{
     local_time::LocalTime,
     time_zone_conversion::TimeZoneConversion,
 };
-use mentalibra_store::backup::{BackupProblem, BackupSettings};
+use mentalibra_store::backup::{BackupSettings, FormerSheet};
 
 use crate::{
-    backup_folder_provider::UNFINISHED, dialog::BackupStatus, household_devices::HouseholdDevices,
+    backup_file_name_codec::{BackupFileName, BackupFileNameCodec},
+    dialog::BackupStatus,
+    household_devices::HouseholdDevices,
 };
 
 const HOUR: i64 = 60 * 60 * 1000;
@@ -37,10 +36,7 @@ const KEPT_ALWAYS: usize = 3;
 const KEPT_DAYS: usize = 7;
 const KEPT_MONTHS: usize = 3;
 /// How long the last backup for an earlier sheet stays.
-const KEPT_AFTER_NEW_SHEET: i32 = 30;
-
-const EXTENSION: &str = ".mentalibra";
-const TIME_FORMAT: &str = "%Y-%m-%d-%H%M%S";
+const KEPT_AFTER_NEW_SHEET: i64 = 30 * DAY;
 
 /// Why a backup is made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,7 +51,7 @@ pub enum BackupTrigger {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BackupFileInfo {
     pub file_name: String,
-    /// `None` if the file cannot be read right now.
+    /// `None` if the file is not whole or cannot be read right now.
     pub sheet_id: Option<SheetId>,
 }
 
@@ -75,8 +71,11 @@ impl BackupRules {
         if trigger == BackupTrigger::Requested {
             return true;
         }
-        let failed_at = settings.last_failure.map(|failure| failure.failed_at);
-        if failed_at.is_some_and(|failed_at| is_within(failed_at, PAUSE_AFTER_FAILURE, now)) {
+        let has_just_failed = settings.last_failure.is_some_and(|failure| {
+            failure.sheet_id == Some(sheet_id)
+                && is_within(failure.failed_at, PAUSE_AFTER_FAILURE, now)
+        });
+        if has_just_failed {
             return false;
         }
         settings.last_backup.as_ref().is_none_or(|last| {
@@ -100,51 +99,64 @@ impl BackupRules {
         Some((sheet, seal))
     }
 
-    /// The beginning of the names of all files of this device. It says nothing
-    /// about the household.
-    pub fn create_prefix(label: &str) -> String {
-        format!("Mentalibra-{label}-")
-    }
-
-    pub fn create_file_name(label: &str, local_time: &LocalTime) -> String {
-        let saved_at = find_date_time(local_time).strftime(TIME_FORMAT);
-        format!("{}{saved_at}{EXTENSION}", Self::create_prefix(label))
+    /// The sheets this device made backups for earlier, once there is one for
+    /// `sheet_id`.
+    pub fn find_former_sheets(
+        settings: &BackupSettings,
+        sheet_id: SheetId,
+        now: Timestamp,
+    ) -> Vec<FormerSheet> {
+        let last = settings.last_backup.as_ref().map(|last| FormerSheet {
+            sheet_id: last.sheet_id,
+            replaced_at: now,
+        });
+        let mut sheets = settings.former_sheets.clone();
+        // A sheet never comes back, but it may be listed already.
+        sheets.extend(last.filter(|last| !sheets.iter().any(|one| one.sheet_id == last.sheet_id)));
+        sheets.retain(|sheet| sheet.sheet_id != sheet_id);
+        sheets
     }
 
     /// Which files of this device to delete, now that a new one was written.
     ///
     /// The last three always stay. Beyond them there is one for each of the
-    /// last seven days and the last three months with a backup. For an earlier
-    /// sheet only the last file stays, and only for a while: whoever has that
-    /// sheet can open it.
+    /// last seven days and the last three months with a backup. For every
+    /// former sheet only the last file stays, and only for a while: whoever has
+    /// that sheet can open it. A file that is not whole takes the place of no
+    /// other one. It is left alone, like everything whose sheet is unknown.
     pub fn find_outdated_files(
         files: Vec<BackupFileInfo>,
         label: &str,
         sheet_id: SheetId,
+        former_sheets: &[FormerSheet],
         local_time: &LocalTime,
     ) -> Vec<String> {
-        let now = find_date_time(local_time);
+        let now = TimeZoneConversion::read_clock_face(local_time);
         let (unfinished, files): (Vec<_>, Vec<_>) = files
             .into_iter()
-            .partition(|file| file.file_name.ends_with(UNFINISHED));
+            .filter_map(|file| Some((BackupFileNameCodec::decode(&file.file_name, label)?, file)))
+            .partition(|(name, _)| name.is_unfinished);
+        let find_former = |id| former_sheets.iter().find(|former| former.sheet_id == id);
         let mut dated: Vec<_> = files
             .into_iter()
-            .filter_map(|file| Some((read_time(&file.file_name, label)?, file)))
+            .filter_map(|(name, file)| {
+                let id = file.sheet_id?;
+                let former = find_former(id);
+                let is_known = id == sheet_id || former.is_some();
+                is_known.then_some((name.saved_at, former, file.file_name))
+            })
             .collect();
         // Newest first. What claims to be from the future was written while
         // the clock was wrong. It must not push out the others.
-        dated.sort_by_key(|(saved_at, _)| std::cmp::Reverse((*saved_at <= now, *saved_at)));
+        dated.sort_by_key(|(saved_at, ..)| std::cmp::Reverse((*saved_at <= now, *saved_at)));
 
-        let is_former =
-            |file: &BackupFileInfo| file.sheet_id.is_some_and(|former| former != sheet_id);
-        let mut former_count = 0;
+        let mut seen = BTreeSet::new();
         let (mut days, mut months) = (BTreeSet::new(), BTreeSet::new());
         let mut outdated = Vec::new();
-        for (position, (saved_at, file)) in dated.into_iter().enumerate() {
+        for (position, (saved_at, former, file_name)) in dated.into_iter().enumerate() {
             let date = saved_at.date();
-            let is_kept = if is_former(&file) {
-                former_count += 1;
-                former_count == 1 && is_recent(date, now.date())
+            let is_kept = if let Some(former) = former {
+                seen.insert(former.sheet_id) && is_recent(former, local_time.now)
             } else {
                 let is_new_day = days.insert(date) && days.len() <= KEPT_DAYS;
                 let is_new_month =
@@ -152,10 +164,16 @@ impl BackupRules {
                 is_new_day || is_new_month
             };
             if position >= KEPT_ALWAYS && !is_kept {
-                outdated.push(file.file_name);
+                outdated.push(file_name);
             }
         }
-        outdated.extend(unfinished.into_iter().map(|file| file.file_name));
+        // A newer one may still be written by another window of the app.
+        let yesterday = now.saturating_sub(1.day());
+        let is_abandoned = |name: &BackupFileName| name.saved_at < yesterday;
+        let abandoned = unfinished
+            .into_iter()
+            .filter(|(name, _)| is_abandoned(name));
+        outdated.extend(abandoned.map(|(_, file)| file.file_name));
         outdated
     }
 
@@ -200,15 +218,6 @@ impl BackupRules {
             problem: settings.last_failure.map(|failure| failure.problem),
         }
     }
-
-    /// Whether what was read back is what was written.
-    pub fn check_copy(written: &[u8], read: &[u8]) -> Result<(), BackupProblem> {
-        if written == read {
-            Ok(())
-        } else {
-            Err(BackupProblem::Damaged)
-        }
-    }
 }
 
 /// Whether `at` is less than `length` ago. A time in the future is not: the
@@ -217,26 +226,18 @@ fn is_within(at: Timestamp, length: i64, now: Timestamp) -> bool {
     (0..length).contains(&now.unix_millis.saturating_sub(at.unix_millis))
 }
 
-fn is_recent(date: Date, today: Date) -> bool {
-    date > today.saturating_sub(KEPT_AFTER_NEW_SHEET.days())
-}
-
-fn find_date_time(local_time: &LocalTime) -> DateTime {
-    TimeZoneConversion::to_datetime(local_time.now, &local_time.time_zone)
-        .unwrap_or_else(|_| local_time.today.to_datetime(jiff::civil::Time::MIN))
-}
-
-fn read_time(file_name: &str, label: &str) -> Option<DateTime> {
-    let saved_at = file_name
-        .strip_prefix(&BackupRules::create_prefix(label))?
-        .strip_suffix(EXTENSION)?;
-    DateTime::strptime(TIME_FORMAT, saved_at).ok()
+/// Also if the clock was wrong when the sheet was replaced: better one file too
+/// many.
+fn is_recent(former: &FormerSheet, now: Timestamp) -> bool {
+    now.unix_millis
+        .saturating_sub(former.replaced_at.unix_millis)
+        < KEPT_AFTER_NEW_SHEET
 }
 
 #[cfg(test)]
 mod tests {
-    use jiff::civil::date;
-    use mentalibra_store::backup::{BackupFailure, BackupFolder, BackupRecord};
+    use jiff::civil::{Date, date};
+    use mentalibra_store::backup::{BackupFailure, BackupFolder, BackupProblem, BackupRecord};
 
     use super::*;
     use crate::{
@@ -265,6 +266,7 @@ mod tests {
             }),
             last_backup: None,
             last_failure: None,
+            former_sheets: Vec::new(),
             notice_dismissed_at: None,
         }
     }
@@ -320,8 +322,10 @@ mod tests {
         settings.last_failure = Some(BackupFailure {
             problem: BackupProblem::NoSpace,
             failed_at: at(DAY),
+            sheet_id: Some(sheet_id(1)),
         });
         assert!(!is_due(&settings, 1, 1, DAY + HOUR - 1));
+        assert!(is_due(&settings, 1, 2, DAY), "a new sheet");
         assert!(is_due(&settings, 1, 1, DAY + HOUR));
         assert!(is_due(&settings, 1, 1, DAY - 1), "the clock was set back");
     }
@@ -339,15 +343,29 @@ mod tests {
 
     fn file(day: Date, sheet: u8) -> BackupFileInfo {
         BackupFileInfo {
-            file_name: BackupRules::create_file_name(LABEL, &noon(day)),
+            file_name: BackupFileNameCodec::encode(LABEL, day.at(12, 0, 0, 0)),
             sheet_id: Some(sheet_id(sheet)),
         }
     }
 
     /// Days of the files that stay, newest first.
     fn kept(files: &[BackupFileInfo], today: Date) -> Vec<String> {
+        kept_after(files, today, &[])
+    }
+
+    /// `replaced` tells which sheets were replaced at noon of which day.
+    fn kept_after(files: &[BackupFileInfo], today: Date, replaced: &[(u8, Date)]) -> Vec<String> {
+        let former: Vec<_> = replaced
+            .iter()
+            .map(|(sheet, day)| FormerSheet {
+                sheet_id: sheet_id(*sheet),
+                replaced_at: noon(*day).now,
+            })
+            .collect();
+        let files_now = files.to_vec();
+        let today = noon(today);
         let outdated =
-            BackupRules::find_outdated_files(files.to_vec(), LABEL, sheet_id(1), &noon(today));
+            BackupRules::find_outdated_files(files_now, LABEL, sheet_id(1), &former, &today);
         let is_kept = |file: &&BackupFileInfo| !outdated.contains(&file.file_name);
         let mut kept: Vec<_> = files
             .iter()
@@ -363,12 +381,6 @@ mod tests {
         (0..count)
             .map(|day| file(first.saturating_add(day.days()), 1))
             .collect()
-    }
-
-    #[test]
-    fn a_file_name_says_nothing_about_the_household() {
-        let name = BackupRules::create_file_name(LABEL, &noon(date(2027, 1, 5)));
-        assert_eq!(name, "Mentalibra-0a1b2c3d-2027-01-05-120000.mentalibra");
     }
 
     #[test]
@@ -392,16 +404,15 @@ mod tests {
         let day = date(2027, 1, 5);
         let names: Vec<_> = (0..5)
             .map(|second| {
-                let mut local_time = noon(day);
-                local_time.now.unix_millis -= second * 1000;
+                let saved_at = day.at(11, 59, 9 - second, 0);
                 BackupFileInfo {
-                    file_name: BackupRules::create_file_name(LABEL, &local_time),
+                    file_name: BackupFileNameCodec::encode(LABEL, saved_at),
                     sheet_id: Some(sheet_id(1)),
                 }
             })
             .collect();
         let outdated =
-            BackupRules::find_outdated_files(names.clone(), LABEL, sheet_id(1), &noon(day));
+            BackupRules::find_outdated_files(names.clone(), LABEL, sheet_id(1), &[], &noon(day));
         assert_eq!(
             outdated,
             [names[3].file_name.clone(), names[4].file_name.clone()]
@@ -427,31 +438,99 @@ mod tests {
         let mut files: Vec<_> = (1..=10).map(|day| file(date(2027, 1, day), 2)).collect();
         files.extend(daily(date(2027, 1, 11), 3));
         let expected = ["2027-01-13", "2027-01-12", "2027-01-11", "2027-01-10"];
-        assert_eq!(kept(&files, date(2027, 1, 13)), expected);
-        assert_eq!(kept(&files, date(2027, 2, 8)), expected);
-        assert_eq!(kept(&files, date(2027, 2, 9)), expected[..3]);
+        // However old the file was when the sheet was replaced.
+        let replaced = [(2, date(2027, 6, 1))];
+        assert_eq!(kept_after(&files, date(2027, 6, 1), &replaced), expected);
+        assert_eq!(kept_after(&files, date(2027, 6, 30), &replaced), expected);
+        assert_eq!(
+            kept_after(&files, date(2027, 7, 1), &replaced),
+            expected[..3]
+        );
+        // The clock was ahead when the sheet was replaced.
+        assert_eq!(kept_after(&files, date(2027, 1, 13), &replaced), expected);
         // Until then the last three stay, whatever their sheet.
-        assert_eq!(kept(&files[..11], date(2027, 1, 11)).len(), 3);
+        let kept = kept_after(&files[..11], date(2028, 1, 11), &replaced);
+        assert_eq!(kept.len(), 3);
     }
 
     #[test]
-    fn only_files_of_this_device_are_deleted() {
-        let mut files = daily(date(2020, 1, 1), 9);
-        files.truncate(6);
-        let unfinished = format!("{}.part", files[0].file_name);
-        let others = [
-            unfinished.as_str(),
+    fn every_former_sheet_keeps_a_file_of_its_own() {
+        let mut files = vec![
+            file(date(2027, 1, 1), 2),
+            file(date(2027, 1, 2), 2),
+            file(date(2027, 1, 3), 3),
+        ];
+        files.extend(daily(date(2027, 1, 4), 3));
+        let today = date(2027, 1, 6);
+        let kept = kept_after(&files, today, &[(2, today), (3, today)]);
+        assert_eq!(
+            kept,
+            [
+                "2027-01-06",
+                "2027-01-05",
+                "2027-01-04",
+                "2027-01-03",
+                "2027-01-02"
+            ]
+        );
+    }
+
+    /// A program that syncs the folder left three damaged files.
+    #[test]
+    fn damaged_files_do_not_push_out_the_last_whole_one() {
+        let mut files = vec![file(date(2020, 1, 1), 1)];
+        files.extend((1..=9).map(|day| BackupFileInfo {
+            sheet_id: None,
+            ..file(date(2027, 1, day), 1)
+        }));
+        files.push(file(date(2027, 1, 10), 1));
+        assert_eq!(kept(&files, date(2027, 1, 10)).len(), files.len());
+        let unknown = file(date(2019, 1, 1), 9);
+        files.push(unknown);
+        assert_eq!(kept(&files, date(2027, 1, 10)).len(), files.len());
+    }
+
+    #[test]
+    fn a_sheet_is_remembered_once_it_is_replaced() {
+        let settings = after_backup(DAY);
+        let now = at(2 * DAY);
+        let former = |settings: &BackupSettings, sheet, now| {
+            BackupRules::find_former_sheets(settings, sheet_id(sheet), now)
+        };
+        assert_eq!(former(&settings, 1, now), []);
+        let first = FormerSheet {
+            sheet_id: sheet_id(1),
+            replaced_at: now,
+        };
+        assert_eq!(former(&settings, 2, now), [first]);
+        let settings = BackupSettings {
+            former_sheets: vec![first],
+            ..settings
+        };
+        assert_eq!(former(&settings, 2, at(3 * DAY)), [first], "the first time");
+    }
+
+    #[test]
+    fn only_abandoned_files_of_this_device_are_deleted() {
+        let today = date(2027, 1, 5);
+        let mut files = daily(date(2020, 1, 1), 6);
+        let other_name = |file_name: &str| BackupFileInfo {
+            file_name: file_name.into(),
+            sheet_id: Some(sheet_id(1)),
+        };
+        let abandoned = format!("{}.01234567.part", file(date(2027, 1, 3), 1).file_name);
+        let in_use = format!("{}.01234567.part", file(date(2027, 1, 4), 1).file_name);
+        for name in [
+            abandoned.as_str(),
+            &in_use,
             "Mentalibra-0a1b2c3d-holiday.mentalibra",
             "Mentalibra-ffffffff-2019-01-01-120000.mentalibra",
-            "Mentalibra-0a1b2c3d-2019-01-01-120000.txt",
-        ];
-        files.extend(others.map(|file_name| BackupFileInfo {
-            file_name: file_name.into(),
-            sheet_id: None,
-        }));
-        let today = noon(date(2027, 1, 5));
-        let outdated = BackupRules::find_outdated_files(files, LABEL, sheet_id(1), &today);
-        assert_eq!(outdated, [unfinished], "a week with backups stays");
+        ] {
+            files.push(other_name(name));
+        }
+        let outdated =
+            BackupRules::find_outdated_files(files, LABEL, sheet_id(1), &[], &noon(today));
+        assert_eq!(outdated, [abandoned], "a week with backups stays");
     }
 
     fn access() -> (HouseholdAccess, DeviceId) {
@@ -533,6 +612,7 @@ mod tests {
         settings.last_failure = Some(BackupFailure {
             problem: BackupProblem::FolderGone,
             failed_at: at(0),
+            sheet_id: None,
         });
         let status = status(&settings, Some(date(2027, 1, 7)), date(2027, 1, 20));
         assert_eq!(
@@ -564,12 +644,5 @@ mod tests {
         let family = HouseholdDocumentMapper::write_sheet_seal(family, sheet.sheet_id, &[7; 32]);
         let found = BackupRules::find_usable_sheet(&access, &family);
         assert_eq!(found, Some((sheet, [7; 32])));
-    }
-
-    #[test]
-    fn a_copy_must_be_the_same() {
-        assert_eq!(BackupRules::check_copy(b"a", b"a"), Ok(()));
-        let differs = BackupRules::check_copy(b"a", b"b");
-        assert_eq!(differs, Err(BackupProblem::Damaged));
     }
 }

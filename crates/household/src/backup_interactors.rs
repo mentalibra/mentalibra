@@ -425,6 +425,11 @@ mod tests {
         assert!(status.last_saved_at < saved_at);
         assert!(status.last_saved_at.is_some());
         fs::rename(&elsewhere, app.place.path()).unwrap();
+        app.page.back_up_if_due();
+        assert_eq!(app.files().len(), 1, "it waits after a failure");
+        app.replace_sheet();
+        app.page.back_up_if_due();
+        assert_eq!(app.files().len(), 2, "but not with a new sheet");
     }
 
     #[test]

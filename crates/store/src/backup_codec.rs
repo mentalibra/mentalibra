@@ -1,10 +1,13 @@
 //! Turns backups into bytes and back.
 
-use mentalibra_core::{device_log::Signature, household::SheetId};
+use mentalibra_core::device_log::Signature;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use crate::backup::{BackupFileProblem, FamilyBackup, PartHeader, SealedBackup, SignedPart};
+use crate::{
+    aead::NONCE_LENGTH,
+    backup::{BackupFileProblem, BackupStart, FamilyBackup, PartHeader, SealedBackup, SignedPart},
+};
 
 /// Every backup file begins with this.
 const MARK: &[u8] = b"mentalibra backup\n";
@@ -50,12 +53,21 @@ impl BackupCodec {
         }
     }
 
-    /// The sheet of the family part. The first [`START_BYTES`] of a file are
-    /// enough to tell.
-    pub fn decode_sheet_id(start: &[u8]) -> Option<SheetId> {
+    /// What is readable without the sheet. The first [`START_BYTES`] of a file
+    /// are enough to tell.
+    pub fn decode_start(start: &[u8]) -> Option<BackupStart> {
         let content = start.strip_prefix(MARK)?.strip_prefix(&[FORMAT])?;
-        let (header, _) = postcard::take_from_bytes::<PartHeader>(content).ok()?;
-        Some(header.sheet_id)
+        // The fields of a part, with the length of the ciphertext instead of
+        // its content.
+        let (part, rest) =
+            postcard::take_from_bytes::<(PartHeader, [u8; NONCE_LENGTH], u64)>(content).ok()?;
+        let (header, _, ciphertext_length) = part;
+        let read = u64::try_from(start.len() - rest.len()).ok()?;
+        Some(BackupStart {
+            sheet_id: header.sheet_id,
+            // One more byte says that there is no private part.
+            file_length: read.checked_add(ciphertext_length)?.checked_add(1)?,
+        })
     }
 
     /// The bytes that bind an encrypted part to what is readable about it.
@@ -178,13 +190,18 @@ mod tests {
     fn the_start_of_a_file_names_its_sheet() {
         let backup = backup(5000);
         let bytes = BackupCodec::encode(&backup).unwrap();
-        let expected = Some(backup.family.header.sheet_id);
-        assert_eq!(
-            BackupCodec::decode_sheet_id(&bytes[..START_BYTES]),
-            expected
-        );
-        assert_eq!(BackupCodec::decode_sheet_id(&bytes[..100]), None);
-        assert_eq!(BackupCodec::decode_sheet_id(b"%PDF-1.7"), None);
+        let expected = BackupStart {
+            sheet_id: backup.family.header.sheet_id,
+            file_length: bytes.len() as u64,
+        };
+        let read = BackupCodec::decode_start(&bytes[..START_BYTES]);
+        assert_eq!(read, Some(expected));
+        assert_eq!(BackupCodec::decode_start(&bytes[..100]), None);
+        assert_eq!(BackupCodec::decode_start(b"%PDF-1.7"), None);
+        // A length no file can have.
+        let nonce_ends = bytes.len() - 5000 - 1 - 2;
+        let endless = [&bytes[..nonce_ends], &[0xff; 9], &[1]].concat();
+        assert_eq!(BackupCodec::decode_start(&endless), None);
     }
 
     #[test]

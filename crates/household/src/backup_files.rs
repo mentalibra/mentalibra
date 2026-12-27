@@ -1,9 +1,14 @@
 //! The backups of this device in the chosen folder.
 
-use mentalibra_core::{household::SheetId, local_time::LocalTime};
-use mentalibra_store::backup::{BackupFolder, BackupProblem};
+use mentalibra_core::{
+    household::SheetId, local_time::LocalTime, time_zone_conversion::TimeZoneConversion,
+};
+use mentalibra_store::backup::{BackupFolder, BackupProblem, FormerSheet};
 
-use crate::{backup_folder_provider::BackupFolderProvider, backup_rules::BackupRules};
+use crate::{
+    backup_file_name_codec::BackupFileNameCodec, backup_folder_provider::BackupFolderProvider,
+    backup_rules::BackupRules,
+};
 
 /// Saves backups and deletes old ones.
 #[derive(Debug)]
@@ -16,16 +21,19 @@ impl BackupFiles {
         folder: &BackupFolder,
         label: &str,
         sheet_id: SheetId,
+        former_sheets: &[FormerSheet],
         bytes: &[u8],
         local_time: &LocalTime,
     ) -> Result<(), BackupProblem> {
-        let file_name = BackupRules::create_file_name(label, local_time);
+        let saved_at = TimeZoneConversion::read_clock_face(local_time);
+        let file_name = BackupFileNameCodec::encode(label, saved_at);
         BackupFolderProvider::write_file(folder, &file_name, bytes)?;
-        let copy = BackupFolderProvider::read_file(folder, &file_name)?;
-        BackupRules::check_copy(bytes, &copy)?;
-        let prefix = BackupRules::create_prefix(label);
+        BackupFolderProvider::check_file(folder, &file_name, bytes)?;
+        let prefix = BackupFileNameCodec::encode_prefix(label);
         let files = BackupFolderProvider::list_files(folder, &prefix).unwrap_or_default();
-        for outdated in BackupRules::find_outdated_files(files, label, sheet_id, local_time) {
+        let outdated =
+            BackupRules::find_outdated_files(files, label, sheet_id, former_sheets, local_time);
+        for outdated in outdated {
             if let Err(problem) = BackupFolderProvider::delete_file(folder, &outdated) {
                 tracing::warn!("could not delete an old backup: {problem:?}");
             }
