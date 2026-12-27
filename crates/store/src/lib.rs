@@ -11,6 +11,7 @@ pub mod backup;
 pub mod backup_codec;
 pub mod backup_envelope;
 pub mod backup_part_rules;
+pub mod backup_settings_store;
 pub mod device_log_store;
 pub mod encryptor;
 pub mod household_file_provider;

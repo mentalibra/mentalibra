@@ -149,6 +149,55 @@ pub enum OpenProblem {
     Damaged,
 }
 
+/// Why no backup was made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BackupProblem {
+    /// No recovery sheet could open it.
+    NoSheet,
+    FolderGone,
+    NoSpace,
+    NotWritable,
+    TooLarge,
+    /// What was read back is not what was written.
+    Damaged,
+}
+
+/// Where this device puts its backups.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackupFolder {
+    /// A path.
+    pub location: String,
+    pub display_name: String,
+}
+
+/// The last backup of this device.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackupRecord {
+    pub saved_at: Timestamp,
+    /// See `AreaFingerprint`.
+    pub fingerprint: [u8; 32],
+    pub sheet_id: SheetId,
+}
+
+/// Why the last attempt failed, if nothing was saved since.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackupFailure {
+    pub problem: BackupProblem,
+    pub failed_at: Timestamp,
+}
+
+/// What this device remembers of its backups. Never synced.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackupSettings {
+    /// Tells the files of this device from those of others.
+    pub label: String,
+    pub folder: Option<BackupFolder>,
+    pub last_backup: Option<BackupRecord>,
+    pub last_failure: Option<BackupFailure>,
+    /// When "Today" was last told not to remind of a missing backup.
+    pub notice_dismissed_at: Option<Timestamp>,
+}
+
 #[cfg(test)]
 pub(crate) mod test_data {
     use super::*;

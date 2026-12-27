@@ -4,6 +4,7 @@
 //! deterministic and run on every device, including cheap phones.
 
 pub mod area_codec;
+pub mod area_fingerprint;
 pub mod area_history;
 pub mod area_merge;
 mod area_schema;

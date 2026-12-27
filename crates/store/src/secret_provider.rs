@@ -77,6 +77,12 @@ impl SecretProvider {
         BackupKey(Secret::new(draw_bytes()))
     }
 
+    /// Eight characters that tell the backups of this device from others.
+    pub fn draw_backup_label() -> String {
+        let bytes: [u8; 4] = draw_bytes();
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
     /// Names a backup.
     pub fn draw_backup_id() -> BackupId {
         BackupId(draw_bytes())

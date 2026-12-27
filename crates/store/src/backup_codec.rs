@@ -1,6 +1,6 @@
 //! Turns backups into bytes and back.
 
-use mentalibra_core::device_log::Signature;
+use mentalibra_core::{device_log::Signature, household::SheetId};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
@@ -13,6 +13,9 @@ const MARK: &[u8] = b"mentalibra backup\n";
 const FORMAT: u8 = 1;
 /// Larger files are neither written nor read.
 pub const MAX_FILE_BYTES: usize = 64 * 1024 * 1024;
+
+/// More than the readable part of a file.
+pub const START_BYTES: usize = 1024;
 
 const SIGNATURE_LENGTH: usize = size_of::<Signature>();
 
@@ -45,6 +48,14 @@ impl BackupCodec {
             Some((&format, _)) if format > FORMAT => Err(BackupFileProblem::NewerFormat),
             _ => Err(BackupFileProblem::Damaged),
         }
+    }
+
+    /// The sheet of the family part. The first [`START_BYTES`] of a file are
+    /// enough to tell.
+    pub fn decode_sheet_id(start: &[u8]) -> Option<SheetId> {
+        let content = start.strip_prefix(MARK)?.strip_prefix(&[FORMAT])?;
+        let (header, _) = postcard::take_from_bytes::<PartHeader>(content).ok()?;
+        Some(header.sheet_id)
     }
 
     /// The bytes that bind an encrypted part to what is readable about it.
@@ -161,6 +172,19 @@ mod tests {
         bytes[MARK.len()] = 0;
         let read = BackupCodec::decode(&bytes);
         assert_eq!(read, Err(BackupFileProblem::Damaged));
+    }
+
+    #[test]
+    fn the_start_of_a_file_names_its_sheet() {
+        let backup = backup(5000);
+        let bytes = BackupCodec::encode(&backup).unwrap();
+        let expected = Some(backup.family.header.sheet_id);
+        assert_eq!(
+            BackupCodec::decode_sheet_id(&bytes[..START_BYTES]),
+            expected
+        );
+        assert_eq!(BackupCodec::decode_sheet_id(&bytes[..100]), None);
+        assert_eq!(BackupCodec::decode_sheet_id(b"%PDF-1.7"), None);
     }
 
     #[test]
