@@ -122,6 +122,10 @@ impl JoinApprovalEnvelope {
             .ok_or(Unreadable)?;
         let personal_key = keys.pop();
         if let Some(key) = &personal_key {
+            // Otherwise it could be the family key, which everybody has.
+            if key.area_id == family {
+                return Err(Unreadable);
+            }
             let mut private = documents.iter().filter(|area| area.area_id == key.area_id);
             let owner = private
                 .next()
@@ -296,21 +300,23 @@ mod tests {
         let private = session.read_locked_keyring().personal_key_wrapped.area_id;
         assert_eq!(opened.personal_key.unwrap().area_id, private);
 
+        let family = || session.read_open_household().into_family_area();
+        let is_accepted = |areas: [KeyedArea; 2]| {
+            let mut sealed = good.clone();
+            (sealed.keys, sealed.areas) = areas
+                .into_iter()
+                .map(|mut area| {
+                    let bytes = AreaCodec::encode_area(&mut area.document);
+                    let key = KeyWrapper::wrap_for_device(&area.key, &new.public_keys().sealing);
+                    (key, Encryptor::encrypt_area(&area.key, &bytes))
+                })
+                .unzip();
+            JoinApprovalEnvelope::open(&sealed, new.clone()).is_ok()
+        };
         let with_second = |document: AreaDocument| {
             let mut key = SecretProvider::draw_personal_key();
             key.area_id = document.area_id;
-            let mut family = session.read_open_household().into_family_area();
-            let mut document = document;
-            let mut sealed = good.clone();
-            sealed.keys.clear();
-            sealed.areas.clear();
-            for (key, document) in [(&family.key, &mut family.document), (&key, &mut document)] {
-                let wrapped = KeyWrapper::wrap_for_device(key, &new.public_keys().sealing);
-                let bytes = AreaCodec::encode_area(document);
-                sealed.keys.push(wrapped);
-                sealed.areas.push(Encryptor::encrypt_area(key, &bytes));
-            }
-            JoinApprovalEnvelope::open(&sealed, new.clone()).is_ok()
+            is_accepted([family(), KeyedArea { document, key }])
         };
         let area_id = AreaId::from_bytes([9; 16]);
         let private_of = |member_id| {
@@ -321,6 +327,15 @@ mod tests {
         assert!(!with_second(private_of(MemberId::from_bytes([1; 16]))));
         let background = HouseholdDocumentMapper::write_background_document(area_id);
         assert!(!with_second(background));
+        // Then everybody in the household would know the personal key.
+        let KeyedArea { key, .. } = family();
+        let disguised = Area {
+            area_id: key.area_id,
+            member_id: opened.member_id,
+        };
+        let now = Timestamp { unix_millis: 0 };
+        let document = HouseholdDocumentMapper::write_private_document(&disguised, now);
+        assert!(!is_accepted([KeyedArea { document, key }, family()]));
 
         let mut incomplete = good.clone();
         incomplete.areas.pop();
