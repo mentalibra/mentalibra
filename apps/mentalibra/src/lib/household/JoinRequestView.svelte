@@ -13,7 +13,11 @@
 
   type Props = {
     request: JoinRequestSummary;
-    onconfirm: (devices: DeviceSummary[], asked: JoinRequestSummary) => void;
+    onconfirm: (
+      result: "deviceAdded" | "deviceAddedUnheard",
+      devices: DeviceSummary[],
+      asked: JoinRequestSummary,
+    ) => void;
     onreject: (asked: JoinRequestSummary) => void;
     onfail: (
       reason:
@@ -64,7 +68,10 @@
       pinNeeded = outcome.kind === "PrivateAreaLocked";
       if (outcome.kind === "Confirmed") {
         finish();
-        onconfirm(outcome.value, asked);
+        onconfirm("deviceAdded", outcome.value, asked);
+      } else if (outcome.kind === "Unheard") {
+        finish();
+        onconfirm("deviceAddedUnheard", outcome.value, asked);
       } else if (outcome.kind === "WrongNumber") {
         triesLeft = outcome.value;
         typedNumber = "";

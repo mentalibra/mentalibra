@@ -648,6 +648,8 @@ export const messages = {
     deviceRemoved: "Device removed.",
     deviceRemovalFailed: "The device removal could not be saved.",
     deviceAdded: "“{device}” is in.",
+    deviceAddedUnheard:
+      "“{device}” is in the list, but it did not hear the answer. If it does not show your household, remove it here and invite it again.",
     deviceAddedBefore:
       "“{device}” is in the list already. If it did not work there, remove it here first.",
     requestExpired:
@@ -1386,6 +1388,8 @@ export const messages = {
     deviceRemovalFailed:
       "Das Entfernen des Geräts konnte nicht gespeichert werden.",
     deviceAdded: "„{device}“ ist dabei.",
+    deviceAddedUnheard:
+      "„{device}“ steht in der Liste, hat die Antwort aber nicht bekommen. Zeigt es euren Haushalt nicht an, entferne es hier und lade es neu ein.",
     deviceAddedBefore:
       "„{device}“ steht schon in der Liste. Hat es dort nicht geklappt, entferne es hier zuerst.",
     requestExpired:

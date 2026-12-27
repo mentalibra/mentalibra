@@ -58,6 +58,8 @@ export type AgreeOutcome =
 
 export type ConfirmOutcome =
   | { kind: "Confirmed"; value: DeviceSummary[] }
+  /** The device is in the household, but the answer did not reach it. */
+  | { kind: "Unheard"; value: DeviceSummary[] }
   | { kind: "PrivateAreaLocked" }
   /** How many tries are left. */
   | { kind: "WrongNumber"; value: number }

@@ -20,7 +20,7 @@ use std::{
 use hkdf::Hkdf;
 use iroh::{
     Endpoint, RelayMode, SecretKey,
-    endpoint::{Connection, Incoming, RecvStream, SendStream},
+    endpoint::{Connection, ConnectionError, Incoming, RecvStream, SendStream},
 };
 use mentalibra_core::{
     device_log::{JoinOffer, Ownership},
@@ -274,8 +274,19 @@ struct WaitingPeer {
 #[derive(Debug)]
 struct OutgoingAnswer {
     message: Vec<u8>,
-    /// Dropped once the message was delivered, or could not be.
-    delivery: oneshot::Sender<()>,
+    /// Hears whether the message was delivered.
+    delivery: oneshot::Sender<bool>,
+}
+
+/// How far a rendezvous has come.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Stage {
+    /// Its time can run out.
+    #[default]
+    Open,
+    /// The answer is on its way, however long it takes.
+    Decided,
+    Ended,
 }
 
 /// What the inviting device keeps open.
@@ -285,6 +296,7 @@ struct Meeting {
     waiting: Option<WaitingPeer>,
     /// Tells an old invitation from the current one.
     invitation_id: u64,
+    stage: Stage,
 }
 
 /// Connects two devices that share nothing but an invitation.
@@ -345,7 +357,11 @@ impl RendezvousProvider {
         let open_for = self.invitation_time;
         self.background.spawn(async move {
             sleep(open_for).await;
-            end_meeting(&ending, invitation_id, encode(&JoinApproval::Rejected)).await;
+            // An answer that has begun takes as long as it needs.
+            let has_run_out = decide(&mut lock(&ending), invitation_id);
+            if has_run_out {
+                end_meeting(&ending, invitation_id, encode(&JoinApproval::Rejected)).await;
+            }
         });
         self.background.spawn(async move {
             let Some(endpoint) = network.bind(key, relays, ALPN, true).await else {
@@ -410,24 +426,43 @@ impl RendezvousProvider {
         call.recv().map_err(|_| NotReachable)
     }
 
+    /// Claims the device that waits for this invitation, right before
+    /// something is saved for it. From then on the time of the invitation does
+    /// not run out: an answer must follow. Fails if nobody waits any more.
+    pub fn begin_answer(&self, invitation_id: u64) -> Result<(), NotReachable> {
+        let mut meeting = lock(&self.meeting);
+        let peer = meeting.waiting.as_ref();
+        let is_waiting = peer.is_some_and(|peer| !peer.answer.is_closed());
+        if is_waiting && decide(&mut meeting, invitation_id) {
+            Ok(())
+        } else {
+            Err(NotReachable)
+        }
+    }
+
     /// Answers the device that waits for this invitation and ends the
     /// rendezvous: an invitation is good for one device. Returns once the
-    /// answer arrived, or could not be delivered in time. Leaves a newer
-    /// invitation alone.
-    pub fn send_join_approval(&self, invitation_id: u64, approval: &JoinApproval) {
+    /// answer arrived, or fails if it could not be delivered in time. Leaves a
+    /// newer invitation alone.
+    pub fn send_join_approval(
+        &self,
+        invitation_id: u64,
+        approval: &JoinApproval,
+    ) -> Result<(), NotReachable> {
         let message = encode(approval);
         let meeting = self.meeting.clone();
-        let (done, finished) = mpsc::channel::<()>();
+        let (done, finished) = mpsc::channel();
         self.background.spawn(async move {
-            end_meeting(&meeting, invitation_id, message).await;
-            drop(done);
+            let _ = done.send(end_meeting(&meeting, invitation_id, message).await);
         });
-        let _ = finished.recv();
+        let is_delivered = finished.recv().unwrap_or(false);
+        is_delivered.then_some(()).ok_or(NotReachable)
     }
 
     /// Tells the device that waits for this invitation that it may not join.
     pub fn send_rejection(&self, invitation_id: u64) {
-        self.send_join_approval(invitation_id, &JoinApproval::Rejected);
+        // Whoever does not hear it is not let in either.
+        let _ = self.send_join_approval(invitation_id, &JoinApproval::Rejected);
     }
 
     /// Waits under the address of the sheet until a device of the household
@@ -656,10 +691,20 @@ impl Default for RendezvousProvider {
     }
 }
 
-/// Keeps the endpoint, unless a newer rendezvous was opened in the meantime.
+/// Settles once who ends this rendezvous: an answer or its time.
+fn decide(meeting: &mut Meeting, invitation_id: u64) -> bool {
+    let is_open = meeting.invitation_id == invitation_id && meeting.stage == Stage::Open;
+    if is_open {
+        meeting.stage = Stage::Decided;
+    }
+    is_open
+}
+
+/// Keeps the endpoint, unless this rendezvous has ended or a newer one was
+/// opened in the meantime.
 fn hold_endpoint(meeting: &Mutex<Meeting>, invitation_id: u64, endpoint: &Endpoint) -> bool {
     let mut meeting = lock(meeting);
-    let current = meeting.invitation_id == invitation_id;
+    let current = meeting.invitation_id == invitation_id && meeting.stage != Stage::Ended;
     if current {
         meeting.endpoint = Some(endpoint.clone());
     }
@@ -667,24 +712,27 @@ fn hold_endpoint(meeting: &Mutex<Meeting>, invitation_id: u64, endpoint: &Endpoi
 }
 
 /// Tells the waiting device the answer, if there is one, and is not reachable
-/// any more. Leaves a newer rendezvous alone.
-async fn end_meeting(meeting: &Mutex<Meeting>, invitation_id: u64, message: Vec<u8>) {
+/// any more. Leaves a newer rendezvous alone. Returns whether the answer was
+/// delivered.
+async fn end_meeting(meeting: &Mutex<Meeting>, invitation_id: u64, message: Vec<u8>) -> bool {
     let (waiting, endpoint) = {
         let mut meeting = lock(meeting);
         if meeting.invitation_id != invitation_id {
-            return;
+            return false;
         }
+        meeting.stage = Stage::Ended;
         (meeting.waiting.take(), meeting.endpoint.take())
     };
+    let mut is_delivered = false;
     if let Some(peer) = waiting {
         let (delivery, delivered) = oneshot::channel();
         let _ = peer.answer.send(OutgoingAnswer { message, delivery });
-        // Ends with an error as soon as the message is through.
-        let _ = delivered.await;
+        is_delivered = delivered.await.unwrap_or(false);
     }
     if let Some(endpoint) = endpoint {
         endpoint.close().await;
     }
+    is_delivered
 }
 
 /// Makes the offer, takes one request and either keeps the device waiting or
@@ -708,7 +756,9 @@ async fn receive(
     let (peer, decision) = oneshot::channel();
     let has_place = {
         let mut current = lock(&meeting);
-        let is_free = current.invitation_id == invitation_id && current.waiting.is_none();
+        let is_free = current.invitation_id == invitation_id
+            && current.stage == Stage::Open
+            && current.waiting.is_none();
         if is_free {
             current.waiting = Some(WaitingPeer { answer: peer });
         }
@@ -744,29 +794,38 @@ async fn receive(
     ) {
         return;
     }
-    // Without a decision, a newer invitation replaced this one.
-    if let Ok(OutgoingAnswer { message, delivery }) = decision.await {
-        deliver(&connection, &mut answer, &message).await;
-        drop(delivery);
+    tokio::select! {
+        biased;
+        // Without a decision, a newer invitation replaced this one.
+        decided = decision => {
+            if let Ok(OutgoingAnswer { message, delivery }) = decided {
+                let _ = delivery.send(deliver(&connection, &mut answer, &message).await);
+            }
+        }
+        // Whoever has gone is not let in any more.
+        _ = connection.closed() => {}
     }
 }
 
-/// Sends the last message on a connection.
-async fn deliver(connection: &Connection, answer: &mut SendStream, message: &[u8]) {
+/// Sends the last message on a connection. Returns whether it arrived.
+async fn deliver(connection: &Connection, answer: &mut SendStream, message: &[u8]) -> bool {
     let delivery = async {
         answer.write_all(message).await.ok()?;
         answer.finish().ok()?;
-        // The other side closes the connection once it has read all.
-        connection.closed().await;
-        Some(())
+        // The other side closes the connection once it has read all. A
+        // connection that breaks off says nothing about that.
+        matches!(
+            connection.closed().await,
+            ConnectionError::ApplicationClosed(_)
+        )
+        .then_some(())
     };
-    if timeout(DELIVERY_TIME, delivery)
-        .await
-        .ok()
-        .flatten()
-        .is_none()
-    {
-        warn!("the answer to a join request was not delivered");
+    match timeout(DELIVERY_TIME, delivery).await {
+        Ok(Some(())) => true,
+        _ => {
+            warn!("the answer to a join request was not delivered");
+            false
+        }
     }
 }
 
@@ -1063,7 +1122,7 @@ mod tests {
             device_log: vec![5; 3_000],
             decisions: vec![6],
         });
-        host.send_join_approval(FIRST, &approval);
+        assert_eq!(host.send_join_approval(FIRST, &approval), Ok(()));
         let JoinApproval::Approved(approval) = next(&joining.answers) else {
             panic!("rejected");
         };
@@ -1282,6 +1341,63 @@ mod tests {
     fn whoever_answers_in_time_still_reaches_the_other_device() {
         let spare = INVITATION_TIME.saturating_sub(OFFER_TIME);
         assert_eq!(spare, Duration::from_secs(60));
+    }
+
+    /// Saving takes longer than what is left of the invitation.
+    #[test]
+    fn a_begun_answer_arrives_after_the_invitation_ran_out() {
+        let (mut host, guest) = loopback_devices();
+        host.invitation_time = Duration::from_millis(1500);
+        let secret = SecretProvider::draw_invitation_secret();
+        let requests = open(&host, &secret, HELD);
+        let joining = join(&guest, &secret, &joining_device("Laptop")).unwrap();
+        next(&requests);
+        assert_eq!(host.begin_answer(2), Err(NotReachable), "another one");
+        assert_eq!(host.begin_answer(FIRST), Ok(()));
+        assert_eq!(host.begin_answer(FIRST), Err(NotReachable), "only once");
+        let heard = joining.answers.recv_timeout(Duration::from_millis(2500));
+        assert_eq!(heard.err(), Some(mpsc::RecvTimeoutError::Timeout));
+        let sent = host.send_join_approval(FIRST, &JoinApproval::Rejected);
+        assert_eq!(sent, Ok(()));
+        assert_rejected(&joining);
+    }
+
+    #[test]
+    fn no_answer_begins_once_nobody_waits() {
+        let (mut host, guest) = loopback_devices();
+        let secret = SecretProvider::draw_invitation_secret();
+        let requests = open(&host, &secret, HELD);
+        assert_eq!(host.begin_answer(FIRST), Err(NotReachable), "nobody yet");
+        let joining = join(&guest, &secret, &joining_device("Laptop")).unwrap();
+        next(&requests);
+        drop(joining.hang_up);
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(host.begin_answer(FIRST), Err(NotReachable), "hung up");
+
+        host.invitation_time = Duration::from_millis(1500);
+        let requests = open_as(2, &host, &secret, HELD);
+        let joining = join(&guest, &secret, &joining_device("Laptop")).unwrap();
+        next(&requests);
+        assert_rejected(&joining);
+        assert_eq!(host.begin_answer(2), Err(NotReachable), "too late");
+        let sent = host.send_join_approval(2, &JoinApproval::Rejected);
+        assert_eq!(sent, Err(NotReachable), "nobody is there to hear it");
+    }
+
+    /// The endpoint may be ready only after the invitation has ended.
+    #[test]
+    fn an_ended_rendezvous_takes_no_endpoint() {
+        let (host, _) = loopback_devices();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let key = SecretKey::from_bytes(&[1; 32]);
+        let bound = host.network.bind(key, RelayMode::Disabled, ALPN, true);
+        let endpoint = runtime.block_on(bound).unwrap();
+        lock(&host.meeting).invitation_id = FIRST;
+        assert!(!hold_endpoint(&host.meeting, 2, &endpoint));
+        assert!(hold_endpoint(&host.meeting, FIRST, &endpoint));
+        host.send_rejection(FIRST);
+        assert!(!hold_endpoint(&host.meeting, FIRST, &endpoint));
+        assert!(lock(&host.meeting).endpoint.is_none());
     }
 
     #[test]

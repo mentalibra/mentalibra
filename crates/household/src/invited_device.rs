@@ -9,7 +9,7 @@ use mentalibra_core::{
     log_identifiers::LogIdentifiers,
 };
 use mentalibra_store::keys::KeyedArea;
-use mentalibra_sync::rendezvous_provider::RendezvousProvider;
+use mentalibra_sync::rendezvous_provider::{NotReachable, RendezvousProvider};
 
 use crate::{
     area_changes::AreaChanges,
@@ -22,6 +22,13 @@ use crate::{
     open_household_invitations::{OpenHouseholdInvitations, WaitingJoin},
     session::Session,
 };
+
+/// Whether a device that was let in knows of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Welcome {
+    Heard,
+    Unheard,
+}
 
 /// Adds an invited device to the household and sends it what it needs.
 #[derive(Debug)]
@@ -53,7 +60,8 @@ impl InvitedDevice {
         }
     }
 
-    /// Saves the new device, sends the approval and ends the invitation. Only
+    /// Saves the new device, sends the approval and ends the invitation. Says
+    /// whether the device heard it: it belongs to the household anyway. Only
     /// another device of the same person gets `private_area`, as it was when
     /// the number was checked: it may be locked again by now.
     ///
@@ -63,7 +71,7 @@ impl InvitedDevice {
         &self,
         waiting: &WaitingJoin,
         private_area: Option<KeyedArea>,
-    ) -> Result<(), LogProblem> {
+    ) -> Result<Welcome, LogProblem> {
         let request = &waiting.request;
         let addition = LogEntryFactory::create_addition(
             &request.device_name,
@@ -93,13 +101,17 @@ impl InvitedDevice {
         let open = self.session.read_open_household();
         let open = open.with_private_area(private_area);
         let approval = JoinApprovalEnvelope::seal(open, device, &known);
-        self.rendezvous
+        let sent = self
+            .rendezvous
             .send_join_approval(waiting.invitation_id, &approval);
         self.open_household_invitations
             .close_invitation(waiting.invitation_id);
         // The next key is for the new device, too, and all others hear of it.
         self.family_key_rotation.run();
-        Ok(())
+        Ok(match sent {
+            Ok(()) => Welcome::Heard,
+            Err(NotReachable) => Welcome::Unheard,
+        })
     }
 
     /// Does not ask for a sync yet: the others hear of the person once the

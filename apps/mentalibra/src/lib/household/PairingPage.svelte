@@ -157,12 +157,12 @@
     {#key joinRequest.waiting.request_id}
       <JoinRequestView
         request={joinRequest.waiting}
-        onconfirm={(confirmed, asked) => {
+        onconfirm={(result, confirmed, asked) => {
           const added = findAdded(devices, confirmed, asked.device_name);
           addedId = added?.device_id;
           addedName = asked.device_name;
           devices = confirmed;
-          finishInvitation("deviceAdded", asked);
+          finishInvitation(result, asked);
         }}
         onreject={(asked) => finishInvitation("deviceTurnedAway", asked)}
         onfail={finishInvitation}

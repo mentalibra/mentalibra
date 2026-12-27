@@ -32,7 +32,7 @@ use crate::{
     household_invitation_factory::HouseholdInvitationFactory,
     household_invitation_rules::{HouseholdInvitationPurpose, HouseholdInvitationRules},
     household_invitations::{HouseholdInvitations, InvitationListener},
-    invited_device::InvitedDevice,
+    invited_device::{InvitedDevice, Welcome},
     join_approval_envelope::JoinApprovalEnvelope,
     join_request_factory::JoinRequestFactory,
     join_rules::{JoinRules, JoiningAs},
@@ -86,6 +86,9 @@ pub struct ShownNumber {
 #[serde(tag = "kind", content = "value")]
 pub enum ConfirmOutcome {
     Confirmed(Vec<DeviceSummary>),
+    /// The device belongs to the household, but the answer did not reach it.
+    /// If it does not show the household, somebody has to remove it here.
+    Unheard(Vec<DeviceSummary>),
     /// The other device shows another number. Says how many tries are left.
     WrongNumber(u8),
     /// The device was turned away. A new code is needed.
@@ -420,8 +423,14 @@ impl PairingInteractors {
             Ok(waiting) => waiting,
             Err(problem) => return Ok(self.end_request(problem)),
         };
+        // Before anything is saved: the device may have given up.
+        if self.rendezvous.begin_answer(waiting.invitation_id).is_err() {
+            self.turn_away(waiting.invitation_id);
+            return Ok(ConfirmOutcome::Outdated);
+        }
         match self.invited_device.add(&waiting, private_area) {
-            Ok(()) => Ok(ConfirmOutcome::Confirmed(self.show_devices())),
+            Ok(Welcome::Heard) => Ok(ConfirmOutcome::Confirmed(self.show_devices())),
+            Ok(Welcome::Unheard) => Ok(ConfirmOutcome::Unheard(self.show_devices())),
             Err(problem) => {
                 self.turn_away(waiting.invitation_id);
                 match problem {
@@ -598,7 +607,10 @@ pub(crate) fn summarize(documents: &[AreaDocument]) -> HouseholdSummary {
 mod tests {
     use std::{
         cell::RefCell,
-        sync::mpsc::{self, Receiver},
+        sync::{
+            OnceLock,
+            mpsc::{self, Receiver},
+        },
         time::Duration,
     };
 
@@ -1684,8 +1696,9 @@ mod tests {
             JoinRequestFactory::create_device(SecretProvider::draw_device_secrets(), "Laptop");
         let pending = &guest.page.pending_join_approval;
         pending.hold_joining_device(device);
+        // The new attempt hung up on the earlier one.
         let outcome = host.page.confirm_join(id, &number).unwrap();
-        assert!(matches!(outcome, ConfirmOutcome::Confirmed(_)));
+        assert!(!matches!(outcome, ConfirmOutcome::Confirmed(_)));
         let heard = guest.answers.recv_timeout(Duration::from_millis(300));
         assert!(heard.is_err());
         assert!(pending.read_approval().is_none());
@@ -1731,6 +1744,101 @@ mod tests {
         assert_eq!(outcome, ConfirmOutcome::Unavailable);
         assert!(matches!(next(&guest.answers), JoinAnswer::Rejected(_)));
         assert_eq!(host.page.show_devices().len(), 1);
+    }
+
+    /// Confirms with the right number while something else saves, and runs
+    /// `meanwhile` once nothing can call the answer back any more.
+    fn confirm_with(host: &TestPage, guest: &TestPage, meanwhile: impl FnOnce()) -> ConfirmOutcome {
+        let id = next(&host.requests).request_id;
+        let number = guest.number();
+        let page = &host.page;
+        let saving = page.session.wait_for_saving();
+        std::thread::scope(|scope| {
+            let confirming = scope.spawn(|| page.confirm_join(id, &number).unwrap());
+            std::thread::sleep(Duration::from_millis(500));
+            assert!(!confirming.is_finished());
+            meanwhile();
+            drop(saving);
+            confirming.join().unwrap()
+        })
+    }
+
+    #[test]
+    fn a_private_area_may_lock_itself_while_a_device_is_confirmed() {
+        let (host, guest) = pages();
+        let code = host.page.invite_own_device().invitation_code;
+        guest.ask(&code, "Laptop");
+        let outcome = confirm_with(&host, &guest, || host.page.session.forget_private_area());
+        assert!(matches!(outcome, ConfirmOutcome::Confirmed(_)));
+        assert!(guest.approved().personal_key.is_some());
+    }
+
+    #[test]
+    fn a_device_that_gives_up_meanwhile_is_in_but_unheard() {
+        let (host, guest) = pages();
+        let code = host.page.invite_own_device().invitation_code;
+        guest.ask(&code, "Laptop");
+        let outcome = confirm_with(&host, &guest, || {
+            guest.page.cancel_joining();
+            std::thread::sleep(Duration::from_millis(500));
+        });
+        assert_eq!(outcome, ConfirmOutcome::Unheard(host.page.show_devices()));
+        assert_eq!(host.page.show_devices().len(), 2);
+    }
+
+    #[test]
+    fn a_device_that_gave_up_before_is_not_let_in() {
+        let (host, guest) = pages();
+        let code = host.page.invite_person("Robin").invitation_code;
+        guest.ask(&code, "Laptop");
+        let id = next(&host.requests).request_id;
+        guest.page.cancel_joining();
+        std::thread::sleep(Duration::from_millis(500));
+        let outcome = host.page.confirm_join(id, &guest.number()).unwrap();
+        assert_eq!(outcome, ConfirmOutcome::Outdated);
+        assert_eq!(host.page.show_devices().len(), 1);
+        assert_eq!(host.open_members(), 1);
+        let again = guest.page.join_with_code(&code, "Laptop");
+        assert_eq!(again, JoinOutcome::NotReachable, "the invitation is used");
+    }
+
+    /// Somebody taps "no" while the answer is on its way to the page.
+    #[test]
+    fn an_approval_cancelled_while_it_is_announced_saves_nothing() {
+        let (host, guest) = loopback_devices();
+        let host = TestPage::with_household(host);
+        let device = TestDevice::new();
+        let page: Arc<OnceLock<PairingInteractors>> = Arc::default();
+        let (sender, answers) = mpsc::channel();
+        let announced = page.clone();
+        let listeners = PairingListeners {
+            on_join_request: Arc::new(drop),
+            on_join_answer: Arc::new(move |answer| {
+                announced.get().unwrap().cancel_joining();
+                sender.send(answer).unwrap();
+            }),
+        };
+        let session = Session::default();
+        page.set(device.pairing_interactors(&session, guest, listeners))
+            .unwrap();
+        let page = page.get().unwrap();
+        let code = host.page.invite_person("Robin").invitation_code;
+        page.join_with_code(&code, "Laptop");
+        let AgreeOutcome::Number(number) = page.agree_to_offer() else {
+            panic!("no number");
+        };
+        let id = next(&host.requests).request_id;
+        host.page.confirm_join(id, &number.digits).unwrap();
+        let JoinAnswer::Approved(approved) = next(&answers) else {
+            panic!("rejected");
+        };
+        let id = &approved.approval_id;
+        assert_eq!(page.accept_join_approval(id), AcceptOutcome::Outdated);
+        assert_eq!(
+            page.finish_joining(PIN, id).unwrap(),
+            FinishOutcome::Outdated
+        );
+        assert!(!device.folder.path().join("keyring").exists());
     }
 
     /// The private area locks itself between the check and the approval.
