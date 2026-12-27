@@ -1,11 +1,17 @@
 //! A backup, sealed so that only the recovery sheet opens it.
 
 use mentalibra_core::{
-    area_codec::AreaCodec, device_log_codec::DeviceLogCodec, household::RecoveryCode,
+    area_codec::AreaCodec,
+    device_log::{DeviceAccess, EntryId, SignedEntry},
+    device_log_codec::DeviceLogCodec,
+    household::RecoveryCode,
 };
 
 use crate::{
-    backup::{BackupContent, BackupPartKind, OpenProblem, OpenedFamily, SealedBackup, SealedPart},
+    backup::{
+        BackupContent, BackupPartKind, FamilyBackup, OpenProblem, OpenedFamily, SealedBackup,
+        SealedPart,
+    },
     backup_codec::BackupCodec,
     backup_part_rules::BackupPartRules,
     encryptor::Encryptor,
@@ -14,34 +20,40 @@ use crate::{
     secret_provider::SecretProvider,
 };
 
-/// The public key of the sheet would protect nothing.
+/// A household writes a few entries a year. With many more, reading them would
+/// keep a phone busy for a long time. Tests do not wait for that many.
+const MAX_LOG_ENTRIES: usize = if cfg!(test) { 20 } else { 5000 };
+
+/// Why nothing was sealed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct UnusableSheet;
+pub enum SealProblem {
+    /// The public key of the sheet would protect nothing.
+    UnusableSheet,
+    /// The content fails a check that [`BackupEnvelope::open`] makes, too.
+    WouldNotOpen,
+}
 
 /// Seals what a backup holds and opens it again.
 #[derive(Debug)]
 pub struct BackupEnvelope;
 
 impl BackupEnvelope {
-    /// Needs only the public part of the sheet, never its code.
-    pub fn seal(content: &BackupContent) -> Result<SealedBackup, UnusableSheet> {
-        let kind = BackupPartKind::Family;
-        let mut bytes = BackupCodec::encode_family(&content.family);
-        let bytes = std::mem::take(&mut *bytes);
-        let signed = MessageSigner::sign_part(kind, bytes, &content.device_secrets.endpoint);
-        let key = SecretProvider::draw_backup_key();
-        let header =
-            KeyWrapper::wrap_backup_key(&key, kind, &content.sheet).ok_or(UnusableSheet)?;
-        let family = Encryptor::encrypt_part(&key, header, &BackupCodec::encode_signed(&signed));
-        Ok(SealedBackup {
-            family,
-            private: None,
-        })
+    /// Needs only the public part of the sheet, never its code. Checks
+    /// everything first that can be checked without the code: better no backup
+    /// now than one that does not open later.
+    pub fn seal(content: &BackupContent) -> Result<SealedBackup, SealProblem> {
+        let own_key = content.device_secrets.public_keys().endpoint;
+        DeviceLogCodec::decode_log(&content.family.device_log)
+            .and_then(|(anchor, entries)| find_author(&content.family, anchor, entries))
+            .filter(|author| author.public_keys.endpoint == own_key)
+            .and_then(|author| read_content(&content.family, author))
+            .ok_or(SealProblem::WouldNotOpen)?;
+        seal_unchecked(content)
     }
 
     /// Opens the family part. Beyond the code of the sheet, the file has to
-    /// come from a device of the household to which the sheet belongs. The
-    /// document is read last, once all of that is certain.
+    /// come from a device of the household to which the sheet belongs. What
+    /// takes long to read comes last, once all of that is certain.
     pub fn open(part: &SealedPart, code: &RecoveryCode) -> Result<OpenedFamily, OpenProblem> {
         if part.header.kind != BackupPartKind::Family {
             return Err(OpenProblem::Damaged);
@@ -53,21 +65,50 @@ impl BackupEnvelope {
     }
 }
 
+fn seal_unchecked(content: &BackupContent) -> Result<SealedBackup, SealProblem> {
+    let kind = BackupPartKind::Family;
+    let mut bytes = BackupCodec::encode_family(&content.family);
+    let bytes = std::mem::take(&mut *bytes);
+    let signed = MessageSigner::sign_part(kind, bytes, &content.device_secrets.endpoint);
+    let key = SecretProvider::draw_backup_key();
+    let header = KeyWrapper::wrap_backup_key(&key, kind, &content.sheet)
+        .ok_or(SealProblem::UnusableSheet)?;
+    let family = Encryptor::encrypt_part(&key, header, &BackupCodec::encode_signed(&signed));
+    Ok(SealedBackup {
+        family,
+        private: None,
+    })
+}
+
 fn open_signed(bytes: &[u8], code: &RecoveryCode) -> Option<OpenedFamily> {
     let signed = BackupCodec::decode_signed(bytes)?;
     let family = BackupCodec::decode_family(&signed.bytes)?;
     let (household_anchor, entries) = DeviceLogCodec::decode_log(&family.device_log)?;
-    let log = MessageSigner::verify_log(household_anchor, entries).ok()?;
-    let decisions = DeviceLogCodec::decode_decisions(&family.decisions)?;
-    let saved_by = BackupPartRules::find_author(&family, &log, &decisions)?;
-    let endpoint = &saved_by.public_keys.endpoint;
-    let is_genuine = MessageSigner::verify_part(BackupPartKind::Family, &signed, endpoint)
-        && KeyWrapper::seal_household(code, log.household_anchor) == family.household_seal;
-    if !is_genuine {
+    if KeyWrapper::seal_household(code, household_anchor) != family.household_seal {
         return None;
     }
+    let saved_by = find_author(&family, household_anchor, entries)?;
+    let endpoint = &saved_by.public_keys.endpoint;
+    MessageSigner::verify_part(BackupPartKind::Family, &signed, endpoint)
+        .then(|| read_content(&family, saved_by))?
+}
+
+fn find_author(
+    family: &FamilyBackup,
+    household_anchor: EntryId,
+    entries: Vec<SignedEntry>,
+) -> Option<DeviceAccess> {
+    if entries.len() > MAX_LOG_ENTRIES {
+        return None;
+    }
+    let log = MessageSigner::verify_log(household_anchor, entries).ok()?;
+    let decisions = DeviceLogCodec::decode_decisions(&family.decisions)?;
+    BackupPartRules::find_author(family, &log, &decisions)
+}
+
+fn read_content(family: &FamilyBackup, saved_by: DeviceAccess) -> Option<OpenedFamily> {
     let document = AreaCodec::decode_area(&family.content).ok()?;
-    let document = BackupPartRules::check_family(&family, document)?;
+    let document = BackupPartRules::check_family(family, document)?;
     Some(OpenedFamily {
         backup_id: family.backup_id,
         saved_at: family.saved_at,
@@ -84,10 +125,7 @@ pub(crate) mod test_data {
     };
 
     use super::*;
-    use crate::{
-        backup::FamilyBackup, household_store::test_data::founding_documents,
-        keys::NewHouseholdKeys,
-    };
+    use crate::{household_store::test_data::founding_documents, keys::NewHouseholdKeys};
 
     pub fn recovery_code() -> RecoveryCode {
         let digits = SecretProvider::draw_recovery_digits();
@@ -168,7 +206,7 @@ mod tests {
     };
 
     use super::{test_data::*, *};
-    use crate::{backup::FamilyBackup, keys::DeviceSecrets};
+    use crate::keys::DeviceSecrets;
 
     fn seal_and_open(
         household: &TestHousehold,
@@ -176,8 +214,16 @@ mod tests {
     ) -> Result<OpenedFamily, OpenProblem> {
         let mut content = household.content();
         change(&mut content);
-        let sealed = BackupEnvelope::seal(&content).unwrap();
-        BackupEnvelope::open(&sealed.family, &household.code)
+        let sealed = seal_unchecked(&content).unwrap();
+        let opened = BackupEnvelope::open(&sealed.family, &household.code);
+        // Whatever does not open is not sealed either. Only the code tells a
+        // wrong seal of the household.
+        let expected = opened
+            .as_ref()
+            .map(drop)
+            .map_err(|_| SealProblem::WouldNotOpen);
+        assert_eq!(BackupEnvelope::seal(&content).map(drop), expected);
+        opened
     }
 
     /// The next entry of the log, by the device that founded the household.
@@ -399,9 +445,44 @@ mod tests {
     }
 
     #[test]
+    fn a_log_without_an_end_is_not_read() {
+        let mut household = TestHousehold::new();
+        let anchor = household.log.household_anchor;
+        let author = household.keys.ids.device_public_keys.endpoint;
+        let secret = &household.keys.device_secrets.endpoint;
+        let mut entries = vec![household.log.entries[&anchor].signed.clone()];
+        let mut last = anchor;
+        let mut write = |entries: &mut Vec<_>| {
+            let entry = LogEntry {
+                household_anchor: Some(anchor),
+                author,
+                parents: vec![last],
+                affects_access: true,
+                change: LogChange::SheetReplaced(household.sheet),
+                written_at: Timestamp { unix_millis: 2 },
+            };
+            let entry = MessageSigner::sign_entry(&entry, secret).unwrap();
+            last = entry.entry_id;
+            entries.push(entry.signed);
+        };
+        while entries.len() < MAX_LOG_ENTRIES {
+            write(&mut entries);
+        }
+        household.log = MessageSigner::verify_log(anchor, entries.clone()).unwrap();
+        seal_and_open(&household, |_| {}).unwrap();
+        write(&mut entries);
+        household.log = MessageSigner::verify_log(anchor, entries).unwrap();
+        let opened = seal_and_open(&household, |_| {});
+        assert_eq!(opened.unwrap_err(), OpenProblem::Damaged);
+    }
+
+    #[test]
     fn a_sheet_that_protects_nothing_is_refused() {
         let mut content = TestHousehold::new().content();
         content.sheet.sealing_public_key = [0; 32];
-        assert_eq!(BackupEnvelope::seal(&content), Err(UnusableSheet));
+        assert_eq!(
+            BackupEnvelope::seal(&content),
+            Err(SealProblem::UnusableSheet)
+        );
     }
 }

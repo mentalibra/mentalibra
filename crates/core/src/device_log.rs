@@ -173,6 +173,14 @@ pub struct HouseholdAccess {
     pub blocked_by: BTreeSet<DeviceId>,
 }
 
+/// Ties a recovery sheet to the household, by its code. The device that
+/// replaced the sheet signs it, so that no other one can put a wrong one there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SignedSeal {
+    pub seal: [u8; 32],
+    pub signature: Signature,
+}
+
 /// The recovery sheet that counts, in [`HouseholdAccess`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ValidSheet {

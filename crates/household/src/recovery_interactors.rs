@@ -18,7 +18,7 @@ use mentalibra_store::{
     area_store::AreaStore, device_log_store::DeviceLogStore,
     household_file_provider::HouseholdFileProvider, key_wrapper::KeyWrapper,
     keyring_protector::KeyringProtector, keys::JoinApproval, keystore_provider::KeystoreProvider,
-    save_error::SaveError, secret_provider::SecretProvider,
+    message_signer::MessageSigner, save_error::SaveError, secret_provider::SecretProvider,
 };
 use mentalibra_sync::rendezvous_provider::{RendezvousProvider, Verdict};
 use serde::Serialize;
@@ -303,18 +303,17 @@ impl RecoveryInteractors {
         SheetLayout::compose(&household, &code, &sheet, now)
     }
 
-    /// Lets a backup be told from one of an invented household. If it cannot be
-    /// saved now, it goes to the disk with the next change of the area.
-    fn save_seal(&self, sheet_id: SheetId) {
+    /// Lets a backup be told from one of an invented household.
+    fn save_seal(&self, sheet_id: SheetId) -> Result<(), SaveError> {
         let anchor = self.session.read_known_devices().log.household_anchor;
         let Some(seal) = self.pending.seal_household(anchor) else {
-            return;
+            return Ok(());
         };
+        let secrets = self.session.read_locked_keyring().device_secrets;
+        let seal = MessageSigner::sign_seal(seal, anchor, sheet_id, &secrets.endpoint);
         let mut area = self.session.read_open_household().into_family_area();
         area.document = HouseholdDocumentMapper::write_sheet_seal(area.document, sheet_id, &seal);
-        if let Err(error) = self.area_changes.commit(area) {
-            tracing::warn!("could not save the seal of the sheet: {error}");
-        }
+        self.area_changes.commit(area)
     }
 
     /// Makes the new sheet valid if the line was copied from it.
@@ -331,7 +330,7 @@ impl RecoveryInteractors {
             Err(Mismatch) => return Ok(VerifyOutcome::Mismatch),
         };
         // First, because a sheet without its seal opens no backup.
-        self.save_seal(sheet.sheet_id);
+        self.save_seal(sheet.sheet_id)?;
         let change = LogChange::SheetReplaced(sheet);
         match self.device_log_changes.write(vec![change]) {
             Ok(()) => {}
@@ -377,7 +376,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        session::Session,
+        session::{KnownDevices, Session},
         setup_interactors::{UnlockOutcome, test_data::*},
     };
 
@@ -533,18 +532,42 @@ mod tests {
         assert_eq!(unlock(&device).0, UnlockOutcome::Ready(summary()));
     }
 
+    fn known_after_a_restart(device: &TestDevice) -> KnownDevices {
+        let session = Session::default();
+        device.launch_app(&session).start();
+        session.read_known_devices()
+    }
+
     #[test]
-    fn a_sheet_gets_its_key_later_if_the_family_area_cannot_be_saved() {
+    fn a_sheet_without_its_seal_does_not_count() {
         let (device, session) = founded();
         let mut page = recovery(&device, &session);
-        let sheet = page.create_recovery_sheet();
+        let line = test_line(&page.create_recovery_sheet().lines[0]);
         let areas = device.folder.path().join("areas");
         let moved = device.folder.path().join("moved");
         fs::rename(&areas, &moved).unwrap();
         fs::write(&areas, b"in the way").unwrap();
-        page.verify_test_line(&test_line(&sheet.lines[0])).unwrap();
+        assert!(page.verify_test_line(&line).is_err());
         fs::remove_file(&areas).unwrap();
         fs::rename(&moved, &areas).unwrap();
+        let known = known_after_a_restart(&device);
+        assert!(known.access.valid_sheet.is_none());
+
+        let outcome = page.verify_test_line(&line).unwrap();
+        assert_eq!(outcome, VerifyOutcome::Verified);
+        let known = known_after_a_restart(&device);
+        assert!(known.access.valid_sheet.is_some());
+    }
+
+    #[test]
+    fn a_sheet_gets_its_key_later_if_the_keyring_cannot_be_saved() {
+        let (device, session) = founded();
+        let mut page = recovery(&device, &session);
+        let sheet = page.create_recovery_sheet();
+        let in_the_way = device.folder.path().join("keyring.new");
+        fs::create_dir(&in_the_way).unwrap();
+        page.verify_test_line(&test_line(&sheet.lines[0])).unwrap();
+        fs::remove_dir(&in_the_way).unwrap();
         assert!(open_with_sheet(&session, sheet.clone()).is_none());
 
         page.rotation.catch_up();

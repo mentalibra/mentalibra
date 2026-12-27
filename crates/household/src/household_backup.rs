@@ -9,7 +9,7 @@ use mentalibra_core::{
 use mentalibra_store::{
     backup::{BackupFailure, BackupFolder, BackupProblem, BackupRecord, BackupSettings},
     backup_codec::BackupCodec,
-    backup_envelope::BackupEnvelope,
+    backup_envelope::{BackupEnvelope, SealProblem},
     backup_settings_store::BackupSettingsStore,
 };
 
@@ -102,8 +102,9 @@ impl HouseholdBackup {
         let Some(family) = documents.find(|area| area.area_id == family_id) else {
             return Ok(None);
         };
-        let sheet =
-            BackupRules::find_usable_sheet(&known.access, family).ok_or(BackupProblem::NoSheet)?;
+        let anchor = known.log.household_anchor;
+        let sheet = BackupRules::find_usable_sheet(&known.access, anchor, family)
+            .ok_or(BackupProblem::NoSheet)?;
         let record = BackupRecord {
             saved_at: now,
             fingerprint: AreaFingerprint::calculate(family),
@@ -115,7 +116,10 @@ impl HouseholdBackup {
             return Ok(None);
         }
         let content = BackupContentFactory::create(household, &known, own_device, sheet, now);
-        let sealed = BackupEnvelope::seal(&content).map_err(|_| BackupProblem::NoSheet)?;
+        let sealed = BackupEnvelope::seal(&content).map_err(|problem| match problem {
+            SealProblem::UnusableSheet => BackupProblem::NoSheet,
+            SealProblem::WouldNotOpen => BackupProblem::WouldNotOpen,
+        })?;
         let bytes = BackupCodec::encode(&sealed).map_err(|_| BackupProblem::TooLarge)?;
         let former_sheets = BackupRules::find_former_sheets(settings, record.sheet_id, now);
         BackupFiles::save(

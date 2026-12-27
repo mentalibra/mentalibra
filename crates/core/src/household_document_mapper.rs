@@ -6,7 +6,8 @@ use automerge::{
 
 use crate::{
     area_schema as schema,
-    document_fields::{child, delete, map_in, new_map, number, put, scalar, text, values},
+    device_log::SignedSeal,
+    document_fields::{child, delete, map_in, new_map, number, put, text, values},
     household::{
         Area, AreaDocument, AreaId, DeviceId, Household, HouseholdId, Member, MemberId,
         RESTORED_PERSON_NAME, SheetId, SignedKeyUpdate, Timestamp,
@@ -191,21 +192,30 @@ impl HouseholdDocumentMapper {
     pub fn write_sheet_seal(
         mut area: AreaDocument,
         sheet_id: SheetId,
-        seal: &[u8; 32],
+        seal: &SignedSeal,
     ) -> AreaDocument {
         put(
             &mut area.document,
             &ROOT,
             &seal_key(sheet_id),
-            seal.to_vec(),
+            [seal.signature.as_slice(), &seal.seal].concat(),
         );
         area
     }
 
-    /// The seal of this sheet. Whether it fits is decided elsewhere.
-    pub fn read_sheet_seal(area: &AreaDocument, sheet_id: SheetId) -> Option<[u8; 32]> {
-        let seal = scalar(&area.document, &ROOT, &seal_key(sheet_id))?;
-        seal.into_bytes().ok()?.try_into().ok()
+    /// The seals of this sheet: more than one if several were written at the
+    /// same time. Nothing is checked yet.
+    pub fn read_sheet_seals(area: &AreaDocument, sheet_id: SheetId) -> Vec<SignedSeal> {
+        values(&area.document, &ROOT, &seal_key(sheet_id))
+            .filter_map(|(value, _)| {
+                let value = value.into_scalar().ok()?.into_bytes().ok()?;
+                let (signature, seal) = value.split_first_chunk()?;
+                Some(SignedSeal {
+                    seal: seal.try_into().ok()?,
+                    signature: *signature,
+                })
+            })
+            .collect()
     }
 
     /// Makes the content of a former household that of a new one. What belongs
@@ -785,18 +795,32 @@ mod tests {
     fn every_sheet_has_its_own_seal() {
         let [one, two] = [1, 2].map(|number| SheetId::from_bytes([number; 16]));
         let area = founding_documents().remove(0);
-        assert_eq!(HouseholdDocumentMapper::read_sheet_seal(&area, one), None);
-        let area = HouseholdDocumentMapper::write_sheet_seal(area, one, &[7; 32]);
-        let mut area = HouseholdDocumentMapper::write_sheet_seal(area, two, &[8; 32]);
-        let read = HouseholdDocumentMapper::read_sheet_seal;
-        assert_eq!(
-            (read(&area, one), read(&area, two)),
-            (Some([7; 32]), Some([8; 32]))
-        );
+        let read = HouseholdDocumentMapper::read_sheet_seals;
+        assert_eq!(read(&area, one), []);
+        let seal = |number| SignedSeal {
+            seal: [number; 32],
+            signature: [number + 1; 64],
+        };
+        let area = HouseholdDocumentMapper::write_sheet_seal(area, one, &seal(7));
+        let mut area = HouseholdDocumentMapper::write_sheet_seal(area, two, &seal(8));
+        assert_eq!(read(&area, one), [seal(7)]);
+        assert_eq!(read(&area, two), [seal(8)]);
+
+        // Two devices at the same time.
+        let mut other = area.clone();
+        other.document = area.document.fork();
+        let area = HouseholdDocumentMapper::write_sheet_seal(area, one, &seal(9));
+        let other = HouseholdDocumentMapper::write_sheet_seal(other, one, &seal(10));
+        let mut area = crate::area_merge::AreaMerge::run(area, other)
+            .unwrap()
+            .document;
+        assert_eq!(read(&area, one).len(), 2);
+
         let document = &mut area.document;
-        put(document, &ROOT, &seal_key(one), vec![7; 31]);
+        put(document, &ROOT, &seal_key(one), vec![7; 95]);
         put(document, &ROOT, &seal_key(two), "no seal");
-        assert_eq!((read(&area, one), read(&area, two)), (None, None));
+        assert_eq!(read(&area, one), []);
+        assert_eq!(read(&area, two), []);
     }
 
     #[test]
@@ -812,7 +836,14 @@ mod tests {
         let before = household_in(&area.document).unwrap();
         let area = HouseholdDocumentMapper::write_family_key_update(area, device, &update);
         let area = HouseholdDocumentMapper::write_device_name(area, device, "Old phone");
-        let mut area = HouseholdDocumentMapper::write_sheet_seal(area, sheet, &[7; 32]);
+        let mut area = HouseholdDocumentMapper::write_sheet_seal(
+            area,
+            sheet,
+            &SignedSeal {
+                seal: [7; 32],
+                signature: [8; 64],
+            },
+        );
         let status = format!("{}{device}", schema::BACKUP_STATUS);
         put(&mut area.document, &ROOT, &status, "2027-01-05");
         let seen = format!(

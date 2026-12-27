@@ -6,7 +6,13 @@ import { t, type Locale, type MessageKey } from "#lib/i18n.ts";
 type Timestamp = { unix_millis: number };
 
 export type BackupProblem =
-  "NoSheet" | "FolderGone" | "NoSpace" | "NotWritable" | "TooLarge" | "Damaged";
+  | "NoSheet"
+  | "FolderGone"
+  | "NoSpace"
+  | "NotWritable"
+  | "TooLarge"
+  | "Damaged"
+  | "WouldNotOpen";
 
 export type BackupStatus = {
   /** Null until somebody chose one on this device. */
@@ -88,6 +94,7 @@ const problemTexts: Record<BackupProblem, MessageKey> = {
   NotWritable: "backupNotWritable",
   TooLarge: "backupTooLarge",
   Damaged: "backupCopyDamaged",
+  WouldNotOpen: "backupWouldNotOpen",
 };
 
 export const backupProblemKey = (problem: BackupProblem) =>

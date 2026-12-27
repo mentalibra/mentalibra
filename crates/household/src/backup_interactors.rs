@@ -132,15 +132,17 @@ impl BackupInteractors {
     }
 
     fn find_status(&self, local_time: &LocalTime) -> BackupStatus {
-        let access = self.session.read_known_devices().access;
+        let known = self.session.read_known_devices();
         let open = self.session.read_open_household();
         let own_id = open.keyring.device_id;
         let family = open.into_family_area().document;
+        let anchor = known.log.household_anchor;
+        let sheet = BackupRules::find_usable_sheet(&known.access, anchor, &family);
         BackupRules::find_status(
             &self.settings.load_settings(),
-            &access,
+            &known.access,
             own_id,
-            BackupRules::find_usable_sheet(&access, &family).is_some(),
+            sheet.is_some(),
             &BackupStatusEntries::list(&family),
             local_time,
         )

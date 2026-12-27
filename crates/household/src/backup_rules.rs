@@ -5,13 +5,16 @@ use std::collections::BTreeSet;
 use jiff::ToSpan;
 use mentalibra_core::{
     backup_status_entries::BackupStatusEntry,
-    device_log::{HouseholdAccess, LogSheet},
+    device_log::{EntryId, HouseholdAccess, LogSheet, ValidSheet},
     household::{AreaDocument, DeviceId, SheetId, Timestamp},
     household_document_mapper::HouseholdDocumentMapper,
     local_time::LocalTime,
     time_zone_conversion::TimeZoneConversion,
 };
-use mentalibra_store::backup::{BackupSettings, FormerSheet};
+use mentalibra_store::{
+    backup::{BackupSettings, FormerSheet},
+    message_signer::MessageSigner,
+};
 
 use crate::{
     backup_file_name_codec::{BackupFileName, BackupFileNameCodec},
@@ -89,14 +92,26 @@ impl BackupRules {
     }
 
     /// The valid sheet with its seal. Without the seal nobody could tell a
-    /// real backup from an invented one.
+    /// real backup from an invented one. It counts only if the device that
+    /// replaced the sheet signed it: a wrong one would be noticed no earlier
+    /// than when somebody needs the backup.
     pub fn find_usable_sheet(
         access: &HouseholdAccess,
+        household_anchor: EntryId,
         family: &AreaDocument,
     ) -> Option<(LogSheet, [u8; 32])> {
-        let sheet = access.valid_sheet?.sheet;
-        let seal = HouseholdDocumentMapper::read_sheet_seal(family, sheet.sheet_id)?;
-        Some((sheet, seal))
+        let ValidSheet {
+            sheet, created_by, ..
+        } = access.valid_sheet?;
+        let mut devices = access.devices.iter();
+        let created_by = devices.find(|device| device.device_id == created_by)?;
+        let endpoint = &created_by.public_keys.endpoint;
+        HouseholdDocumentMapper::read_sheet_seals(family, sheet.sheet_id)
+            .iter()
+            .find(|seal| {
+                MessageSigner::verify_seal(seal, household_anchor, sheet.sheet_id, endpoint)
+            })
+            .map(|signed| (sheet, signed.seal))
     }
 
     /// The sheets this device made backups for earlier, once there is one for
@@ -237,7 +252,12 @@ fn is_recent(former: &FormerSheet, now: Timestamp) -> bool {
 #[cfg(test)]
 mod tests {
     use jiff::civil::{Date, date};
-    use mentalibra_store::backup::{BackupFailure, BackupFolder, BackupProblem, BackupRecord};
+    use mentalibra_core::area_merge::AreaMerge;
+    use mentalibra_store::{
+        backup::{BackupFailure, BackupFolder, BackupProblem, BackupRecord},
+        keys::DeviceSecrets,
+        secret_provider::SecretProvider,
+    };
 
     use super::*;
     use crate::{
@@ -636,13 +656,29 @@ mod tests {
             .create_household(&draft(), PIN)
             .unwrap();
         let family = session.read_open_household().into_family_area().document;
-        let mut access = session.read_known_devices().access;
-        assert_eq!(BackupRules::find_usable_sheet(&access, &family), None);
+        let known = session.read_known_devices();
+        let (mut access, anchor) = (known.access, known.log.household_anchor);
+        let find = BackupRules::find_usable_sheet;
+        assert_eq!(find(&access, anchor, &family), None);
+        let keyring = session.read_locked_keyring();
+        let valid = valid_sheet(1, keyring.device_id);
+        let sheet = valid.sheet;
+        access.valid_sheet = Some(valid);
+        assert_eq!(find(&access, anchor, &family), None);
+        let sealed_by = |family: &AreaDocument, secrets: &DeviceSecrets| {
+            let id = sheet.sheet_id;
+            let seal = MessageSigner::sign_seal([7; 32], anchor, id, &secrets.endpoint);
+            HouseholdDocumentMapper::write_sheet_seal(family.clone(), id, &seal)
+        };
+        let own = sealed_by(&family, &keyring.device_secrets);
+        assert_eq!(find(&access, anchor, &own), Some((sheet, [7; 32])));
+        // Another device of the household puts its own seal there.
+        let tablet = SecretProvider::draw_device_secrets();
+        let foreign = sealed_by(&family, &tablet);
+        assert_eq!(find(&access, anchor, &foreign), None);
+        let both = AreaMerge::run(own, foreign).unwrap().document;
+        assert_eq!(find(&access, anchor, &both), Some((sheet, [7; 32])));
         access.valid_sheet = Some(valid_sheet(1, DeviceId::from_bytes([1; 16])));
-        assert_eq!(BackupRules::find_usable_sheet(&access, &family), None);
-        let sheet = valid_sheet(1, DeviceId::from_bytes([1; 16])).sheet;
-        let family = HouseholdDocumentMapper::write_sheet_seal(family, sheet.sheet_id, &[7; 32]);
-        let found = BackupRules::find_usable_sheet(&access, &family);
-        assert_eq!(found, Some((sheet, [7; 32])));
+        assert_eq!(find(&access, anchor, &both), None, "by nobody we know");
     }
 }

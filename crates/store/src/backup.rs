@@ -160,6 +160,8 @@ pub enum BackupProblem {
     TooLarge,
     /// What was read back is not what was written.
     Damaged,
+    /// The app itself would refuse it later.
+    WouldNotOpen,
 }
 
 /// Where this device puts its backups.

@@ -753,6 +753,8 @@ export const messages = {
     backupTooLarge: "Your household has become too large for a backup.",
     backupCopyDamaged:
       "The new backup could not be read back correctly. The older ones are still there. Check the drive.",
+    backupWouldNotOpen:
+      "No backup was made, because it could not be opened later. The older ones are still there. Try it on another device.",
     backupNotShown: "The state of the backups could not be read.",
     backupFolderNotSaved:
       "The folder could not be remembered on this device. Check the free storage and try again.",
@@ -1568,6 +1570,8 @@ export const messages = {
     backupTooLarge: "Euer Haushalt ist für eine Sicherung zu groß geworden.",
     backupCopyDamaged:
       "Die neue Sicherung ließ sich nicht richtig zurücklesen. Die älteren sind noch da. Prüfe das Laufwerk.",
+    backupWouldNotOpen:
+      "Es wurde nicht gesichert, weil sich die Sicherung später nicht öffnen ließe. Die älteren sind noch da. Versuch es auf einem anderen Gerät.",
     backupNotShown: "Der Stand der Sicherungen konnte nicht gelesen werden.",
     backupFolderNotSaved:
       "Der Ordner konnte auf diesem Gerät nicht gemerkt werden. Prüfe den freien Speicherplatz und versuche es noch einmal.",

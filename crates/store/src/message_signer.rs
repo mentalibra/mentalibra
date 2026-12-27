@@ -6,12 +6,12 @@ use ed25519_dalek::{Signer, SigningKey, VerifyingKey};
 use mentalibra_core::{
     device_log::{
         DeviceLog, EntryId, JoinConsent, JoinOffer, LogChange, LogEntry, Signature, SignedEntry,
-        VerifiedEntry,
+        SignedSeal, VerifiedEntry,
     },
     device_log_codec::DeviceLogCodec,
     device_log_merge::DeviceLogMerge,
     family_key_update_codec::FamilyKeyUpdateCodec,
-    household::{DevicePublicKeys, FamilyKeyUpdate, SignedKeyUpdate, VerifiedKeyUpdate},
+    household::{DevicePublicKeys, FamilyKeyUpdate, SheetId, SignedKeyUpdate, VerifiedKeyUpdate},
     wake_endpoint::{SignedWakeEndpoint, WakeEndpoint},
     wake_endpoint_codec::WakeEndpointCodec,
 };
@@ -28,6 +28,7 @@ const CONSENT_CONTEXT: &[u8] = b"mentalibra/join-consent/1";
 
 const KEY_UPDATE_CONTEXT: &[u8] = b"mentalibra/family-key/1";
 const WAKE_ENDPOINT_CONTEXT: &[u8] = b"mentalibra/wake-endpoint/1";
+const SHEET_SEAL_CONTEXT: &[u8] = b"mentalibra/sheet-seal/1";
 const FAMILY_BACKUP_CONTEXT: &[u8] = b"mentalibra/family-backup/1";
 const PRIVATE_BACKUP_CONTEXT: &[u8] = b"mentalibra/private-backup/1";
 
@@ -154,6 +155,31 @@ impl MessageSigner {
         SignedPart { bytes, signature }
     }
 
+    pub fn sign_seal(
+        seal: [u8; 32],
+        household_anchor: EntryId,
+        sheet_id: SheetId,
+        endpoint_secret: &Secret,
+    ) -> SignedSeal {
+        let bytes = encode_seal(&seal, household_anchor, sheet_id);
+        SignedSeal {
+            seal,
+            signature: sign(SHEET_SEAL_CONTEXT, &bytes, endpoint_secret),
+        }
+    }
+
+    /// Whether the device with this endpoint key sealed that sheet for that
+    /// household.
+    pub fn verify_seal(
+        signed: &SignedSeal,
+        household_anchor: EntryId,
+        sheet_id: SheetId,
+        endpoint: &[u8; 32],
+    ) -> bool {
+        let bytes = encode_seal(&signed.seal, household_anchor, sheet_id);
+        is_signed_by(endpoint, SHEET_SEAL_CONTEXT, &bytes, &signed.signature)
+    }
+
     /// Whether the device with this endpoint key made the part.
     pub fn verify_part(kind: BackupPartKind, part: &SignedPart, endpoint: &[u8; 32]) -> bool {
         is_signed_by(endpoint, part_context(kind), &part.bytes, &part.signature)
@@ -188,6 +214,10 @@ const fn part_context(kind: BackupPartKind) -> &'static [u8] {
         BackupPartKind::Family => FAMILY_BACKUP_CONTEXT,
         BackupPartKind::Private => PRIVATE_BACKUP_CONTEXT,
     }
+}
+
+fn encode_seal(seal: &[u8; 32], household_anchor: EntryId, sheet_id: SheetId) -> Vec<u8> {
+    [&seal[..], &household_anchor.0, &sheet_id.to_bytes()].concat()
 }
 
 fn encode_consent(offer: &JoinOffer, public_keys: &DevicePublicKeys) -> Vec<u8> {
@@ -270,6 +300,26 @@ mod tests {
             change,
             written_at: Timestamp { unix_millis: 7 },
         }
+    }
+
+    #[test]
+    fn a_seal_counts_only_for_its_sheet_and_household() {
+        let sheet_id = SheetId::from_bytes([3; 16]);
+        let key = public_keys(1).endpoint;
+        let signed = MessageSigner::sign_seal([7; 32], HOUSEHOLD, sheet_id, &secrets(1).endpoint);
+        assert_eq!(signed.seal, [7; 32]);
+        let verify = MessageSigner::verify_seal;
+        assert!(verify(&signed, HOUSEHOLD, sheet_id, &key));
+        let other_seal = SignedSeal {
+            seal: [8; 32],
+            ..signed
+        };
+        assert!(!verify(&other_seal, HOUSEHOLD, sheet_id, &key));
+        assert!(!verify(&signed, EntryId([2; 32]), sheet_id, &key));
+        let other_sheet = SheetId::from_bytes([4; 16]);
+        assert!(!verify(&signed, HOUSEHOLD, other_sheet, &key));
+        let other_device = public_keys(2).endpoint;
+        assert!(!verify(&signed, HOUSEHOLD, sheet_id, &other_device));
     }
 
     fn removal() -> LogEntry {
