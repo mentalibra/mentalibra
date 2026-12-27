@@ -1,9 +1,10 @@
 //! The recovery sheet whose test line is still missing.
 
 use mentalibra_core::{
-    device_log::LogSheet,
+    device_log::{EntryId, LogSheet},
     household::{RecoveryCode, TestLine},
 };
+use mentalibra_store::key_wrapper::KeyWrapper;
 
 /// The line belongs to another sheet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,6 +30,12 @@ impl PendingSheet {
             .any(|own| own.line_number == line.line_number && own.digits == line.digits)
             .then_some(*sheet)
             .ok_or(Mismatch)
+    }
+
+    /// Seals the household for this sheet, while the code is still known.
+    pub fn seal_household(&self, household_anchor: EntryId) -> Option<[u8; 32]> {
+        let (code, _) = self.sheet.as_ref()?;
+        Some(KeyWrapper::seal_household(code, household_anchor))
     }
 
     /// Forgets the code.

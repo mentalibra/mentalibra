@@ -151,7 +151,7 @@ impl SetupInteractors {
         };
         let keys = SecretProvider::draw_new_household_keys();
         let now = ClockProvider::read_clock();
-        let known_devices = found_device_log(&draft, &keys, now);
+        let known_devices = found_device_log(&draft.device_name, &keys, now);
         let anchor = known_devices.log.household_anchor;
         let household = HouseholdFactory::create(&draft, &keys.ids, anchor, now);
         let documents =
@@ -220,14 +220,14 @@ impl SetupInteractors {
 }
 
 /// The device log of a new household: this device alone.
-fn found_device_log(
-    draft: &HouseholdDraft,
+pub(crate) fn found_device_log(
+    device_name: &str,
     keys: &NewHouseholdKeys,
     now: Timestamp,
 ) -> KnownDevices {
     let public_keys = keys.ids.device_public_keys;
     let nonce = keys.founding_nonce;
-    let entry = LogEntryFactory::create_founding(&draft.device_name, public_keys, nonce, now);
+    let entry = LogEntryFactory::create_founding(device_name, public_keys, nonce, now);
     let entry = MessageSigner::sign_entry(&entry, &keys.device_secrets.endpoint)
         .expect("a founding entry of this device is valid");
     let log = MessageSigner::verify_log(entry.entry_id, vec![entry.signed])
@@ -398,7 +398,7 @@ pub(crate) mod test_data {
     /// What a device that just founded a household knows.
     pub fn known_devices() -> KnownDevices {
         let keys = SecretProvider::draw_new_household_keys();
-        found_device_log(&draft(), &keys, Timestamp { unix_millis: 1 })
+        found_device_log(&draft().device_name, &keys, Timestamp { unix_millis: 1 })
     }
 
     /// An active device. Nobody added it.

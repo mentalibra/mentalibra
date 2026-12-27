@@ -11,18 +11,20 @@ use std::{
 
 use mentalibra_core::{
     device_log::{JoinOffer, LogChange, Ownership},
-    household::{DevicePublicKeys, TestLine},
+    household::{DevicePublicKeys, SheetId, TestLine},
     household_document_mapper::HouseholdDocumentMapper,
 };
 use mentalibra_store::{
-    device_log_store::DeviceLogStore, household_file_provider::HouseholdFileProvider,
-    key_wrapper::KeyWrapper, keyring_protector::KeyringProtector, keys::JoinApproval,
-    keystore_provider::KeystoreProvider, save_error::SaveError, secret_provider::SecretProvider,
+    area_store::AreaStore, device_log_store::DeviceLogStore,
+    household_file_provider::HouseholdFileProvider, key_wrapper::KeyWrapper,
+    keyring_protector::KeyringProtector, keys::JoinApproval, keystore_provider::KeystoreProvider,
+    save_error::SaveError, secret_provider::SecretProvider,
 };
 use mentalibra_sync::rendezvous_provider::{RendezvousProvider, Verdict};
 use serde::Serialize;
 
 use crate::{
+    area_changes::AreaChanges,
     clock_provider::ClockProvider,
     device_log_changes::{DeviceLogChanges, LogProblem},
     dialog::{DeviceSummary, RecoverySheet},
@@ -78,6 +80,7 @@ pub struct RecoveryInteractors {
     session: Session,
     rotation: FamilyKeyRotation,
     device_log_changes: DeviceLogChanges,
+    area_changes: AreaChanges,
     pending: PendingSheet,
     rendezvous: RendezvousProvider,
     pending_join_approval: PendingJoinApproval,
@@ -109,7 +112,7 @@ impl RecoveryInteractors {
     ) -> Self {
         let files = HouseholdFileProvider::new(folder);
         let protector = KeyringProtector::new(keystore.clone());
-        let device_log = DeviceLogStore::new(files, protector);
+        let device_log = DeviceLogStore::new(files.clone(), protector);
         Self {
             rotation: FamilyKeyRotation::new(
                 folder,
@@ -119,6 +122,12 @@ impl RecoveryInteractors {
                 notices.clone(),
             ),
             device_log_changes: DeviceLogChanges::new(session.clone(), device_log),
+            area_changes: AreaChanges::new(
+                session.clone(),
+                AreaStore::new(files),
+                sync_queue.clone(),
+                notices.clone(),
+            ),
             recovered_device: RecoveredDevice::new(
                 folder,
                 keystore,
@@ -294,6 +303,20 @@ impl RecoveryInteractors {
         SheetLayout::compose(&household, &code, &sheet, now)
     }
 
+    /// Lets a backup be told from one of an invented household. If it cannot be
+    /// saved now, it goes to the disk with the next change of the area.
+    fn save_seal(&self, sheet_id: SheetId) {
+        let anchor = self.session.read_known_devices().log.household_anchor;
+        let Some(seal) = self.pending.seal_household(anchor) else {
+            return;
+        };
+        let mut area = self.session.read_open_household().into_family_area();
+        area.document = HouseholdDocumentMapper::write_sheet_seal(area.document, sheet_id, &seal);
+        if let Err(error) = self.area_changes.commit(area) {
+            tracing::warn!("could not save the seal of the sheet: {error}");
+        }
+    }
+
     /// Makes the new sheet valid if the line was copied from it.
     ///
     /// # Panics
@@ -307,6 +330,8 @@ impl RecoveryInteractors {
             Ok(sheet) => sheet,
             Err(Mismatch) => return Ok(VerifyOutcome::Mismatch),
         };
+        // First, because a sheet without its seal opens no backup.
+        self.save_seal(sheet.sheet_id);
         let change = LogChange::SheetReplaced(sheet);
         match self.device_log_changes.write(vec![change]) {
             Ok(()) => {}

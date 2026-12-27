@@ -11,6 +11,7 @@ use mentalibra_core::{
     task_draft::AssignmentScope,
     visibility::Visibility,
 };
+use mentalibra_store::backup::BackupProblem;
 use serde::{Deserialize, Serialize};
 
 /// What the pages show about a household.
@@ -582,6 +583,49 @@ pub struct RecoverySheet {
     pub sheet_id: String,
     pub created_at: Timestamp,
     pub lines: Vec<CodeLine>,
+}
+
+/// How the backups of this device and of the household are doing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BackupStatus {
+    /// `None` until somebody chose one on this device.
+    pub folder_name: Option<String>,
+    pub last_saved_at: Option<Timestamp>,
+    /// Without one no backup could be opened. Sheets of earlier versions of
+    /// the app do not count.
+    pub has_usable_sheet: bool,
+    /// The last day another device told of a backup.
+    pub household_saved_on: Option<Date>,
+    /// "Today" says so.
+    pub is_notice_due: bool,
+    /// Why the last attempt failed.
+    pub problem: Option<BackupProblem>,
+}
+
+/// What is in a backup, before anything is restored.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BackupPreview {
+    pub household_name: String,
+    pub saved_at: Timestamp,
+    pub saved_by_device: String,
+    pub saved_by_member: String,
+    pub members: Vec<BackupMember>,
+}
+
+/// Somebody who can go on with the household.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BackupMember {
+    /// Hexadecimal.
+    pub member_id: String,
+    pub name: String,
+}
+
+/// Who goes on with the household of a backup, and where.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct RestoreDraft {
+    /// Hexadecimal, as in [`BackupMember`].
+    pub former_member_id: String,
+    pub device_name: String,
 }
 
 /// An invitation to show to the invited device.

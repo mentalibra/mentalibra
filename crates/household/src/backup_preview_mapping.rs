@@ -1,0 +1,31 @@
+//! Turns an opened backup into what the page shows of it.
+
+use mentalibra_core::household_document_mapper::HouseholdDocumentMapper;
+use mentalibra_store::backup::OpenedFamily;
+
+use crate::dialog::{BackupMember, BackupPreview};
+
+impl From<&OpenedFamily> for BackupPreview {
+    fn from(opened: &OpenedFamily) -> Self {
+        let documents = std::slice::from_ref(&opened.document);
+        let household = HouseholdDocumentMapper::read_household(documents);
+        let mut members = household.members.iter();
+        let author = members.find(|member| member.member_id == opened.saved_by.member_id);
+        Self {
+            household_name: household.name.clone(),
+            saved_at: opened.saved_at,
+            saved_by_device: opened.saved_by.name.clone(),
+            // Somebody's name can be missing after an old backup of a device
+            // that never finished joining.
+            saved_by_member: author.map_or_else(String::new, |member| member.name.clone()),
+            members: household
+                .members
+                .iter()
+                .map(|member| BackupMember {
+                    member_id: member.member_id.to_string(),
+                    name: member.name.clone(),
+                })
+                .collect(),
+        }
+    }
+}
