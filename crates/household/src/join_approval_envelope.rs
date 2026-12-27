@@ -123,7 +123,7 @@ impl JoinApprovalEnvelope {
         let personal_key = keys.pop();
         if let Some(key) = &personal_key {
             // Otherwise it could be the family key, which everybody has.
-            if key.area_id == family {
+            if key.area_id == family || key.secret.expose() == family_key.secret.expose() {
                 return Err(Unreadable);
             }
             let mut private = documents.iter().filter(|area| area.area_id == key.area_id);
@@ -336,6 +336,15 @@ mod tests {
         let now = Timestamp { unix_millis: 0 };
         let document = HouseholdDocumentMapper::write_private_document(&disguised, now);
         assert!(!is_accepted([KeyedArea { document, key }, family()]));
+
+        let own_area = private_of(opened.member_id);
+        let mut key = family().key;
+        key.area_id = area_id;
+        let same_secret = KeyedArea {
+            document: own_area,
+            key,
+        };
+        assert!(!is_accepted([family(), same_secret]));
 
         let mut incomplete = good.clone();
         incomplete.areas.pop();
