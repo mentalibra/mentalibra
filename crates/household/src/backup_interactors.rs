@@ -407,9 +407,35 @@ mod tests {
         assert_eq!(app.files().len(), 2);
 
         let folder = backup_folder(app.place.path());
-        let files = BackupFolderProvider::list_files(&folder, "").unwrap();
-        let sheets: BTreeSet<_> = files.iter().map(|file| file.sheet_id.unwrap()).collect();
+        let written = app.page.settings.load_settings().written_files;
+        let files = BackupFolderProvider::list_files(&folder, "", &written).unwrap();
+        let sheets: BTreeSet<_> = files
+            .iter()
+            .map(|file| file.written.unwrap().sheet_id)
+            .collect();
         assert_eq!(sheets.len(), 2, "every file tells its sheet");
+    }
+
+    /// One byte differs, the length is the same.
+    #[test]
+    fn a_damaged_file_takes_no_place_and_is_left_alone() {
+        let app = BackedUpDevice::new();
+        app.replace_sheet();
+        app.choose_folder();
+        app.make_files_older();
+        let damaged = app.files().pop().unwrap();
+        let mut bytes = fs::read(&damaged).unwrap();
+        *bytes.last_mut().unwrap() ^= 1;
+        fs::write(&damaged, &bytes).unwrap();
+        for _ in 0..5 {
+            assert!(matches!(app.page.back_up_now(), BackUpOutcome::Saved(_)));
+            app.make_files_older();
+        }
+        let files = app.files();
+        assert_eq!(files.len(), 4, "the last three and the damaged one");
+        assert_eq!(fs::read(&files[0]).unwrap(), bytes);
+        let written = app.page.settings.load_settings().written_files;
+        assert_eq!(written.len(), 4, "without the deleted ones");
     }
 
     #[test]

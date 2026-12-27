@@ -206,12 +206,12 @@ pub struct FormerSheet {
     pub replaced_at: Timestamp,
 }
 
-/// What the readable start of a backup file tells about it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BackupStart {
+/// A backup file this device wrote.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WrittenFile {
+    /// Of the whole content: only a file with the same is undamaged.
+    pub digest: [u8; 32],
     pub sheet_id: SheetId,
-    /// How long the whole file has to be.
-    pub file_length: u64,
 }
 
 /// What this device remembers of its backups. Never synced.
@@ -223,6 +223,8 @@ pub struct BackupSettings {
     pub last_backup: Option<BackupRecord>,
     pub last_failure: Option<BackupFailure>,
     pub former_sheets: Vec<FormerSheet>,
+    /// As far as this device did not delete them again.
+    pub written_files: Vec<WrittenFile>,
     /// When "Today" was last told not to remind of a missing backup.
     pub notice_dismissed_at: Option<Timestamp>,
 }

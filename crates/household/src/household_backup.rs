@@ -7,7 +7,9 @@ use mentalibra_core::{
     household::SheetId, local_time::LocalTime,
 };
 use mentalibra_store::{
-    backup::{BackupFailure, BackupFolder, BackupProblem, BackupRecord, BackupSettings},
+    backup::{
+        BackupFailure, BackupFolder, BackupProblem, BackupRecord, BackupSettings, WrittenFile,
+    },
     backup_codec::BackupCodec,
     backup_envelope::{BackupEnvelope, SealProblem},
     backup_settings_store::BackupSettingsStore,
@@ -55,15 +57,19 @@ impl HouseholdBackup {
         let Some(folder) = &settings.folder else {
             return Ok(false);
         };
+        // Before anything else: a newer sheet must not wait because of this
+        // failure.
+        let sheet_id = self.find_sheet_id();
         let saved = self.save(&settings, folder, trigger, local_time);
         match &saved {
             Ok(None) => return Ok(false),
-            Ok(Some(record)) => {
+            Ok(Some((record, written_files))) => {
                 self.remember(folder, |settings| {
                     settings.former_sheets =
                         BackupRules::find_former_sheets(settings, record.sheet_id, record.saved_at);
                     settings.last_backup = Some(record.clone());
                     settings.last_failure = None;
+                    settings.written_files.clone_from(written_files);
                 });
                 self.tell_the_others(local_time);
             }
@@ -71,7 +77,7 @@ impl HouseholdBackup {
                 settings.last_failure = Some(BackupFailure {
                     problem: *problem,
                     failed_at: local_time.now,
-                    sheet_id: self.find_sheet_id(),
+                    sheet_id,
                 });
             }),
         }
@@ -84,7 +90,7 @@ impl HouseholdBackup {
         folder: &BackupFolder,
         trigger: BackupTrigger,
         local_time: &LocalTime,
-    ) -> Result<Option<BackupRecord>, BackupProblem> {
+    ) -> Result<Option<(BackupRecord, Vec<WrittenFile>)>, BackupProblem> {
         let now = local_time.now;
         // Both from the same moment. What takes long comes afterwards, so that
         // nobody waits for it.
@@ -125,15 +131,15 @@ impl HouseholdBackup {
         })?;
         let bytes = BackupCodec::encode(&sealed).map_err(|_| BackupProblem::TooLarge)?;
         let former_sheets = BackupRules::find_former_sheets(settings, record.sheet_id, now);
-        BackupFiles::save(
+        let written_files = BackupFiles::save(
             folder,
-            &settings.label,
+            settings,
             record.sheet_id,
             &former_sheets,
             &bytes,
             local_time,
         )?;
-        Ok(Some(record))
+        Ok(Some((record, written_files)))
     }
 
     fn find_sheet_id(&self) -> Option<SheetId> {

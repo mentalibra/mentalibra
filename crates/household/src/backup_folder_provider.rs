@@ -7,11 +7,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use mentalibra_core::household::SheetId;
 use mentalibra_store::{
-    backup::{BackupFolder, BackupProblem},
-    backup_codec::{BackupCodec, START_BYTES},
+    backup::{BackupFolder, BackupProblem, WrittenFile},
+    backup_codec::MAX_FILE_BYTES,
+    secret_provider::SecretProvider,
 };
+use sha2::{Digest, Sha256};
 
 use crate::{backup_file_name_codec::BackupFileNameCodec, backup_rules::BackupFileInfo};
 
@@ -36,20 +37,19 @@ impl BackupFolderProvider {
         bytes: &[u8],
     ) -> Result<(), BackupProblem> {
         let path = find_path(folder, file_name)?;
-        let unfinished = find_path(folder, &BackupFileNameCodec::encode_unfinished(file_name))?;
-        let mut file = File::create_new(&unfinished).map_err(|error| to_problem(&error))?;
-        let written = file
-            .write_all(bytes)
-            .and_then(|()| file.sync_all())
-            .and_then(|()| {
-                drop(file);
-                publish(&unfinished, &path)
-            });
-        if written.is_err() {
-            // Half a file would only take up space, which may be what is missing.
-            drop(fs::remove_file(&unfinished));
-        }
-        written.map_err(|error| to_problem(&error))
+        let attempt = SecretProvider::draw_backup_label();
+        let unfinished = BackupFileNameCodec::encode_unfinished(file_name, &attempt);
+        let unfinished = find_path(folder, &unfinished)?;
+        write_new(&unfinished, bytes).map_err(|error| to_problem(&error))?;
+        // A link gives the file its name in one step, but never that of
+        // another one. Not every disk knows links.
+        let published = fs::hard_link(&unfinished, &path).or_else(|_| write_new(&path, bytes));
+        drop(fs::remove_file(&unfinished));
+        // Makes the new name last on Linux. Where that is impossible, it is no
+        // reason to do without the backup.
+        #[cfg(unix)]
+        drop(File::open(&folder.location).and_then(|folder| folder.sync_all()));
+        published.map_err(|error| to_problem(&error))
     }
 
     /// Whether the file holds exactly `bytes`. Reads no more than that, even
@@ -64,17 +64,24 @@ impl BackupFolderProvider {
         is_same.then_some(()).ok_or(BackupProblem::Damaged)
     }
 
-    /// The files whose name begins like this.
+    /// The files whose name begins like this. `written_files` tells which of
+    /// them are as this device wrote them.
     pub fn list_files(
         folder: &BackupFolder,
         prefix: &str,
+        written_files: &[WrittenFile],
     ) -> Result<Vec<BackupFileInfo>, BackupProblem> {
         let entries = fs::read_dir(&folder.location).map_err(|error| to_problem(&error))?;
         let names = entries.filter_map(|entry| entry.ok()?.file_name().into_string().ok());
+        let find_written = |file_name: &str| {
+            let digest = calculate_digest(&Path::new(&folder.location).join(file_name)).ok()?;
+            let mut written = written_files.iter();
+            written.find(|file| file.digest == digest).copied()
+        };
         Ok(names
             .filter(|name| name.starts_with(prefix))
             .map(|file_name| BackupFileInfo {
-                sheet_id: read_sheet_id(&Path::new(&folder.location).join(&file_name)),
+                written: find_written(&file_name),
                 file_name,
             })
             .collect())
@@ -96,26 +103,15 @@ fn find_path(folder: &BackupFolder, file_name: &str) -> Result<PathBuf, BackupPr
     }
 }
 
-/// Gives the finished file its name, but never that of another file. A link
-/// does both in one step; not every disk knows links.
-fn publish(unfinished: &Path, path: &Path) -> io::Result<()> {
-    if fs::hard_link(unfinished, path).is_ok() {
-        drop(fs::remove_file(unfinished));
-    } else {
-        rename_if_free(unfinished, path)?;
-    }
-    // Makes the new name last on Linux. Where that is impossible, it is no
-    // reason to do without the backup.
-    #[cfg(unix)]
-    drop(File::open(path.parent().unwrap_or(path)).and_then(|folder| folder.sync_all()));
-    Ok(())
-}
-
-fn rename_if_free(unfinished: &Path, path: &Path) -> io::Result<()> {
-    if path.symlink_metadata().is_ok() {
-        return Err(ErrorKind::AlreadyExists.into());
-    }
-    fs::rename(unfinished, path)
+/// Never writes to a file that is there already.
+fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut file = File::create_new(path)?;
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    written.inspect_err(|_| {
+        // Half a file would only take up space, which may be what is missing.
+        drop(fs::remove_file(path));
+    })
 }
 
 fn has_content(path: &Path, mut expected: &[u8]) -> io::Result<bool> {
@@ -133,15 +129,18 @@ fn has_content(path: &Path, mut expected: &[u8]) -> io::Result<bool> {
     }
 }
 
-/// `None` if this is no whole backup, as far as that can be told without the
-/// sheet.
-fn read_sheet_id(path: &Path) -> Option<SheetId> {
-    let file = File::open(path).ok()?;
-    let file_length = file.metadata().ok()?.len();
-    let mut start = Vec::with_capacity(START_BYTES);
-    file.take(START_BYTES as u64).read_to_end(&mut start).ok()?;
-    let start = BackupCodec::decode_start(&start)?;
-    (start.file_length == file_length).then_some(start.sheet_id)
+/// Reads no more than the largest backup has.
+fn calculate_digest(path: &Path) -> io::Result<[u8; 32]> {
+    let mut file = File::open(path)?.take(MAX_FILE_BYTES as u64);
+    let mut block = vec![0; BLOCK_BYTES];
+    let mut digest = Sha256::new();
+    loop {
+        let length = file.read(&mut block)?;
+        if length == 0 {
+            return Ok(digest.finalize().into());
+        }
+        digest.update(&block[..length]);
+    }
 }
 
 fn to_problem(error: &io::Error) -> BackupProblem {
@@ -168,6 +167,7 @@ pub(crate) mod test_data {
 
 #[cfg(test)]
 mod tests {
+    use mentalibra_core::household::SheetId;
     use tempfile::tempdir;
 
     use super::{test_data::backup_folder, *};
@@ -180,11 +180,11 @@ mod tests {
         let again = BackupFolderProvider::write_file(&folder, "a", b"two");
         assert_eq!(again, Err(BackupProblem::NotWritable), "never replaced");
         assert_eq!(fs::read(place.path().join("a")).unwrap(), b"one");
-        let names = BackupFolderProvider::list_files(&folder, "").unwrap();
+        let names = BackupFolderProvider::list_files(&folder, "", &[]).unwrap();
         assert_eq!(names.len(), 1, "nothing unfinished is left");
 
         BackupFolderProvider::delete_file(&folder, "a").unwrap();
-        let names = BackupFolderProvider::list_files(&folder, "a");
+        let names = BackupFolderProvider::list_files(&folder, "a", &[]);
         assert_eq!(names, Ok(Vec::new()));
     }
 
@@ -197,24 +197,41 @@ mod tests {
         assert_eq!(written, Err(gone));
         let checked = BackupFolderProvider::check_file(&folder, "a", b"one");
         assert_eq!(checked, Err(gone));
-        assert_eq!(BackupFolderProvider::list_files(&folder, "a"), Err(gone));
+        assert_eq!(
+            BackupFolderProvider::list_files(&folder, "a", &[]),
+            Err(gone)
+        );
         assert_eq!(BackupFolderProvider::delete_file(&folder, "a"), Err(gone));
         assert!(!place.path().join("usb").exists());
     }
 
     /// As on a disk that knows no links.
     #[test]
-    fn a_file_that_is_there_is_not_renamed_over() {
+    fn a_file_that_is_there_is_not_written_over() {
         let place = tempdir().unwrap();
-        let [new, old, free] = ["new", "old", "free"].map(|name| place.path().join(name));
-        fs::write(&new, b"new").unwrap();
-        fs::write(&old, b"old").unwrap();
-        let renamed = rename_if_free(&new, &old);
-        assert_eq!(renamed.unwrap_err().kind(), ErrorKind::AlreadyExists);
-        assert_eq!(fs::read(&old).unwrap(), b"old");
-        rename_if_free(&new, &free).unwrap();
-        assert_eq!(fs::read(&free).unwrap(), b"new");
-        assert!(!new.exists());
+        let path = place.path().join("a");
+        write_new(&path, b"one").unwrap();
+        let again = write_new(&path, b"two");
+        assert_eq!(again.unwrap_err().kind(), ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&path).unwrap(), b"one");
+    }
+
+    #[test]
+    fn a_file_counts_only_as_it_was_written() {
+        let place = tempdir().unwrap();
+        let folder = backup_folder(place.path());
+        let bytes = vec![7; BLOCK_BYTES + 5];
+        let written = WrittenFile {
+            digest: Sha256::digest(&bytes).into(),
+            sheet_id: SheetId::from_bytes([1; 16]),
+        };
+        let mut altered = bytes.clone();
+        altered[BLOCK_BYTES + 1] = 8;
+        for (content, expected) in [(&bytes, Some(written)), (&altered, None)] {
+            fs::write(place.path().join("a"), content).unwrap();
+            let files = BackupFolderProvider::list_files(&folder, "", &[written]).unwrap();
+            assert_eq!(files[0].written, expected);
+        }
     }
 
     #[test]
@@ -265,11 +282,11 @@ mod tests {
         for name in ["own-1", "other-1", "own-2.part"] {
             fs::write(place.path().join(name), b"no backup").unwrap();
         }
-        let mut files = BackupFolderProvider::list_files(&folder, "own-").unwrap();
+        let mut files = BackupFolderProvider::list_files(&folder, "own-", &[]).unwrap();
         files.sort_by(|a, b| a.file_name.cmp(&b.file_name));
         let names: Vec<_> = files.iter().map(|file| file.file_name.as_str()).collect();
         assert_eq!(names, ["own-1", "own-2.part"]);
-        assert!(files.iter().all(|file| file.sheet_id.is_none()));
+        assert!(files.iter().all(|file| file.written.is_none()));
     }
 
     #[test]

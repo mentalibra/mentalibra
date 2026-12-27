@@ -39,6 +39,7 @@ impl BackupSettingsStore {
             last_backup: None,
             last_failure: None,
             former_sheets: Vec::new(),
+            written_files: Vec::new(),
             notice_dismissed_at: None,
         })
     }
@@ -77,7 +78,9 @@ mod tests {
 
     use super::*;
     use crate::{
-        backup::{BackupFailure, BackupFolder, BackupProblem, BackupRecord, FormerSheet},
+        backup::{
+            BackupFailure, BackupFolder, BackupProblem, BackupRecord, FormerSheet, WrittenFile,
+        },
         keystore_provider::test_data::memory_keystore,
     };
 
@@ -109,6 +112,10 @@ mod tests {
                 settings.former_sheets = vec![FormerSheet {
                     sheet_id: SheetId::from_bytes([3; 16]),
                     replaced_at: NOW,
+                }];
+                settings.written_files = vec![WrittenFile {
+                    digest: [4; 32],
+                    sheet_id: SheetId::from_bytes([2; 16]),
                 }];
             })
             .unwrap();

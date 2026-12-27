@@ -1,7 +1,6 @@
 //! Turns the time of a backup into the name of its file and back.
 
 use jiff::civil::DateTime;
-use mentalibra_store::secret_provider::SecretProvider;
 
 const EXTENSION: &str = ".mentalibra";
 /// Ends the name of a file that is still being written. Programs that sync a
@@ -32,11 +31,10 @@ impl BackupFileNameCodec {
         format!("{prefix}{}{EXTENSION}", saved_at.strftime(TIME_FORMAT))
     }
 
-    /// The name of a file while it is being written. No two are the same, so
-    /// that nobody writes to the file of somebody else.
-    pub fn encode_unfinished(file_name: &str) -> String {
-        let number = SecretProvider::draw_backup_label();
-        format!("{file_name}.{number}{UNFINISHED}")
+    /// The name of a file while it is being written. `attempt` differs every
+    /// time, so that nobody writes to the file of somebody else.
+    pub fn encode_unfinished(file_name: &str, attempt: &str) -> String {
+        format!("{file_name}.{attempt}{UNFINISHED}")
     }
 
     /// `None` unless this device gave the file its name.
@@ -67,8 +65,7 @@ mod tests {
         let saved_at = date(2027, 1, 5).at(12, 0, 7, 0);
         let name = BackupFileNameCodec::encode(LABEL, saved_at);
         assert_eq!(name, "Mentalibra-0a1b2c3d-2027-01-05-120007.mentalibra");
-        let unfinished = BackupFileNameCodec::encode_unfinished(&name);
-        assert_ne!(unfinished, BackupFileNameCodec::encode_unfinished(&name));
+        let unfinished = BackupFileNameCodec::encode_unfinished(&name, "01234567");
         for (name, is_unfinished) in [(name, false), (unfinished, true)] {
             let expected = BackupFileName {
                 saved_at,

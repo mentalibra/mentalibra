@@ -12,7 +12,7 @@ use mentalibra_core::{
     time_zone_conversion::TimeZoneConversion,
 };
 use mentalibra_store::{
-    backup::{BackupSettings, FormerSheet},
+    backup::{BackupSettings, FormerSheet, WrittenFile},
     message_signer::MessageSigner,
 };
 
@@ -54,8 +54,9 @@ pub enum BackupTrigger {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BackupFileInfo {
     pub file_name: String,
-    /// `None` if the file is not whole or cannot be read right now.
-    pub sheet_id: Option<SheetId>,
+    /// `None` if the file is not as this device wrote it, or cannot be read
+    /// right now.
+    pub written: Option<WrittenFile>,
 }
 
 /// Decides about backups.
@@ -155,7 +156,7 @@ impl BackupRules {
         let mut dated: Vec<_> = files
             .into_iter()
             .filter_map(|(name, file)| {
-                let id = file.sheet_id?;
+                let id = file.written?.sheet_id;
                 let former = find_former(id);
                 let is_known = id == sheet_id || former.is_some();
                 is_known.then_some((name.saved_at, former, file.file_name))
@@ -287,6 +288,7 @@ mod tests {
             last_backup: None,
             last_failure: None,
             former_sheets: Vec::new(),
+            written_files: Vec::new(),
             notice_dismissed_at: None,
         }
     }
@@ -364,8 +366,16 @@ mod tests {
     fn file(day: Date, sheet: u8) -> BackupFileInfo {
         BackupFileInfo {
             file_name: BackupFileNameCodec::encode(LABEL, day.at(12, 0, 0, 0)),
-            sheet_id: Some(sheet_id(sheet)),
+            written: written(sheet),
         }
+    }
+
+    #[expect(clippy::unnecessary_wraps)]
+    fn written(sheet: u8) -> Option<WrittenFile> {
+        Some(WrittenFile {
+            digest: [0; 32],
+            sheet_id: sheet_id(sheet),
+        })
     }
 
     /// Days of the files that stay, newest first.
@@ -427,7 +437,7 @@ mod tests {
                 let saved_at = day.at(11, 59, 9 - second, 0);
                 BackupFileInfo {
                     file_name: BackupFileNameCodec::encode(LABEL, saved_at),
-                    sheet_id: Some(sheet_id(1)),
+                    written: written(1),
                 }
             })
             .collect();
@@ -500,7 +510,7 @@ mod tests {
     fn damaged_files_do_not_push_out_the_last_whole_one() {
         let mut files = vec![file(date(2020, 1, 1), 1)];
         files.extend((1..=9).map(|day| BackupFileInfo {
-            sheet_id: None,
+            written: None,
             ..file(date(2027, 1, day), 1)
         }));
         files.push(file(date(2027, 1, 10), 1));
@@ -536,7 +546,7 @@ mod tests {
         let mut files = daily(date(2020, 1, 1), 6);
         let other_name = |file_name: &str| BackupFileInfo {
             file_name: file_name.into(),
-            sheet_id: Some(sheet_id(1)),
+            written: written(1),
         };
         let abandoned = format!("{}.01234567.part", file(date(2027, 1, 3), 1).file_name);
         let in_use = format!("{}.01234567.part", file(date(2027, 1, 4), 1).file_name);

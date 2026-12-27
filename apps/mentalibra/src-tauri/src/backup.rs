@@ -9,10 +9,16 @@ use mentalibra_household::{
     dialog::{BackupStatus, RestoreDraft},
     restore_interactors::{OpenBackupOutcome, RestoreHouseholdOutcome},
 };
-use mentalibra_store::save_error::SaveError;
+use mentalibra_store::{
+    backup::BackupFileProblem, backup_codec::MAX_FILE_BYTES, save_error::SaveError,
+};
 use tauri::{AppHandle, State};
 
 use crate::interactors::{Interactors, SharedInteractors};
+
+/// As Base64, the largest backup has this many characters. Anything longer is
+/// not even decoded.
+const LONGEST_CONTENT: usize = MAX_FILE_BYTES.div_ceil(3) * 4;
 
 /// The other pages go on meanwhile.
 fn share_backup(app: &AppHandle, interactors: &SharedInteractors) -> Arc<BackupInteractors> {
@@ -61,6 +67,9 @@ pub fn open_backup(
     content: String,
     lines: Vec<String>,
 ) -> Result<OpenBackupOutcome, String> {
+    if content.len() > LONGEST_CONTENT {
+        return Ok(OpenBackupOutcome::Unreadable(BackupFileProblem::Damaged));
+    }
     let bytes = STANDARD
         .decode(content)
         .map_err(|error| error.to_string())?;
