@@ -99,3 +99,55 @@ fn list_names(routine: &Routine, persons: &[PersonName]) -> Vec<String> {
     let persons = persons.iter().filter(is_for);
     persons.map(|person| person.name.clone()).collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use jiff::civil::Weekday;
+    use mentalibra_core::{
+        household::{RoutineId, StepId, Timestamp},
+        routine::RoutineStep,
+    };
+
+    use super::*;
+
+    #[test]
+    fn other_steps_are_offered_only_beside_steps_that_can_be_read() {
+        let step = |minutes| RoutineStep {
+            step_id: StepId::from_bytes([1; 16]),
+            title: "Cook".into(),
+            minutes,
+            is_break: false,
+        };
+        let count_offered = |steps, other_steps| {
+            let routine = Routine {
+                routine_id: RoutineId::from_bytes([1; 16]),
+                title: "Evening".into(),
+                goal_time: Time::constant(20, 0, 0, 0),
+                time_zone: "Europe/Berlin".into(),
+                weekdays: vec![Weekday::Monday],
+                steps,
+                other_steps,
+                member_ids: BTreeSet::new(),
+                person_ids: BTreeSet::new(),
+                lead_minutes: 15,
+                holds_back: true,
+                paused_until: None,
+                created_at: Timestamp { unix_millis: 0 },
+                trashed_at: None,
+            };
+            let local_time = LocalTime {
+                now: Timestamp { unix_millis: 0 },
+                today: "2027-01-05".parse().unwrap(),
+                time_zone: "Europe/Berlin".into(),
+            };
+            let rows =
+                RoutineOverview::build(RoutineFilter::Active, vec![routine], &[], &local_time);
+            rows[0].other_steps.len()
+        };
+        assert_eq!(count_offered(vec![step(30)], vec![step(40)]), 1);
+        assert_eq!(count_offered(Vec::new(), vec![step(40)]), 0);
+        assert_eq!(count_offered(vec![step(30)], vec![step(0)]), 0);
+    }
+}
