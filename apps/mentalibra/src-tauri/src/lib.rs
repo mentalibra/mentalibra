@@ -9,6 +9,7 @@ mod ai_spike;
 #[cfg(target_os = "android")]
 mod android_bridge;
 mod android_context;
+mod autostart_system;
 mod background;
 #[cfg(target_os = "android")]
 mod background_reminders;
@@ -37,6 +38,8 @@ mod sync;
 mod sync_spike;
 mod tasks;
 mod today;
+#[cfg(windows)]
+mod tray;
 mod update_system;
 mod updates;
 mod vault;
@@ -63,13 +66,29 @@ pub fn run() {
     // Before anything reads a household, so that nothing is interrupted.
     #[cfg(windows)]
     update_system::finish_at_start();
+    #[cfg_attr(not(windows), expect(unused_mut))]
+    let mut context = tauri::generate_context!();
+    // Windows started it at sign-in: nobody asked for a window.
+    #[cfg(windows)]
+    if tray::is_hidden_start() {
+        for window in &mut context.config_mut().app.windows {
+            window.visible = false;
+        }
+    }
     let builder = tauri::Builder::default();
     // The first plugin: a second start ends here, before it opens a household.
     // Two apps would overwrite each other's files.
     #[cfg(windows)]
-    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
-        sync::show_window(app);
-    }));
+    let builder = builder
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            tray::open_window(app);
+        }))
+        .plugin(
+            tauri_plugin_autostart::Builder::new()
+                .arg(tray::HIDDEN)
+                .build(),
+        )
+        .on_window_event(tray::on_window_event);
     builder
         // Local notifications: AlarmManager on Android (no Google services),
         // toast notifications on Windows. Spike #3.
@@ -82,6 +101,11 @@ pub fn run() {
             // Android starts this itself, see `UpdateWorker.kt`.
             #[cfg(desktop)]
             update_system::look_in_background(app.handle());
+            #[cfg(windows)]
+            {
+                tray::set_up(app)?;
+                device_system::listen_for_wake_up();
+            }
             #[cfg(mobile)]
             let _ = app;
             Ok(())
@@ -133,6 +157,10 @@ pub fn run() {
             scan_spike::scan_spike_benchmark,
             scan_spike::scan_spike_detect,
             settings::allow_notifications,
+            settings::save_autostart,
+            settings::show_background_settings,
+            #[cfg(windows)]
+            tray::tell_about_tray,
             settings::save_reminder_settings,
             settings::schedule_test_reminder,
             settings::show_reminder_settings,
@@ -183,6 +211,6 @@ pub fn run() {
             wake::choose_wake_method,
             wake::open_wake_app_store
         ])
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("failed to start the Mentalibra app");
 }

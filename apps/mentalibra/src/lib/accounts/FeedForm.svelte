@@ -1,6 +1,7 @@
 <script lang="ts">
   import DiscardQuestion from "#lib/frame/DiscardQuestion.svelte";
   import { leaving } from "#lib/frame/open-form.svelte.ts";
+  import { noteAutostartReason } from "#lib/settings/autostart.ts";
   import Field from "#lib/household/Field.svelte";
   import { pickLocale, t, type MessageKey } from "#lib/i18n.ts";
   import type { PersonName } from "#lib/tasks/tasks.ts";
@@ -81,8 +82,10 @@
 
   async function save() {
     const outcome = await saveFeed($state.snapshot(draft));
-    if (outcome.kind === "Saved") onsaved();
-    else if (outcome.kind === "Invalid") problem = outcome.value;
+    if (outcome.kind === "Saved") {
+      noteAutostartReason();
+      onsaved();
+    } else if (outcome.kind === "Invalid") problem = outcome.value;
     else failure = "feedMissing";
   }
 

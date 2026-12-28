@@ -21,6 +21,8 @@ pub enum SyncTrigger {
     NetworkAvailable,
     /// The private area was opened, or closed in the middle of a sync.
     OpenAreasChanged,
+    /// Somebody does not want to wait.
+    Requested,
     /// Nothing else happened for some time.
     Scheduled,
 }

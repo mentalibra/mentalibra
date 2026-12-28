@@ -34,6 +34,7 @@
     type ChangeTaskOutcome,
     type TaskRow,
   } from "#lib/tasks/tasks.ts";
+  import AutostartOffer from "#lib/settings/AutostartOffer.svelte";
   import UpdateNotice from "#lib/updates/UpdateNotice.svelte";
   import {
     millisUntilTomorrow,
@@ -187,6 +188,7 @@
 <PageFrame title={t(locale, greetingKey(new Date()))}>
   <p>{household.household_name}: {household.member_names.join(", ")}</p>
   <UpdateNotice />
+  <AutostartOffer />
   <BackupNotice {household} onopen={onbackup} />
   {#if unanswered.length > 0}
     <section>

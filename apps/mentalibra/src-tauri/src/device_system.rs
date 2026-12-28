@@ -64,8 +64,53 @@ mod android {
 }
 
 #[cfg(windows)]
+pub use windows::listen_for_wake_up;
+
+#[cfg(windows)]
 mod windows {
-    use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+    use std::{ffi::c_void, ptr};
+
+    use windows_sys::Win32::{
+        System::Power::{
+            DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, GetSystemPowerStatus,
+            PowerRegisterSuspendResumeNotification, SYSTEM_POWER_STATUS,
+        },
+        UI::WindowsAndMessaging::{DEVICE_NOTIFY_CALLBACK, PBT_APMRESUMEAUTOMATIC},
+    };
+
+    use crate::sync::sync_after_sleep;
+
+    /// Syncs whenever this computer wakes up, for as long as the app runs.
+    pub fn listen_for_wake_up() {
+        let mut parameters = DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS {
+            Callback: Some(on_power),
+            Context: ptr::null_mut(),
+        };
+        let mut registration = ptr::null_mut();
+        // SAFETY: Windows reads the parameters only during the call, and the
+        // callback is a function that stays.
+        let failed = unsafe {
+            PowerRegisterSuspendResumeNotification(
+                DEVICE_NOTIFY_CALLBACK,
+                (&raw mut parameters).cast(),
+                &raw mut registration,
+            )
+        };
+        if failed != 0 {
+            eprintln!("no sync when the computer wakes up: {failed}");
+        }
+    }
+
+    unsafe extern "system" fn on_power(
+        _context: *const c_void,
+        event: u32,
+        _setting: *const c_void,
+    ) -> u32 {
+        if event == PBT_APMRESUMEAUTOMATIC {
+            sync_after_sleep();
+        }
+        0
+    }
 
     const ONLINE: u8 = 1;
     const NO_BATTERY: u8 = 128;

@@ -2,7 +2,8 @@
 
 use mentalibra_core::reminder::NotificationAccess;
 use mentalibra_household::dialog::{
-    ReminderSettings, ReminderSettingsEdit, SaveSettingsOutcome, TestReminderOutcome,
+    BackgroundSettings, ReminderSettings, ReminderSettingsEdit, SaveAutostartOutcome,
+    SaveSettingsOutcome, TestReminderOutcome,
 };
 use mentalibra_store::save_error::SaveError;
 use tauri::{AppHandle, State};
@@ -37,6 +38,27 @@ pub fn save_reminder_settings(
             outcome
         })
         .map_err(|error: SaveError| error.to_string())
+}
+
+#[tauri::command(async)]
+pub fn show_background_settings(
+    app: AppHandle,
+    interactors: State<'_, SharedInteractors>,
+) -> BackgroundSettings {
+    interactors.run(&app, |interactors| {
+        interactors.settings.show_background_settings()
+    })
+}
+
+#[tauri::command(async)]
+pub fn save_autostart(
+    app: AppHandle,
+    interactors: State<'_, SharedInteractors>,
+    is_on: bool,
+) -> SaveAutostartOutcome {
+    interactors.run(&app, |interactors| {
+        interactors.settings.save_autostart(is_on)
+    })
 }
 
 /// Waits for whoever uses the device, so nothing else may wait for it.

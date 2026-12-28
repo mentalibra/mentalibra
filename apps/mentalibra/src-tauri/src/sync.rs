@@ -423,6 +423,23 @@ pub fn find_window() -> Option<WebviewWindow> {
     PAGES.get()?.get_webview_window("main")
 }
 
+/// For whoever does not want to wait. Without a household nothing happens.
+#[cfg(windows)]
+pub fn sync_now() {
+    if let Some(household) = HOUSEHOLD.get() {
+        household.sync_queue.add(SyncTrigger::Requested);
+    }
+}
+
+/// While the computer slept, nobody could reach it.
+#[cfg(windows)]
+pub fn sync_after_sleep() {
+    if let Some(household) = HOUSEHOLD.get() {
+        household.sync.check_network();
+        household.sync_queue.add(SyncTrigger::NetworkAvailable);
+    }
+}
+
 /// Brings the window to the front, also if it is minimized.
 #[cfg(windows)]
 pub fn show_window(app: &AppHandle) {

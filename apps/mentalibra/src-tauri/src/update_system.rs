@@ -274,6 +274,7 @@ mod desktop {
 
         use crate::{
             sync::app_identifier,
+            tray::{HIDDEN, is_hidden_start},
             update_system::{UPDATES, updates_in},
         };
 
@@ -372,10 +373,13 @@ mod desktop {
                 .share_mode(0)
                 .open(package.with_file_name(INSTALLING))?;
             // Shows its progress and asks nothing, updates, starts the app.
-            Command::new(package)
-                .args(["/P", "/UPDATE", "/R"])
-                .stdin(Stdio::from(installing))
-                .spawn()?;
+            let mut installer = Command::new(package);
+            installer.args(["/P", "/UPDATE", "/R"]);
+            // Nobody asked for a window, so the new app opens none either.
+            if is_hidden_start() {
+                installer.args(["/ARGS", HIDDEN]);
+            }
+            installer.stdin(Stdio::from(installing)).spawn()?;
             Ok(())
         }
 

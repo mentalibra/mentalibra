@@ -14,8 +14,12 @@ use mentalibra_store::{
 use crate::{
     alarm_provider::AlarmProvider,
     area_changes::AreaChanges,
+    autostart_provider::{AutostartProvider, AutostartState},
     clock_provider::ClockProvider,
-    dialog::{ReminderSettings, ReminderSettingsEdit, SaveSettingsOutcome, TestReminderOutcome},
+    dialog::{
+        BackgroundSettings, ReminderSettings, ReminderSettingsEdit, SaveAutostartOutcome,
+        SaveSettingsOutcome, TestReminderOutcome,
+    },
     household_persons::HouseholdPersons,
     household_reminders::HouseholdReminders,
     notification_provider::NotificationProvider,
@@ -33,10 +37,12 @@ pub struct SettingsInteractors {
     store: ReminderStore,
     alarms: Arc<dyn AlarmProvider>,
     notifications: Arc<dyn NotificationProvider>,
+    autostart: Arc<dyn AutostartProvider>,
 }
 
 impl SettingsInteractors {
     /// Works on the household in `folder` that is open in `session`.
+    #[expect(clippy::too_many_arguments, reason = "everything it works with")]
     pub fn new(
         folder: &Path,
         session: Session,
@@ -45,6 +51,7 @@ impl SettingsInteractors {
         store: ReminderStore,
         alarms: Arc<dyn AlarmProvider>,
         notifications: Arc<dyn NotificationProvider>,
+        autostart: Arc<dyn AutostartProvider>,
     ) -> Self {
         let areas = AreaStore::new(HouseholdFileProvider::new(folder));
         let area_changes = AreaChanges::new(session.clone(), areas, sync_queue, notices);
@@ -55,6 +62,7 @@ impl SettingsInteractors {
             store,
             alarms,
             notifications,
+            autostart,
         }
     }
 
@@ -91,6 +99,28 @@ impl SettingsInteractors {
         Ok(SaveSettingsOutcome::Saved)
     }
 
+    /// Also while the household is locked.
+    pub fn show_background_settings(&self) -> BackgroundSettings {
+        BackgroundSettings {
+            autostart: self.autostart.read_state(),
+        }
+    }
+
+    /// Believes only what the system says afterwards.
+    pub fn save_autostart(&self, is_on: bool) -> SaveAutostartOutcome {
+        self.autostart.switch(is_on);
+        let expected = if is_on {
+            AutostartState::On
+        } else {
+            AutostartState::Off
+        };
+        if self.autostart.read_state() == expected {
+            SaveAutostartOutcome::Saved
+        } else {
+            SaveAutostartOutcome::NotAllowed
+        }
+    }
+
     /// Asks whoever uses the device and waits for the answer.
     pub fn allow_notifications(&self) -> NotificationAccess {
         self.notifications.request_access()
@@ -111,6 +141,8 @@ impl SettingsInteractors {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+
     use mentalibra_core::{
         household::Timestamp,
         reminder::{ReminderPreferences, ReminderProblem, USUAL_PREFERENCES},
@@ -122,6 +154,46 @@ mod tests {
         setup_interactors::test_data::*,
         sync_queue::{SyncPauses, SyncTrigger},
     };
+
+    #[derive(Debug, Default)]
+    struct FakeAutostart {
+        is_on: AtomicBool,
+        is_refused: AtomicBool,
+    }
+
+    impl AutostartProvider for FakeAutostart {
+        fn read_state(&self) -> AutostartState {
+            match self.is_on.load(SeqCst) {
+                true => AutostartState::On,
+                false => AutostartState::Off,
+            }
+        }
+
+        fn switch(&self, is_on: bool) {
+            if !self.is_refused.load(SeqCst) {
+                self.is_on.store(is_on, SeqCst);
+            }
+        }
+    }
+
+    #[test]
+    fn autostart_is_what_the_system_says() {
+        let device = TestDevice::new();
+        let (mut settings, _) = settings(&device, &Session::default());
+        let system = Arc::new(FakeAutostart::default());
+        settings.autostart = system.clone();
+        let shown = || settings.show_background_settings().autostart;
+        assert_eq!(shown(), AutostartState::Off);
+        assert_eq!(settings.save_autostart(true), SaveAutostartOutcome::Saved);
+        assert_eq!(shown(), AutostartState::On);
+        system.is_refused.store(true, SeqCst);
+        let refused = SaveAutostartOutcome::NotAllowed;
+        assert_eq!(settings.save_autostart(false), refused);
+        assert_eq!(shown(), AutostartState::On);
+        system.is_refused.store(false, SeqCst);
+        assert_eq!(settings.save_autostart(false), SaveAutostartOutcome::Saved);
+        assert_eq!(shown(), AutostartState::Off);
+    }
 
     fn settings(device: &TestDevice, session: &Session) -> (SettingsInteractors, Arc<FakeSystem>) {
         let folder = device.folder.path();
@@ -135,6 +207,7 @@ mod tests {
             store,
             system.clone(),
             system.clone(),
+            Arc::new(FakeAutostart::default()),
         );
         (settings, system)
     }
@@ -197,6 +270,7 @@ mod tests {
             store,
             system.clone(),
             system,
+            Arc::new(FakeAutostart::default()),
         );
         let edit = ReminderSettingsEdit {
             preferences: USUAL_PREFERENCES,

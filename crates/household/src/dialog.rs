@@ -14,6 +14,8 @@ use mentalibra_core::{
 use mentalibra_store::backup::BackupProblem;
 use serde::{Deserialize, Serialize};
 
+use crate::autostart_provider::AutostartState;
+
 /// What the pages show about a household.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct HouseholdSummary {
@@ -670,6 +672,19 @@ pub enum InputProblem {
     VaultLossNotConfirmed,
     PrivateAreaLocked,
     VaultAlreadyExists,
+}
+
+/// How this device goes on while no window is open.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BackgroundSettings {
+    pub autostart: AutostartState,
+}
+
+/// What became of the switch for starting the app at sign-in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum SaveAutostartOutcome {
+    Saved,
+    NotAllowed,
 }
 
 /// How whoever uses this device is reminded.

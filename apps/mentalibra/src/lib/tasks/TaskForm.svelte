@@ -4,6 +4,7 @@
   import Field from "#lib/household/Field.svelte";
   import PrivatePinForm from "#lib/household/PrivatePinForm.svelte";
   import { pickLocale, t, type MessageKey } from "#lib/i18n.ts";
+  import { noteAutostartReason } from "#lib/settings/autostart.ts";
   import { askForReminders } from "#lib/settings/settings.ts";
   import AssigneeSelect from "./AssigneeSelect.svelte";
   import { firstDate, isPossibleEvery, rhythmText } from "./rhythm.ts";
@@ -134,7 +135,10 @@
       else if (outcome.kind === "Missing") failure = "taskOutdated";
       else if (outcome.kind === "TaskElsewhere") failure = "taskElsewhere";
       else {
-        if (after.due?.time) void askForReminders();
+        if (after.due?.time) {
+          void askForReminders();
+          noteAutostartReason();
+        }
         onsaved();
       }
     } catch {
