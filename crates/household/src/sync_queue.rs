@@ -19,6 +19,8 @@ pub enum SyncTrigger {
     /// The app was started or unlocked.
     Started,
     NetworkAvailable,
+    /// The private area was opened, or closed in the middle of a sync.
+    OpenAreasChanged,
     /// Nothing else happened for some time.
     Scheduled,
 }

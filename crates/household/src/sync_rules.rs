@@ -48,6 +48,21 @@ impl SyncRules {
             .collect()
     }
 
+    /// The addresses of every other device of the same person, whatever became
+    /// of it or of this one. Without this device in the log, of everybody.
+    pub fn list_own_devices(access: &HouseholdAccess, this_device: DeviceId) -> Vec<[u8; 32]> {
+        let mut devices = access.devices.iter();
+        let own = devices.find(|device| device.device_id == this_device);
+        let own = own.map(|device| device.member_id);
+        access
+            .devices
+            .iter()
+            .filter(|device| device.device_id != this_device)
+            .filter(|device| own.is_none_or(|own| device.member_id == own))
+            .map(|device| device.public_keys.endpoint)
+            .collect()
+    }
+
     /// The partner that proved this key, or `None` for a stranger.
     pub fn find_sync_partner(
         access: &HouseholdAccess,
@@ -170,6 +185,23 @@ mod tests {
             [partner(home.laptop, true)]
         );
         assert_eq!(home.partners(robin), [], "it was removed itself");
+    }
+
+    #[test]
+    fn own_devices_stay_own_devices_after_a_removal() {
+        let home = household();
+        let list = |this_device| {
+            let access = home.session.read_known_devices().access;
+            SyncRules::list_own_devices(&access, this_device)
+        };
+        let secrets = home.session.read_locked_keyring().device_secrets;
+        let phone = secrets.public_keys().endpoint;
+        let laptop = LogIdentifiers::device_id(&home.laptop);
+        assert_eq!(list(home.this_device()), [home.laptop]);
+        home.device.remove_device(&home.session, laptop);
+        assert_eq!(list(home.this_device()), [home.laptop]);
+        assert_eq!(list(laptop), [phone], "it was removed itself");
+        assert_eq!(list(DeviceId::from_bytes([1; 16])).len(), 3, "a stranger");
     }
 
     #[test]

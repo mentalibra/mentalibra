@@ -28,6 +28,7 @@ use crate::{
     session::Session,
     sync_notices::SyncNotices,
     sync_queue::{SyncQueue, SyncTrigger},
+    sync_rules::SyncRules,
     wake_signals::WakeSignals,
 };
 
@@ -79,6 +80,7 @@ impl SyncInteractors {
             AreaChanges::new(session.clone(), areas, sync_queue.clone(), notices.clone());
         let device_log_changes = DeviceLogChanges::new(session.clone(), device_log);
         end_connections_of_others(&session, &peers);
+        follow_private_area(&session, &peers, &sync_queue);
         Self {
             device_sync: Arc::new(DeviceSync::new(
                 session.clone(),
@@ -202,6 +204,34 @@ fn end_connections_of_others(session: &Session, peers: &Arc<SyncPeerProvider>) {
             peers.disconnect(&device.public_keys.endpoint);
         }
     }));
+}
+
+/// Once the private area is closed, no sync sends anything of it any more:
+/// every connection to another device of the same person ends, also in the
+/// middle of an exchange. Another sync brings what may still be exchanged. Opening
+/// it brings the rest.
+fn follow_private_area(session: &Session, peers: &Arc<SyncPeerProvider>, sync_queue: &SyncQueue) {
+    // Not a strong one: the session must not keep the connections alive.
+    let peers = Arc::downgrade(peers);
+    let sync_queue = sync_queue.clone();
+    session.listen_for_private_area(Arc::new(move |session, is_open| {
+        let Some(peers) = peers.upgrade() else {
+            return;
+        };
+        if is_open || end_own_connections(session, &peers) {
+            sync_queue.add(SyncTrigger::OpenAreasChanged);
+        }
+    }));
+}
+
+/// Returns whether there was one.
+fn end_own_connections(session: &Session, peers: &SyncPeerProvider) -> bool {
+    let this_device = session.read_locked_keyring().device_id;
+    let access = session.read_known_devices().access;
+    let own = SyncRules::list_own_devices(&access, this_device).into_iter();
+    let ended = own.filter(|endpoint| peers.disconnect(endpoint));
+    // Every one of them, not only the first.
+    ended.count() > 0
 }
 
 fn summarize(session: &Session) -> Option<HouseholdSummary> {
@@ -503,7 +533,10 @@ mod tests {
         key_wrapper::KeyWrapper, keys::KeyedArea, message_signer::MessageSigner,
         secret_provider::SecretProvider,
     };
-    use mentalibra_sync::sync_peer_provider::test_data::loopback_peers;
+    use mentalibra_sync::sync_peer_provider::{
+        ExchangedAreas,
+        test_data::{loopback_peers, try_for_a_while},
+    };
 
     use super::{test_data::*, *};
     use crate::sync_rules::SyncRules;
@@ -929,6 +962,102 @@ mod tests {
         phone.remove(laptop.device_id());
         phone.note_in_background("after removal");
         assert!(!exchange(&laptop));
+    }
+
+    /// Locks the phone while the laptop is allowed to go on. Returns what the
+    /// laptop still got.
+    fn exchange_while_locking(phone: &TestHome, laptop: &TestHome) -> Option<ExchangedAreas> {
+        let secrets = phone.session.read_locked_keyring().device_secrets;
+        let endpoint = secrets.public_keys().endpoint;
+        let peers = &laptop.sync.peers;
+        let connection = peers.connect(&endpoint).unwrap();
+        let log = laptop.session.read_known_devices().log;
+        peers.exchange_entries(&connection, list_entries(&log));
+        let session = phone.session.clone();
+        // Asked once both have agreed on the private area, before any of it
+        // is on its way.
+        let lock = Arc::new(move || {
+            session.forget_private_area();
+            true
+        });
+        let private = laptop.open_areas().1;
+        peers.exchange_areas(connection, vec![private], lock).ok()
+    }
+
+    #[test]
+    fn locking_ends_an_exchange_of_the_private_area() {
+        let (phone, laptop, robin) = trio();
+        phone.note_in_private("diary");
+        laptop.note_in_private("letter");
+        while phone.requests.wait_for_next() != Some(SyncTrigger::Scheduled) {}
+        assert!(exchange_while_locking(&phone, &laptop).is_none());
+
+        // What needs no PIN goes on, starting at once.
+        assert_eq!(
+            phone.requests.wait_for_next(),
+            Some(SyncTrigger::OpenAreasChanged)
+        );
+        let family = phone.session.read_open_household().into_family_area();
+        phone.note(family, "milk");
+        phone.note_in_background("account");
+        phone.sync_until(|| laptop.has_note("account") == BOTH && robin.has_note("milk") == BOTH);
+        assert_eq!(laptop.has_note("milk"), BOTH);
+        assert_eq!(laptop.has_note("diary"), NEITHER);
+
+        // The rest follows as soon as the area is open again.
+        while phone.requests.wait_for_next() != Some(SyncTrigger::Scheduled) {}
+        let mut page = phone.device.private_interactors(&phone.session);
+        page.open_private_area(PIN).unwrap();
+        assert_eq!(
+            phone.requests.wait_for_next(),
+            Some(SyncTrigger::OpenAreasChanged)
+        );
+        assert_eq!(phone.has_note("letter"), NEITHER);
+        phone.sync_until(|| laptop.has_note("diary") == BOTH && phone.has_note("letter") == BOTH);
+    }
+
+    /// The news of the removal arrives in the middle of another sync.
+    #[test]
+    fn locking_also_ends_the_exchange_of_a_device_that_was_removed() {
+        let mut peers = loopback_peers(3).into_iter();
+        let phone = TestHome::founded(peers.next().unwrap());
+        let mut invite =
+            || phone.invite(peers.next().unwrap(), HouseholdInvitationPurpose::OwnDevice);
+        let (laptop, tablet) = (invite(), invite());
+        phone.sync.start_answering();
+        laptop.sync.start_answering();
+        let secrets = phone.session.read_locked_keyring().device_secrets;
+        let to_phone = secrets.public_keys().endpoint;
+        let connect = || laptop.sync.peers.connect(&to_phone).ok();
+        let connection = try_for_a_while(connect).unwrap();
+        // The phone does not know it yet.
+        tablet.remove(laptop.device_id());
+        laptop.hear_from(&tablet);
+        assert!(!is_active(&laptop, laptop.device_id()));
+        laptop.session.forget_private_area();
+        assert!(!laptop.sync.peers.disconnect(&to_phone), "it has ended");
+        drop(connection);
+    }
+
+    #[test]
+    fn locking_leaves_the_devices_of_others_connected() {
+        let (phone, laptop, robin) = trio();
+        let endpoint = |home: &TestHome| {
+            let secrets = home.session.read_locked_keyring().device_secrets;
+            secrets.public_keys().endpoint
+        };
+        let to_robin = phone.sync.peers.connect(&endpoint(&robin)).unwrap();
+        while phone.requests.wait_for_next() != Some(SyncTrigger::Scheduled) {}
+        phone.note_in_background("account");
+        phone.note_for_family("milk");
+        while phone.requests.wait_for_next() != Some(SyncTrigger::Scheduled) {}
+        phone.session.forget_private_area();
+        // Nothing was cut off, so nothing has to be made up for.
+        assert_eq!(phone.requests.wait_for_next(), Some(SyncTrigger::Scheduled));
+        assert!(!phone.sync.peers.disconnect(&endpoint(&laptop)));
+        let synced = phone.sync.device_sync.answer(to_robin).unwrap();
+        let family = phone.session.read_locked_keyring().family_key.area_id;
+        assert_eq!(synced, [family]);
     }
 
     #[test]
