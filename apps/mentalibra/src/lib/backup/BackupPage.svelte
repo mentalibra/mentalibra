@@ -8,6 +8,7 @@
     canBackUp,
     chooseBackupFolder,
     closeBackup,
+    privateText,
     savedTexts,
     showBackupStatus,
     type BackupPreview,
@@ -16,6 +17,7 @@
   } from "./backup.ts";
   import BackupPreviewView from "./BackupPreviewView.svelte";
   import OpenBackupForm from "./OpenBackupForm.svelte";
+  import PersonalSheetPage from "./PersonalSheetPage.svelte";
 
   type Props = { household: HouseholdSummary; onnewsheet: () => void };
 
@@ -26,7 +28,7 @@
   let status = $state<BackupStatus | null>(null);
   let problem = $state<MessageKey | null>(null);
   let busy = $state(false);
-  let step = $state<"status" | "check" | "checked">("status");
+  let step = $state<"status" | "check" | "checked" | "personalSheet">("status");
   let preview = $state.raw<BackupPreview | null>(null);
 
   async function load() {
@@ -64,6 +66,15 @@
     void closeBackup();
   }
 
+  /** Otherwise the private area would only be in the next backup. */
+  async function backUpPrivateArea() {
+    step = "status";
+    await load();
+    if (hasFolders && status?.folder_name && status.has_usable_sheet) {
+      await save(backUpNow);
+    }
+  }
+
   $effect(() => {
     // Read again whenever a sync brings another household state.
     void household;
@@ -71,66 +82,90 @@
   });
 </script>
 
-<PageFrame title={t(locale, "backupTitle")}>
-  {#if step === "check"}
-    <p>{t(locale, "backupCheckIntro")}</p>
-    <OpenBackupForm onopened={showPreview} oncancel={() => (step = "status")} />
-  {:else if step === "checked" && preview}
-    <p role="status">{t(locale, "backupCheckPassed")}</p>
-    <BackupPreviewView {preview} />
-    <button onclick={() => (step = "status")}>{t(locale, "back")}</button>
-  {:else}
-    <p>{t(locale, "backupPurpose")}</p>
-    {#if status}
-      {#each savedTexts(locale, status) as text (text)}
-        <p>{text}</p>
-      {/each}
-      {#if status.folder_name}
-        <p>{t(locale, "backupFolder")} {status.folder_name}</p>
-      {/if}
-      {#if problem}
+{#if step === "personalSheet"}
+  <PersonalSheetPage
+    onverified={backUpPrivateArea}
+    oncancel={() => (step = "status")}
+  />
+{:else}
+  <PageFrame title={t(locale, "backupTitle")}>
+    {#if step === "check"}
+      <p>{t(locale, "backupCheckIntro")}</p>
+      <OpenBackupForm
+        onopened={showPreview}
+        oncancel={() => (step = "status")}
+      />
+    {:else if step === "checked" && preview}
+      <p role="status">{t(locale, "backupCheckPassed")}</p>
+      <BackupPreviewView {preview} />
+      <button onclick={() => (step = "status")}>{t(locale, "back")}</button>
+    {:else}
+      <p>{t(locale, "backupPurpose")}</p>
+      {#if status}
+        {#each savedTexts(locale, status) as text (text)}
+          <p>{text}</p>
+        {/each}
+        {#if status.folder_name}
+          <p>{t(locale, "backupFolder")} {status.folder_name}</p>
+        {/if}
+        {#if problem}
+          <p role="alert">{t(locale, problem)}</p>
+        {/if}
+        {#if !hasFolders}
+          <p>{t(locale, "backupOnlyWindows")}</p>
+        {:else if !status.has_usable_sheet}
+          <p>{t(locale, "backupNeedsSheet")}</p>
+        {:else if status.folder_name}
+          <button disabled={busy} onclick={() => save(backUpNow)}>
+            {t(locale, busy ? "backingUp" : "backUpNow")}
+          </button>
+          <button
+            class="quiet"
+            disabled={busy}
+            onclick={() => save(chooseBackupFolder)}
+          >
+            {t(locale, "backupOtherFolder")}
+          </button>
+        {:else}
+          <p>{t(locale, "backupFolderAdvice")}</p>
+          <button disabled={busy} onclick={() => save(chooseBackupFolder)}>
+            {t(locale, "backupChooseFolder")}
+          </button>
+        {/if}
+        {#if !status.has_usable_sheet}
+          <button onclick={onnewsheet}>{t(locale, "newSheet")}</button>
+        {/if}
+        <button class="quiet" onclick={() => (step = "check")}>
+          {t(locale, "backupCheck")}
+        </button>
+        <h2>{t(locale, "privateTitle")}</h2>
+        <p>{privateText(locale, status)}</p>
+        {#if !status.personal_sheet_id}
+          <p>{t(locale, "personalSheetElsewhere")}</p>
+        {/if}
+        <button class="quiet" onclick={() => (step = "personalSheet")}>
+          {t(
+            locale,
+            status.personal_sheet_id
+              ? "newPersonalSheet"
+              : "createPersonalSheet",
+          )}
+        </button>
+      {:else if problem}
         <p role="alert">{t(locale, problem)}</p>
+        <button onclick={load}>{t(locale, "tryAgain")}</button>
       {/if}
-      {#if !hasFolders}
-        <p>{t(locale, "backupOnlyWindows")}</p>
-      {:else if !status.has_usable_sheet}
-        <p>{t(locale, "backupNeedsSheet")}</p>
-      {:else if status.folder_name}
-        <button disabled={busy} onclick={() => save(backUpNow)}>
-          {t(locale, busy ? "backingUp" : "backUpNow")}
-        </button>
-        <button
-          class="quiet"
-          disabled={busy}
-          onclick={() => save(chooseBackupFolder)}
-        >
-          {t(locale, "backupOtherFolder")}
-        </button>
-      {:else}
-        <p>{t(locale, "backupFolderAdvice")}</p>
-        <button disabled={busy} onclick={() => save(chooseBackupFolder)}>
-          {t(locale, "backupChooseFolder")}
-        </button>
-      {/if}
-      {#if !status.has_usable_sheet}
-        <button onclick={onnewsheet}>{t(locale, "newSheet")}</button>
-      {/if}
-      <button class="quiet" onclick={() => (step = "check")}>
-        {t(locale, "backupCheck")}
-      </button>
-    {:else if problem}
-      <p role="alert">{t(locale, problem)}</p>
-      <button onclick={load}>{t(locale, "tryAgain")}</button>
+      <h2>{t(locale, "backupGoodToKnow")}</h2>
+      <ul>
+        <li>{t(locale, "backupNotIncluded")}</li>
+        <li>{t(locale, "backupSecondSheet")}</li>
+        <li>{t(locale, "backupOldSheet")}</li>
+        <li>{t(locale, "backupOldPersonalSheet")}</li>
+        <li>{t(locale, "backupLostDevices")}</li>
+      </ul>
     {/if}
-    <h2>{t(locale, "backupGoodToKnow")}</h2>
-    <ul>
-      <li>{t(locale, "backupNotIncluded")}</li>
-      <li>{t(locale, "backupSecondSheet")}</li>
-      <li>{t(locale, "backupOldSheet")}</li>
-      <li>{t(locale, "backupLostDevices")}</li>
-    </ul>
-  {/if}
-</PageFrame>
+  </PageFrame>
+{/if}
 
 <style>
   h2 {

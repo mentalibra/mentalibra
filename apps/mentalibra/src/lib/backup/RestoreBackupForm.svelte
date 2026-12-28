@@ -11,12 +11,14 @@
   } from "./backup.ts";
   import BackupPreviewView from "./BackupPreviewView.svelte";
   import OpenBackupForm from "./OpenBackupForm.svelte";
+  import PrivatePartForm from "./PrivatePartForm.svelte";
 
   let { oncancel }: { oncancel: () => void } = $props();
 
   const locale = pickLocale(navigator.language);
   let preview = $state.raw<BackupPreview | null>(null);
   let memberId = $state<string | null>(null);
+  let hasPrivateArea = $state(false);
   let deviceName = $state("");
   let pin = $state("");
   let repeatedPin = $state("");
@@ -28,6 +30,7 @@
   function show(opened: BackupPreview) {
     preview = opened;
     memberId = null;
+    hasPrivateArea = false;
     problem = null;
   }
 
@@ -74,21 +77,30 @@
   <OpenBackupForm onopened={show} {oncancel} />
 {:else}
   <BackupPreviewView {preview} />
+  <fieldset>
+    <legend>{t(locale, "backupWho")}</legend>
+    {#each preview.members as member (member.member_id)}
+      <label>
+        <input
+          type="radio"
+          name="member"
+          value={member.member_id}
+          bind:group={memberId}
+        />
+        {member.name}
+      </label>
+    {/each}
+  </fieldset>
+  {#if memberId !== null}
+    {#if !preview.has_private_part || memberId !== preview.saved_by_member_id}
+      <p>{t(locale, "privatePartMissing")}</p>
+    {:else if hasPrivateArea}
+      <p role="status">{t(locale, "privatePartOpened")}</p>
+    {:else}
+      <PrivatePartForm {memberId} onopened={() => (hasPrivateArea = true)} />
+    {/if}
+  {/if}
   <form onsubmit={restore} novalidate>
-    <fieldset>
-      <legend>{t(locale, "backupWho")}</legend>
-      {#each preview.members as member (member.member_id)}
-        <label>
-          <input
-            type="radio"
-            name="member"
-            value={member.member_id}
-            bind:group={memberId}
-          />
-          {member.name}
-        </label>
-      {/each}
-    </fieldset>
     <p>{t(locale, "backupOthersJoinAgain")}</p>
     <Field
       label={t(locale, "deviceName")}

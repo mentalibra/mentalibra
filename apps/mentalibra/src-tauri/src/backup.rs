@@ -4,10 +4,14 @@
 use std::sync::Arc;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
+use mentalibra_core::household::TestLine;
 use mentalibra_household::{
-    backup_interactors::{BackUpOutcome, BackupInteractors, ChooseFolderOutcome},
+    backup_interactors::{
+        BackUpOutcome, BackupInteractors, ChooseFolderOutcome, CreatePersonalSheetOutcome,
+        VerifyPersonalSheetOutcome,
+    },
     dialog::{BackupStatus, RestoreDraft},
-    restore_interactors::{OpenBackupOutcome, RestoreHouseholdOutcome},
+    restore_interactors::{OpenBackupOutcome, OpenPrivatePartOutcome, RestoreHouseholdOutcome},
 };
 use mentalibra_store::{
     backup::BackupFileProblem, backup_codec::MAX_FILE_BYTES, save_error::SaveError,
@@ -61,6 +65,25 @@ pub fn dismiss_backup_notice(
 }
 
 #[tauri::command(async)]
+pub fn create_personal_sheet(
+    app: AppHandle,
+    interactors: State<'_, SharedInteractors>,
+) -> CreatePersonalSheetOutcome {
+    share_backup(&app, &interactors).create_personal_sheet()
+}
+
+#[tauri::command(async)]
+pub fn verify_personal_sheet(
+    app: AppHandle,
+    interactors: State<'_, SharedInteractors>,
+    line: TestLine,
+) -> Result<VerifyPersonalSheetOutcome, String> {
+    share_backup(&app, &interactors)
+        .verify_personal_sheet(&line)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(async)]
 pub fn open_backup(
     app: AppHandle,
     interactors: State<'_, SharedInteractors>,
@@ -76,6 +99,20 @@ pub fn open_backup(
     Ok(interactors.run(&app, |interactors| {
         interactors.restore.open_backup(&bytes, &lines)
     }))
+}
+
+#[tauri::command(async)]
+pub fn open_private_part(
+    app: AppHandle,
+    interactors: State<'_, SharedInteractors>,
+    former_member_id: String,
+    lines: Vec<String>,
+) -> OpenPrivatePartOutcome {
+    interactors.run(&app, |interactors| {
+        interactors
+            .restore
+            .open_private_part(&former_member_id, &lines)
+    })
 }
 
 #[tauri::command(async)]

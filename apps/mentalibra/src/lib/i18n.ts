@@ -728,7 +728,7 @@ export const messages = {
       "This device could not start waiting. Check the network, or whether another device is already waiting with this sheet.",
     backupTitle: "Backup",
     backupPurpose:
-      "A backup brings your household back if all your devices are lost at once. It is encrypted. Only your recovery sheet opens it.",
+      "A backup brings your household back if all your devices are lost at once. It is encrypted. Your recovery sheet opens what you share.",
     backupNeverSaved: "This device has not made a backup yet.",
     backupLastSaved: "Last backup of this device:",
     backupOthersSaved: "Another device last made one on",
@@ -782,8 +782,7 @@ export const messages = {
       "When this backup was made, devices of your household had removed each other. Restore it only if you are sure that you can trust this device.",
     backupMayBeOutdated:
       "The app cannot tell whether there is a newer backup, or whether this device was removed later.",
-    backupNotIncluded:
-      "Private entries and the vault are not in the backup yet.",
+    backupNotIncluded: "The vault is not in the backup yet.",
     backupGoodToKnow: "Good to know",
     backupSecondSheet:
       "If the sheet and your devices are lost in the same fire, no backup helps. Keep a second copy of the sheet somewhere else, for example with your grandparents.",
@@ -791,6 +790,39 @@ export const messages = {
       "A new recovery sheet only protects new backups. If somebody else may have the old one, delete the old backups yourself, also from the bin of your cloud storage.",
     backupLostDevices:
       "Every device only deletes its own old backups. You can delete those of a lost device yourself.",
+    sheetPerson: "Person",
+    personalSheetTitle: "Private: your personal sheet",
+    personalSheetPurpose:
+      "Your personal sheet opens your private area in the backups. The recovery sheet of your household does not, so nobody else can read it.",
+    createPersonalSheet: "Create personal sheet",
+    newPersonalSheet: "New personal sheet",
+    personalSheetKeepSafe:
+      "Keep this sheet where only you can get it, apart from the recovery sheet. Whoever has it and a backup of your device reads your private entries.",
+    personalSheetTest: "Confirm your personal sheet",
+    personalSheetLocked:
+      "Your private area is locked. Enter the app PIN to go on.",
+    personalSheetElsewhere:
+      "Do you have a personal sheet from another device already? Then open your private area on this device once.",
+    privateNotBackedUp:
+      "Your private area is not in the backup. For that you need a sheet of your own.",
+    privateBackedUp:
+      "Your private area is in the backup. Only your personal sheet {sheet} opens it.",
+    privateBackedUpNext:
+      "Your private area is not in the last backup yet. Open it once on this device, then back up. Only your personal sheet {sheet} opens it.",
+    backupHasPrivatePart:
+      "It also has the private area of {person}. Only their personal sheet opens it.",
+    backupNoPrivatePart: "It has no private area.",
+    backupOldPersonalSheet:
+      "A personal sheet opens only the backups made for it. Keep an old one as long as there are such backups. Your other devices use a new sheet once your private area was open there.",
+    privatePartTitle: "Your private area",
+    privatePartIntro:
+      "Type the five lines of your personal sheet, and your private entries come back too. Without them your private area starts empty, and they cannot be added later.",
+    privatePartOpen: "Open private area",
+    privatePartOpened: "Your private area comes back too.",
+    privatePartOtherSheet:
+      "Your private area does not open with this sheet. Take your personal sheet, not the recovery sheet, and the one that was valid when the backup was made.",
+    privatePartMissing:
+      "Your private area is not in this backup and starts empty. It can only be in backups made by a device of your own.",
     backupNotice:
       "No backup of your household is known from the last two weeks.",
     restoreQuestion:
@@ -1549,7 +1581,7 @@ export const messages = {
       "Dieses Gerät konnte nicht anfangen zu warten. Prüfe das Netz, oder ob schon ein anderes Gerät mit diesem Blatt wartet.",
     backupTitle: "Sicherung",
     backupPurpose:
-      "Eine Sicherung bringt euren Haushalt zurück, wenn alle Geräte auf einmal verloren sind. Sie ist verschlüsselt. Nur euer Notfallblatt öffnet sie.",
+      "Eine Sicherung bringt euren Haushalt zurück, wenn alle Geräte auf einmal verloren sind. Sie ist verschlüsselt. Was ihr teilt, öffnet euer Notfallblatt.",
     backupNeverSaved: "Dieses Gerät hat noch keine Sicherung gemacht.",
     backupLastSaved: "Letzte Sicherung dieses Geräts:",
     backupOthersSaved: "Ein anderes Gerät hat zuletzt gesichert am",
@@ -1604,8 +1636,7 @@ export const messages = {
       "Als diese Sicherung entstand, hatten sich Geräte eures Haushalts gegenseitig entfernt. Stell sie nur wieder her, wenn du sicher bist, dass du diesem Gerät trauen kannst.",
     backupMayBeOutdated:
       "Die App kann nicht erkennen, ob es eine neuere Sicherung gibt oder ob dieses Gerät später entfernt wurde.",
-    backupNotIncluded:
-      "Private Einträge und der Tresor sind noch nicht in der Sicherung.",
+    backupNotIncluded: "Der Tresor ist noch nicht in der Sicherung.",
     backupGoodToKnow: "Gut zu wissen",
     backupSecondSheet:
       "Verbrennen Blatt und Geräte zusammen, hilft keine Sicherung. Bewahrt ein zweites Exemplar des Blatts woanders auf, zum Beispiel bei den Großeltern.",
@@ -1613,6 +1644,39 @@ export const messages = {
       "Ein neues Notfallblatt schützt nur neue Sicherungen. Hat vielleicht jemand anderes das alte, lösche die alten Sicherungen selbst, auch aus dem Papierkorb des Cloudspeichers.",
     backupLostDevices:
       "Jedes Gerät löscht nur seine eigenen alten Sicherungen. Die eines verlorenen Geräts kannst du selbst löschen.",
+    sheetPerson: "Person",
+    personalSheetTitle: "Privat: dein persönliches Blatt",
+    personalSheetPurpose:
+      "Dein persönliches Blatt öffnet deinen privaten Bereich in den Sicherungen. Das Notfallblatt eures Haushalts kann das nicht, so liest ihn niemand sonst.",
+    createPersonalSheet: "Persönliches Blatt erstellen",
+    newPersonalSheet: "Neues persönliches Blatt",
+    personalSheetKeepSafe:
+      "Bewahre dieses Blatt so auf, dass nur du drankommst, und getrennt vom Notfallblatt. Wer es und eine Sicherung deines Geräts hat, liest deine privaten Einträge.",
+    personalSheetTest: "Persönliches Blatt bestätigen",
+    personalSheetLocked:
+      "Dein privater Bereich ist gesperrt. Gib die App-PIN ein, dann geht es weiter.",
+    personalSheetElsewhere:
+      "Hast du schon ein persönliches Blatt von einem anderen Gerät? Dann öffne deinen privaten Bereich einmal auf diesem Gerät.",
+    privateNotBackedUp:
+      "Dein privater Bereich ist nicht in der Sicherung. Dafür brauchst du ein eigenes Blatt.",
+    privateBackedUp:
+      "Dein privater Bereich ist in der Sicherung. Nur dein persönliches Blatt {sheet} öffnet ihn.",
+    privateBackedUpNext:
+      "Dein privater Bereich ist in der letzten Sicherung noch nicht dabei. Öffne ihn einmal auf diesem Gerät und sichere dann. Nur dein persönliches Blatt {sheet} öffnet ihn.",
+    backupHasPrivatePart:
+      "Auch der private Bereich von {person} ist dabei. Nur das eigene persönliche Blatt öffnet ihn.",
+    backupNoPrivatePart: "Ein privater Bereich ist nicht dabei.",
+    backupOldPersonalSheet:
+      "Ein persönliches Blatt öffnet nur die Sicherungen, die dafür entstanden sind. Hebe ein altes auf, solange es solche Sicherungen gibt. Deine anderen Geräte nutzen ein neues Blatt, sobald dort dein privater Bereich einmal offen war.",
+    privatePartTitle: "Dein privater Bereich",
+    privatePartIntro:
+      "Tippe die fünf Zeilen deines persönlichen Blatts ab, dann kommen auch deine privaten Einträge zurück. Ohne sie fängt dein privater Bereich leer an, und später lassen sie sich nicht mehr ergänzen.",
+    privatePartOpen: "Privaten Bereich öffnen",
+    privatePartOpened: "Dein privater Bereich kommt mit zurück.",
+    privatePartOtherSheet:
+      "Dein privater Bereich geht mit diesem Blatt nicht auf. Nimm dein persönliches Blatt, nicht das Notfallblatt, und zwar das, das galt, als die Sicherung entstand.",
+    privatePartMissing:
+      "Dein privater Bereich ist nicht in dieser Sicherung und fängt leer an. Er kann nur in Sicherungen stecken, die ein eigenes Gerät von dir gemacht hat.",
     backupNotice:
       "Aus den letzten zwei Wochen ist keine Sicherung eures Haushalts bekannt.",
     restoreQuestion:
