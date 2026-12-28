@@ -29,6 +29,8 @@ pub struct Event {
     /// The block that tells the others I am busy. Only the event knows of
     /// it, never the other way round.
     pub busy_id: Option<BusyId>,
+    /// What the block says about why. `BusyOnly` without one.
+    pub busy_reason: BusyReason,
     pub created_at: Timestamp,
     /// Set while the event is in the trash.
     pub trashed_at: Option<Timestamp>,
@@ -87,12 +89,44 @@ pub enum EventRule {
     Imported(String),
 }
 
-/// That a member is busy, and nothing about why.
+/// What the others may know of why I am busy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value")]
+pub enum BusyReason {
+    /// Nothing.
+    BusyOnly,
+    Category(BusyCategory),
+    Title,
+}
+
+/// What kind of event keeps somebody busy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BusyCategory {
+    Work,
+    Doctor,
+    Sport,
+    Travel,
+    Meeting,
+    /// Written by a newer app.
+    Unknown,
+}
+
+/// Why a member is busy, as the others see it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", content = "value")]
+pub enum BusyLabel {
+    Category(BusyCategory),
+    /// The title of the event.
+    Text(String),
+}
+
+/// That a member is busy, and why only if they want to tell.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BusyBlock {
     pub busy_id: BusyId,
     pub member_id: MemberId,
     pub time: BusyTime,
+    pub label: Option<BusyLabel>,
 }
 
 /// Days in a row, both ends included.
@@ -124,7 +158,10 @@ pub struct CalendarHours {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CalendarSubject {
     Event(Box<EventOccurrence>),
-    Busy(MemberId),
+    Busy {
+        member_id: MemberId,
+        label: Option<BusyLabel>,
+    },
 }
 
 /// An event on one of its days.
@@ -143,6 +180,7 @@ pub struct EventOccurrence {
 pub struct BusyOccurrence {
     pub member_id: MemberId,
     pub time: SingleBusyTime,
+    pub label: Option<BusyLabel>,
 }
 
 /// When somebody is busy once.
@@ -228,6 +266,7 @@ pub(crate) mod test_data {
             excluded_days: BTreeSet::from([date(2027, 1, 12)]),
             person_ids: BTreeSet::from([MemberId::from_bytes([3; 16])]),
             busy_id: Some(BusyId::from_bytes([9; 16])),
+            busy_reason: BusyReason::BusyOnly,
             created_at: Timestamp { unix_millis: 7 },
             trashed_at: None,
         }

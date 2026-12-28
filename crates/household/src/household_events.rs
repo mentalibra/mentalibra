@@ -243,7 +243,7 @@ mod tests {
 
     use jiff::civil::date;
     use mentalibra_core::{
-        event::{Event, EventSource, EventTime},
+        event::{BusyReason, Event, EventSource, EventTime},
         household::{AreaId, BusyId, Timestamp},
     };
     use mentalibra_store::{area_store::AreaStore, household_file_provider::HouseholdFileProvider};
@@ -293,6 +293,7 @@ mod tests {
                 excluded_days: BTreeSet::new(),
                 person_ids: BTreeSet::new(),
                 busy_id: (visibility == BusyOnly).then_some(BusyId::from_bytes([block; 16])),
+                busy_reason: BusyReason::BusyOnly,
                 created_at: Timestamp { unix_millis: 1 },
                 trashed_at: None,
             },

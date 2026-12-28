@@ -128,7 +128,7 @@ impl JobInteractors {
 #[cfg(test)]
 mod tests {
     use mentalibra_core::{
-        event::{Event, EventSource, EventTime},
+        event::{BusyReason, Event, EventSource, EventTime},
         event_document_mapper::EventDocumentMapper,
         event_draft::{EventEntry, EventVisibility},
         feed::Feed,
@@ -515,6 +515,7 @@ mod tests {
                     excluded_days: std::collections::BTreeSet::new(),
                     person_ids: std::collections::BTreeSet::new(),
                     busy_id: None,
+                    busy_reason: BusyReason::BusyOnly,
                     created_at: Timestamp { unix_millis: 0 },
                     trashed_at: None,
                 },

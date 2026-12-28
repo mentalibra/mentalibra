@@ -218,7 +218,10 @@ mod tests {
     use std::fs;
 
     use jiff::civil::{Date, date, time};
-    use mentalibra_core::{event::EventTime, event_draft::EventVisibility};
+    use mentalibra_core::{
+        event::{BusyCategory, BusyLabel, BusyReason, EventTime},
+        event_draft::EventVisibility,
+    };
 
     use super::*;
     use crate::{
@@ -263,6 +266,7 @@ mod tests {
             rhythm: None,
             person_ids: Vec::new(),
             visibility,
+            busy_reason: BusyReason::BusyOnly,
         }
     }
 
@@ -365,6 +369,7 @@ mod tests {
     #[test]
     fn the_form_of_the_page_is_understood() {
         let typed = r#"{"title":"Gymnastics","place":null,"visibility":"BusyOnly",
+            "busy_reason":{"kind":"Category","value":"Doctor"},
             "person_ids":[],"time":{"kind":"Timed","start":"2027-01-05","start_time":"15:00",
             "end":"2027-01-05","end_time":"16:00","time_zone":"Europe/Berlin"},
             "rhythm":{"rhythm":{"every":1,"unit":"Weeks","weekdays":[2]},"last_date":null}}"#;
@@ -377,6 +382,7 @@ mod tests {
                 end_time: time(16, 0, 0, 0),
                 time_zone: "Europe/Berlin".into(),
             },
+            busy_reason: BusyReason::Category(BusyCategory::Doctor),
             ..weekly(input("Gymnastics", BusyOnly))
         };
         assert_eq!(typed, expected);
@@ -391,6 +397,48 @@ mod tests {
             assert_eq!((fixture.list().0.len(), fixture.list().1), (1, 0));
             assert_eq!(fixture.count_blocks(), blocks);
             assert_eq!(fixture.list().0.len(), usize::from(visibility == Shared));
+        }
+    }
+
+    impl Fixture {
+        /// What the family area says about why I am busy.
+        fn list_labels(&self) -> Vec<Option<BusyLabel>> {
+            let blocks = self.calendar.events.list_busy_blocks().into_iter();
+            blocks.map(|block| block.label).collect()
+        }
+    }
+
+    #[test]
+    fn the_others_see_the_chosen_reason_and_every_later_one() {
+        let doctor = BusyReason::Category(BusyCategory::Doctor);
+        let with = |title: &str, visibility, busy_reason| EventInput {
+            busy_reason,
+            ..input(title, visibility)
+        };
+        let title = |title: &str| vec![Some(BusyLabel::Text(title.into()))];
+        let fixture = founded();
+        fixture.create(with("Teeth", BusyOnly, doctor));
+        let expected = Some(BusyLabel::Category(BusyCategory::Doctor));
+        assert_eq!(fixture.list_labels(), [expected]);
+        for (after, labels) in [
+            (with("Teeth", BusyOnly, BusyReason::Title), title("Teeth")),
+            (with("Braces", BusyOnly, BusyReason::Title), title("Braces")),
+            (with("Braces", BusyOnly, BusyReason::BusyOnly), vec![None]),
+            (with("Teeth", Private, BusyReason::Title), vec![]),
+            (with("Teeth", BusyOnly, BusyReason::BusyOnly), vec![None]),
+            (with("Teeth", Shared, BusyReason::Title), vec![]),
+        ] {
+            let event = fixture.list().0.remove(0);
+            let is_busy = after.visibility == BusyOnly;
+            assert_eq!(fixture.edit(&event, after.clone()), EditEventOutcome::Saved);
+            assert_eq!(fixture.list_labels(), labels);
+            let shown = fixture.list().0.remove(0).draft.busy_reason;
+            let expected = if is_busy {
+                after.busy_reason
+            } else {
+                BusyReason::BusyOnly
+            };
+            assert_eq!(shown, expected);
         }
     }
 

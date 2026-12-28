@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
-    event::{Event, EventContent, EventSource},
+    event::{BusyReason, Event, EventContent, EventSource},
     event_draft::{EventEntry, EventVisibility},
     feed::{ImportBatch, ImportedEvent},
     household::{EventId, Timestamp},
@@ -71,6 +71,7 @@ fn create(
         excluded_days: content.excluded_days,
         person_ids: person_ids.clone(),
         busy_id: None,
+        busy_reason: BusyReason::BusyOnly,
         created_at,
         trashed_at: None,
     }

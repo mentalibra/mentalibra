@@ -8,9 +8,10 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
     area_schema as schema,
+    busy_reason_codec::BusyReasonCodec,
     document_fields::values,
     entry_fields::{EntryFields, Fields},
-    event::{Event, EventContent, EventRecurrence, EventSource, EventTime},
+    event::{BusyReason, Event, EventContent, EventRecurrence, EventSource, EventTime},
     event_draft::{EventEntry, EventVisibility},
     event_time_codec::{EventTimeCodec, from_json, to_json},
     household::{AreaDocument, BusyId, EventId, FeedId, MemberId, Timestamp},
@@ -69,6 +70,19 @@ impl EventDocumentMapper {
             };
             changes.push((schema::VISIBILITY.into(), visibility));
         }
+        // The family area never gets it either.
+        let is_busy = entry.visibility == EventVisibility::BusyOnly;
+        let reason = if is_busy {
+            entry.event.busy_reason
+        } else {
+            BusyReason::BusyOnly
+        };
+        if stored_reason(&area, entry.event.event_id) != reason {
+            // Written even if it tells nothing: another own device may choose
+            // more at the same time.
+            let reason = BusyReasonCodec::encode_reason(reason);
+            changes.push((schema::BUSY_REASON.into(), Some(reason.into())));
+        }
         EntryFields::write(&mut area.document, &prefix, changes);
         area
     }
@@ -101,7 +115,11 @@ impl EventDocumentMapper {
                 stored_visibility(area, event_id).unwrap_or(EventVisibility::Private)
             }
         };
-        decode(&fields, event_id, visibility)
+        let mut entry = decode(&fields, event_id, visibility)?;
+        if entry.event.busy_id.is_some() {
+            entry.event.busy_reason = stored_reason(area, event_id);
+        }
+        Some(entry)
     }
 }
 
@@ -123,6 +141,21 @@ fn stored_visibility(area: &AreaDocument, event_id: EventId) -> Option<EventVisi
         })
 }
 
+/// The least, if two own devices chose at the same time.
+fn stored_reason(area: &AreaDocument, event_id: EventId) -> BusyReason {
+    let key = format!("{}{}", schema::event_prefix(event_id), schema::BUSY_REASON);
+    values(&area.document, &ROOT, &key)
+        .map(|(value, _)| BusyReasonCodec::decode_reason(value.as_str().unwrap_or_default()))
+        .reduce(|one, other| {
+            if one == other {
+                one
+            } else {
+                BusyReason::BusyOnly
+            }
+        })
+        .unwrap_or(BusyReason::BusyOnly)
+}
+
 fn decode(fields: &Fields, event_id: EventId, visibility: EventVisibility) -> Option<EventEntry> {
     let stored = fields.get(schema::SERVER_VERSION);
     if let Some((source, content)) = stored.and_then(decode_server_version) {
@@ -138,6 +171,7 @@ fn decode(fields: &Fields, event_id: EventId, visibility: EventVisibility) -> Op
                 excluded_days: content.excluded_days,
                 person_ids: persons_in(fields),
                 busy_id: None,
+                busy_reason: BusyReason::BusyOnly,
                 created_at: created_at_in(fields).unwrap_or(Timestamp { unix_millis: 0 }),
                 trashed_at: None,
             },
@@ -157,6 +191,7 @@ fn decode(fields: &Fields, event_id: EventId, visibility: EventVisibility) -> Op
             excluded_days: excluded_days_in(fields),
             person_ids: persons_in(fields),
             busy_id,
+            busy_reason: BusyReason::BusyOnly,
             created_at: created_at_in(fields)?,
             trashed_at: trashed_at_in(fields),
         },
@@ -315,7 +350,11 @@ mod tests {
     use jiff::civil::date;
 
     use super::*;
-    use crate::{event::test_data::*, feed::test_data::FEED_ID, household::AreaId};
+    use crate::{
+        event::{BusyCategory, test_data::*},
+        feed::test_data::FEED_ID,
+        household::AreaId,
+    };
 
     fn area() -> AreaDocument {
         AreaDocument {
@@ -472,9 +511,61 @@ mod tests {
         assert_eq!(area.document.get_heads(), heads);
     }
 
+    fn with_reason(busy_reason: BusyReason) -> EventEntry {
+        let event = Event {
+            busy_reason,
+            ..full_event()
+        };
+        entry(event, EventVisibility::BusyOnly)
+    }
+
+    #[test]
+    fn a_reason_comes_back_and_is_gone_with_the_block() {
+        let sport = BusyReason::Category(BusyCategory::Sport);
+        let mut area = area();
+        for reason in [sport, BusyReason::Title, BusyReason::BusyOnly, sport] {
+            area = EventDocumentMapper::write(area, &with_reason(reason));
+            assert_eq!(list(&area), [with_reason(reason)]);
+        }
+        let private = entry(with_reason(sport).event, EventVisibility::Private);
+        area = EventDocumentMapper::write(area, &private);
+        assert_eq!(list(&area)[0].event.busy_reason, BusyReason::BusyOnly);
+        let visible = [(schema::VISIBILITY.to_owned(), Some(BUSY_ONLY.into()))];
+        let prefix = schema::event_prefix(full_event().event_id);
+        EntryFields::write(&mut area.document, &prefix, visible);
+        assert_eq!(list(&area)[0].event.busy_reason, BusyReason::BusyOnly);
+    }
+
+    /// Two own devices choose without knowing of each other.
+    #[test]
+    fn the_others_see_nothing_of_a_reason_that_is_in_doubt() {
+        let sport = BusyReason::Category(BusyCategory::Sport);
+        let merge = |[first, second]: [BusyReason; 2]| {
+            let mut one = EventDocumentMapper::write(area(), &with_reason(BusyReason::Title));
+            one.document.commit();
+            let other = AreaDocument {
+                document: one.document.fork(),
+                ..one
+            };
+            let mut one = EventDocumentMapper::write(one, &with_reason(first));
+            let mut other = EventDocumentMapper::write(other, &with_reason(second));
+            one.document.merge(&mut other.document).unwrap();
+            list(&one).remove(0).event.busy_reason
+        };
+        assert_eq!(merge([sport, BusyReason::BusyOnly]), BusyReason::BusyOnly);
+        assert_eq!(merge([BusyReason::BusyOnly, sport]), BusyReason::BusyOnly);
+        assert_eq!(merge([sport, sport]), sport);
+        // Whoever chose nothing new does not stand in the way.
+        assert_eq!(merge([BusyReason::Title, sport]), sport);
+    }
+
     #[test]
     fn the_family_area_never_has_a_block_of_an_event() {
-        let shared = entry(full_event(), EventVisibility::Shared);
+        let event = Event {
+            busy_reason: BusyReason::Title,
+            ..full_event()
+        };
+        let shared = entry(event, EventVisibility::Shared);
         let mut area = EventDocumentMapper::write(area(), &shared);
         let expected = entry(
             Event {

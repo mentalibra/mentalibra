@@ -13,6 +13,7 @@ pub mod backup_status_entries;
 pub mod busy_block_document_mapper;
 pub mod busy_block_factory;
 pub mod busy_blocks;
+mod busy_reason_codec;
 pub mod calendar_entries;
 pub mod completion_factory;
 pub mod completion_rules;

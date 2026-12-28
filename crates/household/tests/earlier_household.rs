@@ -9,7 +9,10 @@ use std::{fs, path::Path};
 
 use jiff::civil::date;
 use mentalibra_core::{
-    event::EventTime, event_draft::EventVisibility, household::HouseholdDraft, list::ListKind,
+    event::{BusyReason, EventTime},
+    event_draft::EventVisibility,
+    household::HouseholdDraft,
+    list::ListKind,
     visibility::Visibility,
 };
 use mentalibra_household::{
@@ -173,6 +176,7 @@ fn write_household() {
         rhythm: None,
         person_ids: Vec::new(),
         visibility: EventVisibility::Shared,
+        busy_reason: BusyReason::BusyOnly,
     };
     app.calendar.create_event(event).unwrap();
     check_household(launch_app(&folder));

@@ -1,28 +1,24 @@
 <script lang="ts">
   import { pickLocale, t } from "#lib/i18n.ts";
-  import { hoursText, type CalendarRow } from "./calendar.ts";
+  import {
+    busyText,
+    hoursText,
+    type BusySummary,
+    type CalendarRow,
+  } from "./calendar.ts";
 
   type Props = {
     row: Pick<CalendarRow, "start" | "end">;
-    /** Missing if the person does not belong to the household any more. */
-    name: string | null;
-    isMe: boolean;
+    busy: BusySummary;
   };
 
-  let { row, name, isMe }: Props = $props();
+  let { row, busy }: Props = $props();
 
   const locale = pickLocale(navigator.language);
 </script>
 
 <p>
-  <strong>
-    {isMe
-      ? t(locale, "busyMe")
-      : t(locale, "busyPerson").replace(
-          "{name}",
-          () => name ?? t(locale, "somebody"),
-        )}
-  </strong>
+  <strong>{busyText(locale, busy)}</strong>
   <span>{hoursText(locale, row) || t(locale, "wholeDay")}</span>
 </p>
 

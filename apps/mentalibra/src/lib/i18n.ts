@@ -199,7 +199,8 @@ export const messages = {
     eventShared: "Everything",
     eventSharedHint: "Everybody in the household sees and can change it.",
     eventBusyOnly: "Only that I am busy",
-    eventBusyOnlyHint: "They see your name and when, but not what it is.",
+    eventBusyOnlyHint:
+      "They see your name and when, and only the reason you choose.",
     eventPrivate: "Nothing",
     eventPrivateHint: "Only you see it, with your app PIN.",
     eventWasShared:
@@ -213,8 +214,20 @@ export const messages = {
     seriesDeleted:
       "“{title}” is in the trash with all of its days. To only end it, bring it back and enter a last day.",
     wholeDay: "all day",
-    busyOnlyMark: "others see “busy”",
+    busyOnlyMark: "others see “{reason}”",
     busyShort: "busy",
+    busyReason: "What do they see as the reason?",
+    busyNoReason: "None, only “busy”",
+    busyWork: "Work",
+    busyDoctor: "Doctor",
+    busySport: "Sport",
+    busyTravel: "Travelling",
+    busyMeeting: "Meeting up",
+    busyTitle: "The title",
+    busyOther: "Another reason",
+    busyTitleHint:
+      "Everybody in the household sees the title. It also stays in the history of their devices.",
+    you: "You",
     busyMe: "You are busy",
     busyPerson: "{name} is busy",
     somebody: "Somebody",
@@ -1053,7 +1066,7 @@ export const messages = {
     eventSharedHint: "Alle im Haushalt sehen ihn und können ihn ändern.",
     eventBusyOnly: "Nur dass ich belegt bin",
     eventBusyOnlyHint:
-      "Sie sehen deinen Namen und wann, aber nicht, was es ist.",
+      "Sie sehen deinen Namen und wann, und nur den Grund, den du wählst.",
     eventPrivate: "Nichts",
     eventPrivateHint: "Nur du siehst ihn, mit deiner App-PIN.",
     eventWasShared:
@@ -1067,8 +1080,20 @@ export const messages = {
     seriesDeleted:
       "„{title}“ liegt mit allen Tagen im Papierkorb. Soll er nur enden, hole ihn zurück und trage einen letzten Tag ein.",
     wholeDay: "ganztägig",
-    busyOnlyMark: "andere sehen „belegt“",
+    busyOnlyMark: "andere sehen „{reason}“",
     busyShort: "belegt",
+    busyReason: "Was sehen sie als Grund?",
+    busyNoReason: "Keinen, nur „belegt“",
+    busyWork: "Arbeit",
+    busyDoctor: "Arzttermin",
+    busySport: "Sport",
+    busyTravel: "Unterwegs",
+    busyMeeting: "Treffen",
+    busyTitle: "Der Titel",
+    busyOther: "Ein anderer Grund",
+    busyTitleHint:
+      "Alle im Haushalt sehen den Titel. Er bleibt auch in der Vorgeschichte auf ihren Geräten.",
+    you: "Du",
     busyMe: "Du bist belegt",
     busyPerson: "{name} ist belegt",
     somebody: "Jemand",

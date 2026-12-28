@@ -50,7 +50,7 @@ fn is_private(entry: &CalendarEntry) -> bool {
         CalendarSubject::Event(occurrence) => {
             occurrence.entry.visibility != EventVisibility::Shared
         }
-        CalendarSubject::Busy(_) => false,
+        CalendarSubject::Busy { .. } => false,
     }
 }
 
@@ -145,7 +145,10 @@ mod tests {
         };
         let yesterday = TODAY.yesterday().unwrap();
         let mut busy = event("Busy", TODAY, hours);
-        busy.subject = CalendarSubject::Busy(ME);
+        busy.subject = CalendarSubject::Busy {
+            member_id: ME,
+            label: None,
+        };
         let mut items = ScheduledItems {
             entries: vec![
                 event("Shared", TODAY, hours),

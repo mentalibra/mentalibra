@@ -28,6 +28,7 @@ impl EventFactory {
             event: Event {
                 event_id,
                 source: EventSource::Mentalibra,
+                busy_reason: draft.busy_reason,
                 title: draft.title,
                 place: draft.place,
                 time,
@@ -49,7 +50,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        event::test_data::*,
+        event::{BusyReason, test_data::*},
         event_draft::EventRhythmDraft,
         household::{MemberId, Timestamp},
         task::Rhythm,
@@ -80,6 +81,7 @@ mod tests {
                 }),
                 person_ids: BTreeSet::from([MemberId::from_bytes([3; 16])]),
                 visibility,
+                busy_reason: BusyReason::Title,
             };
             EventFactory::create(draft, event_id, busy_id, &local_time)
         };
@@ -93,6 +95,7 @@ mod tests {
                 event: Event {
                     excluded_days: BTreeSet::new(),
                     busy_id: is_busy.then_some(busy_id),
+                    busy_reason: BusyReason::Title,
                     ..full_event()
                 },
                 visibility,

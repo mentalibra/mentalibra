@@ -3,6 +3,7 @@
   import { weekdayNames } from "#lib/tasks/rhythm.ts";
   import {
     formatDay,
+    labelText,
     titleOf,
     type CalendarRow,
     type CalendarSummary,
@@ -24,7 +25,7 @@
   const nameOf = ({ subject }: CalendarRow) =>
     subject.kind === "Event"
       ? titleOf(locale, subject.value)
-      : t(locale, "busyShort");
+      : labelText(locale, subject.value.label);
 
   /** What there is to do comes first. */
   const inOrder = (rows: CalendarRow[]) => [

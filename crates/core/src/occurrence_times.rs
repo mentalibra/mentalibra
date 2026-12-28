@@ -48,11 +48,18 @@ impl OccurrenceTimes {
     pub fn list_busy_blocks(blocks: Vec<BusyBlock>, days: DateRange) -> Vec<BusyOccurrence> {
         let mut occurrences = Vec::new();
         for BusyBlock {
-            member_id, time, ..
+            member_id,
+            time,
+            label,
+            ..
         } in blocks
         {
             let times = list_busy_times(time, days).into_iter();
-            occurrences.extend(times.map(|time| BusyOccurrence { member_id, time }));
+            occurrences.extend(times.map(|time| BusyOccurrence {
+                member_id,
+                time,
+                label: label.clone(),
+            }));
         }
         occurrences
     }
@@ -143,7 +150,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        event::{Event, test_data::*},
+        event::{BusyLabel, Event, test_data::*},
         event_draft::EventVisibility,
         household::{BusyId, MemberId, Timestamp},
         task::Rhythm,
@@ -214,11 +221,13 @@ mod tests {
             busy_id: BusyId::from_bytes([1; 16]),
             member_id: MemberId::from_bytes([2; 16]),
             time,
+            label: Some(BusyLabel::Text("Judo".into())),
         };
         let found = OccurrenceTimes::list_busy_blocks(vec![block], range).into_iter();
         found
             .map(|found| {
                 assert_eq!(found.member_id, MemberId::from_bytes([2; 16]));
+                assert_eq!(found.label, Some(BusyLabel::Text("Judo".into())));
                 found.time
             })
             .collect()

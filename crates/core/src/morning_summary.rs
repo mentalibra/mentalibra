@@ -173,7 +173,10 @@ mod tests {
             entry.event.person_ids.insert(PARTNER);
         });
         let mut busy = event("Busy", TODAY, None);
-        busy.subject = CalendarSubject::Busy(PARTNER);
+        busy.subject = CalendarSubject::Busy {
+            member_id: PARTNER,
+            label: None,
+        };
         let mut sources = ReminderSources {
             occurrences: vec![
                 nobodys,

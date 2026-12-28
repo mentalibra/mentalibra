@@ -1,7 +1,9 @@
 //! Creating the block that says somebody is busy.
 
 use crate::{
-    event::{BusyBlock, BusyTime, Event, EventRecurrence, EventRule, EventTime},
+    event::{
+        BusyBlock, BusyLabel, BusyReason, BusyTime, Event, EventRecurrence, EventRule, EventTime,
+    },
     event_draft::{EventEntry, EventVisibility},
     household::MemberId,
     task::DueTime,
@@ -24,7 +26,16 @@ impl BusyBlockFactory {
             busy_id: event.busy_id?,
             member_id: me,
             time: create_time(event),
+            label: create_label(event),
         })
+    }
+}
+
+fn create_label(event: &Event) -> Option<BusyLabel> {
+    match event.busy_reason {
+        BusyReason::BusyOnly => None,
+        BusyReason::Category(category) => Some(BusyLabel::Category(category)),
+        BusyReason::Title => Some(BusyLabel::Text(event.title.clone())),
     }
 }
 
@@ -87,7 +98,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        event::test_data::*,
+        event::{BusyCategory, test_data::*},
         household::{EventId, Timestamp},
     };
 
@@ -132,6 +143,26 @@ mod tests {
             });
             assert!(one.is_some());
             assert_eq!(one, other);
+        }
+    }
+
+    #[test]
+    fn only_the_chosen_reason_is_told() {
+        let doctor = BusyReason::Category(BusyCategory::Doctor);
+        for (busy_reason, expected) in [
+            (BusyReason::BusyOnly, None),
+            (doctor, Some(BusyLabel::Category(BusyCategory::Doctor))),
+            (
+                BusyReason::Title,
+                Some(BusyLabel::Text("Gymnastics".into())),
+            ),
+        ] {
+            let event = Event {
+                busy_reason,
+                ..full_event()
+            };
+            let block = create(&event, EventVisibility::BusyOnly).unwrap();
+            assert_eq!(block.label, expected);
         }
     }
 

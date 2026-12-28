@@ -217,7 +217,7 @@ mod tests {
     use jiff::civil::date;
     use mentalibra_core::{
         device_log::Ownership,
-        event::EventTime,
+        event::{BusyReason, EventTime},
         event_draft::EventVisibility,
         household::{Area, Member},
         log_identifiers::LogIdentifiers,
@@ -307,6 +307,7 @@ mod tests {
             rhythm: None,
             person_ids: vec![alex, robin],
             visibility: EventVisibility::Shared,
+            busy_reason: BusyReason::BusyOnly,
         };
         calendar(&app.device, &app.session)
             .create_event(event)
