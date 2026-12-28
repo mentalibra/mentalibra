@@ -2,9 +2,7 @@
 
 use std::path::Path;
 
-use mentalibra_household::backup_folder_provider::{
-    BackupFolderProvider, DiskFolderProvider, FolderPicker,
-};
+use mentalibra_household::backup_folder_provider::{BackupFolderProvider, FolderPicker};
 use mentalibra_store::backup::BackupFolder;
 
 /// So far only Windows and Android have a dialog here.
@@ -45,7 +43,7 @@ impl FolderPicker for SystemFolderDialog {
 /// app keeps the household.
 #[cfg(not(target_os = "android"))]
 pub const fn folder_provider(_household_folder: &Path) -> impl BackupFolderProvider + 'static {
-    DiskFolderProvider
+    mentalibra_household::backup_folder_provider::DiskFolderProvider
 }
 
 /// The same for Android, where no such folder has a path.
