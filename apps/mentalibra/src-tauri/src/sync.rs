@@ -423,6 +423,16 @@ pub fn find_window() -> Option<WebviewWindow> {
     PAGES.get()?.get_webview_window("main")
 }
 
+/// Brings the window to the front, also if it is minimized.
+#[cfg(windows)]
+pub fn show_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
 /// For whoever clicked on a reminder. Without a page the app starts there.
 #[cfg(any(windows, target_os = "android"))]
 pub fn open_today() {
@@ -430,11 +440,7 @@ pub fn open_today() {
         return;
     };
     #[cfg(windows)]
-    if let Some(window) = find_window() {
-        let _ = window.unminimize();
-        let _ = window.show();
-        let _ = window.set_focus();
-    }
+    show_window(app);
     let _ = app.emit("reminder-opened", ());
 }
 

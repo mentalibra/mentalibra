@@ -54,6 +54,8 @@ sys-locale = "0.3"
 # The version that the notification plugin of Tauri uses.
 tauri-winrt-notification = "0.8"
 windows-sys = { version = "0.61", features = ["Win32_System_Power"] }
+# Hands a second start over to the app that runs already.
+tauri-plugin-single-instance = "2.5"
 # Asks for the folder of the backups with the dialog of Windows.
 rfd = { version = "0.18", default-features = false }
 

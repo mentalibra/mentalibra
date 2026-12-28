@@ -63,7 +63,14 @@ pub fn run() {
     // Before anything reads a household, so that nothing is interrupted.
     #[cfg(windows)]
     update_system::finish_at_start();
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // The first plugin: a second start ends here, before it opens a household.
+    // Two apps would overwrite each other's files.
+    #[cfg(windows)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
+        sync::show_window(app);
+    }));
+    builder
         // Local notifications: AlarmManager on Android (no Google services),
         // toast notifications on Windows. Spike #3.
         .plugin(tauri_plugin_notification::init())
