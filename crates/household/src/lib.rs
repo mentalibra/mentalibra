@@ -5,6 +5,7 @@ mod approved_join_mapping;
 pub mod area_access_interactors;
 pub mod area_changes;
 pub mod area_selection;
+pub mod autostart_provider;
 pub mod background_area;
 pub mod backup_content_factory;
 mod backup_file_name_codec;

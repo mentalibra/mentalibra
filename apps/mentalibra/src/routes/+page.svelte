@@ -33,6 +33,7 @@
   import ListsPage from "#lib/lists/ListsPage.svelte";
   import type { ListKey } from "#lib/lists/lists.ts";
   import BackgroundPage from "#lib/settings/BackgroundPage.svelte";
+  import { onWindowHidden, tellAboutTray } from "#lib/settings/autostart.ts";
   import { onReminderOpened } from "#lib/settings/settings.ts";
   import SettingsPage from "#lib/settings/SettingsPage.svelte";
   import { pageAfterSetup } from "#lib/settings/wake.ts";
@@ -104,8 +105,15 @@
     const events = ["pointerdown", "keydown"] as const;
     for (const name of events) window.addEventListener(name, activity);
     document.addEventListener("visibilitychange", onVisibility);
+    // Windows may not count a hidden window as hidden.
+    const listening = onWindowHidden(() => {
+      vaultAutoLock.hidden();
+      privateAutoLock.hidden();
+      tellAboutTray().catch(() => {});
+    });
     activity();
     return () => {
+      void listening.then((stop) => stop());
       for (const name of events) {
         window.removeEventListener(name, activity);
       }

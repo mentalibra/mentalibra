@@ -138,6 +138,9 @@ jobs:
         with:
           cache-key: windows
       - run: pnpm tauri build --debug --bundles nsis
+      - name: Start and close the app
+        shell: pwsh
+        run: ./scripts/check-windows-start.ps1 target/debug/mentalibra.exe
       - uses: actions/upload-artifact@v7
         with:
           name: mentalibra-windows-debug

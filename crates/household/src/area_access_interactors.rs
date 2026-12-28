@@ -29,8 +29,6 @@ impl AreaAccessInteractors {
     /// Closes a private area that an earlier request reopened while we waited.
     /// The caller has waited for that request to finish.
     pub fn finish_private_area_lock(&self) {
-        if self.session.is_private_area_open() {
-            self.lock_private_area();
-        }
+        self.session.close_private_area_again();
     }
 }

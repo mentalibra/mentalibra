@@ -30,6 +30,7 @@ use tauri::{AppHandle, Manager};
 
 use crate::{
     android_context::with_context,
+    autostart_system::AutostartSystem,
     pairing::pairing_listeners,
     sync::{SyncedHousehold, announce_to_pages},
 };
@@ -143,6 +144,7 @@ impl Interactors {
                 household.reminder_store.clone(),
                 household.reminder_system.clone(),
                 household.reminder_system.clone(),
+                Arc::new(AutostartSystem::new(app.clone())),
             ),
             wake: household.wake.clone(),
             synced: household,

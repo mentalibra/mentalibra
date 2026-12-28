@@ -93,12 +93,16 @@ impl OpenConnections {
         connections.push((endpoint_key, connection.weak_handle()));
     }
 
-    fn close(&self, endpoint_key: &[u8; 32]) {
+    /// Returns whether one was still in use.
+    fn close(&self, endpoint_key: &[u8; 32]) -> bool {
+        let mut was_open = false;
         for (key, connection) in self.connections().iter() {
             if let Some(connection) = connection.upgrade().filter(|_| key == endpoint_key) {
+                was_open |= connection.close_reason().is_none();
                 connection.close(0u32.into(), b"");
             }
         }
+        was_open
     }
 
     fn connections(&self) -> MutexGuard<'_, Vec<OpenConnection>> {
@@ -218,8 +222,9 @@ impl SyncPeerProvider {
     }
 
     /// Ends every connection to this device at once, whatever is on its way.
-    pub fn disconnect(&self, endpoint_key: &[u8; 32]) {
-        self.open_connections.close(endpoint_key);
+    /// Returns whether there was one.
+    pub fn disconnect(&self, endpoint_key: &[u8; 32]) -> bool {
+        self.open_connections.close(endpoint_key)
     }
 
     /// Exchanges the device logs. Both sides do so before anything else.
@@ -800,15 +805,15 @@ mod tests {
     #[test]
     fn disconnecting_ends_connections_with_this_device_only() {
         let [(caller, connection), (host, called)] = connected();
-        caller.disconnect(&public_key(&draw_secret()));
+        assert!(!caller.disconnect(&public_key(&draw_secret())));
         let caller_key = called.endpoint_key;
-        host.disconnect(&public_key(&draw_secret()));
+        assert!(!host.disconnect(&public_key(&draw_secret())));
         assert!(connection.connection.close_reason().is_none());
         assert!(called.connection.close_reason().is_none());
 
         // The other side gets no answer while this one waits for it.
         let waiting = thread::spawn(move || caller.exchange_entries(&connection, Vec::new()));
-        host.disconnect(&caller_key);
+        assert!(host.disconnect(&caller_key));
         assert!(called.connection.close_reason().is_some());
         assert!(!waiting.join().unwrap().is_complete);
     }
@@ -816,7 +821,8 @@ mod tests {
     #[test]
     fn calls_of_this_device_can_be_ended_too() {
         let [(caller, connection), (_host, _called)] = connected();
-        caller.disconnect(&connection.endpoint_key);
+        assert!(caller.disconnect(&connection.endpoint_key));
+        assert!(!caller.disconnect(&connection.endpoint_key), "it has ended");
         assert!(connection.connection.close_reason().is_some());
     }
 

@@ -82,6 +82,12 @@ pub struct KnownDevices {
 /// Called whenever this device learned something about the devices.
 pub type AccessListener = Arc<dyn Fn(&HouseholdAccess) + Send + Sync>;
 
+/// Called with the session, and with whether the private area is open now,
+/// right after it was opened or closed. Unlocking the app does not count.
+/// Whoever opens or closes it waits for the listener, which must neither do so
+/// itself nor save anything.
+pub type PrivateAreaListener = Arc<dyn Fn(&Session, bool) + Send + Sync>;
+
 /// Holds the keyring and, once unlocked, the open household. Clones share the
 /// same household, so that all interactions see each other's changes.
 #[derive(Clone, Default)]
@@ -89,6 +95,8 @@ pub struct Session {
     state: Arc<Mutex<SessionState>>,
     saving: Arc<Mutex<()>>,
     access_listener: Arc<Mutex<Option<AccessListener>>>,
+    private_area_listener: Arc<Mutex<Option<PrivateAreaListener>>>,
+    switching: Arc<Mutex<()>>,
 }
 
 impl fmt::Debug for Session {
@@ -129,6 +137,17 @@ impl SessionState {
         self.open_vault = None;
     }
 
+    fn forget_private_area(&mut self) {
+        self.forget_vault();
+        if let State::Open(open) = &mut self.household {
+            let kept = keys_without_pin(&open.keyring);
+            let is_kept = |area_id| kept.iter().any(|key| key.area_id == area_id);
+            // Dropping a key overwrites its secret.
+            open.area_keys.retain(|key| is_kept(key.area_id));
+            open.documents.retain(|document| is_kept(document.area_id));
+        }
+    }
+
     fn documents(&mut self) -> &mut [AreaDocument] {
         match &mut self.household {
             State::Open(open) => &mut open.documents,
@@ -167,11 +186,12 @@ impl Session {
     /// Keeps the household until the app PIN opens it. The family area is
     /// there for syncing in the meantime, never for the pages.
     pub fn hold_locked_household(&self, keyring: Keyring, family_area: Option<AreaDocument>) {
-        let mut state = self.state();
-        state.forget_vault();
-        state.household = State::Locked(LockedHousehold {
-            keyring,
-            documents: family_area.into_iter().collect(),
+        self.switch_private_area(|state| {
+            state.forget_vault();
+            state.household = State::Locked(LockedHousehold {
+                keyring,
+                documents: family_area.into_iter().collect(),
+            });
         });
     }
 
@@ -203,6 +223,11 @@ impl Session {
         *self.access_listener() = Some(listener);
     }
 
+    /// Replaces an earlier listener.
+    pub fn listen_for_private_area(&self, listener: PrivateAreaListener) {
+        *self.private_area_listener() = Some(listener);
+    }
+
     /// # Panics
     /// If no household is held yet.
     pub fn read_known_devices(&self) -> KnownDevices {
@@ -212,6 +237,8 @@ impl Session {
 
     /// Opens the household. A background area that is held already stays.
     pub fn open_session(&self, mut household: OpenHousehold) {
+        // Whatever closing the area still ends must not hit what starts now.
+        let _switching = self.wait_for_switching();
         let mut state = self.state();
         state.forget_vault();
         if let Some(keys) = &household.keyring.background {
@@ -303,14 +330,15 @@ impl Session {
     /// # Panics
     /// If the household is still locked.
     pub fn open_private_area(&self, area: KeyedArea) {
-        let mut state = self.state();
-        let open = open_household(&mut state.household);
-        let area_id = area.key.area_id;
-        open.area_keys.retain(|key| key.area_id != area_id);
-        open.documents
-            .retain(|document| document.area_id != area_id);
-        open.area_keys.push(area.key);
-        open.documents.push(area.document);
+        self.switch_private_area(|state| {
+            let open = open_household(&mut state.household);
+            let area_id = area.key.area_id;
+            open.area_keys.retain(|key| key.area_id != area_id);
+            open.documents
+                .retain(|document| document.area_id != area_id);
+            open.area_keys.push(area.key);
+            open.documents.push(area.document);
+        });
     }
 
     /// Keeps the background area, locked or open, in place of the one held
@@ -361,14 +389,32 @@ impl Session {
     /// Drops every area that needs the app PIN, keys included. Does nothing
     /// while the household is locked.
     pub fn forget_private_area(&self) {
+        self.switch_private_area(SessionState::forget_private_area);
+    }
+
+    /// The same, but nothing happens if the area is closed already. Waits for
+    /// whoever is just closing it.
+    pub fn close_private_area_again(&self) {
+        self.switch_private_area(|state| {
+            if state.is_private_area_open() {
+                state.forget_private_area();
+            }
+        });
+    }
+
+    /// Tells the listener if the change opened or closed the private area,
+    /// once the session can be used again. One switch after the other: whoever
+    /// finds the area closed may rely on what the listener does about it.
+    fn switch_private_area(&self, change: impl FnOnce(&mut SessionState)) {
+        let _switching = self.wait_for_switching();
         let mut state = self.state();
-        state.forget_vault();
-        if let State::Open(open) = &mut state.household {
-            let kept = keys_without_pin(&open.keyring);
-            let is_kept = |area_id| kept.iter().any(|key| key.area_id == area_id);
-            // Dropping a key overwrites its secret.
-            open.area_keys.retain(|key| is_kept(key.area_id));
-            open.documents.retain(|document| is_kept(document.area_id));
+        let was_open = state.is_private_area_open();
+        change(&mut state);
+        let is_open = state.is_private_area_open();
+        drop(state);
+        let listener = self.private_area_listener().clone();
+        if let Some(listener) = listener.filter(|_| is_open != was_open) {
+            listener(self, is_open);
         }
     }
 
@@ -441,8 +487,19 @@ impl Session {
         matches!(self.state().household, State::Open(_))
     }
 
+    fn wait_for_switching(&self) -> MutexGuard<'_, ()> {
+        self.switching
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn access_listener(&self) -> MutexGuard<'_, Option<AccessListener>> {
         let listener = self.access_listener.lock();
+        listener.unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn private_area_listener(&self) -> MutexGuard<'_, Option<PrivateAreaListener>> {
+        let listener = self.private_area_listener.lock();
         listener.unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -490,6 +547,8 @@ fn open_household(state: &mut State) -> &mut OpenHousehold {
 
 #[cfg(test)]
 mod tests {
+    use std::{sync::mpsc, thread, time::Duration};
+
     use mentalibra_core::device_log::EntryId;
     use mentalibra_core::{
         area_merge::AreaMerge,
@@ -651,6 +710,64 @@ mod tests {
         let known = known_devices();
         session.clone().install_known_devices(known.clone());
         assert_eq!(*heard.lock().unwrap(), [known.access]);
+    }
+
+    #[test]
+    fn whoever_listens_hears_when_the_private_area_opens_or_closes() {
+        let session = Session::default();
+        let heard = Arc::new(Mutex::new(Vec::<bool>::new()));
+        let hearing = heard.clone();
+        session.listen_for_private_area(Arc::new(move |session, is_open| {
+            // It may read the session.
+            assert_eq!(session.is_private_area_open(), is_open);
+            hearing.lock().unwrap().push(is_open);
+        }));
+        let tell = || std::mem::take(&mut *heard.lock().unwrap());
+
+        session.open_session(open_household());
+        let area = session.read_open_household().into_private_area().unwrap();
+        assert!(tell().is_empty());
+        session.forget_private_area();
+        session.forget_private_area();
+        assert_eq!(tell(), [false]);
+        session.open_private_area(area);
+        let again = session.read_open_household().into_private_area().unwrap();
+        session.open_private_area(again);
+        assert_eq!(tell(), [true]);
+        let keyring = session.read_locked_keyring();
+        session.hold_locked_household(keyring, None);
+        assert_eq!(tell(), [false]);
+    }
+
+    #[test]
+    fn nobody_finds_the_private_area_closed_before_the_listener_is_done() {
+        let session = Session::default();
+        session.open_session(open_household());
+        let (told, hears) = mpsc::channel();
+        let (finish, finished) = mpsc::channel::<()>();
+        let finished = Mutex::new(finished);
+        session.listen_for_private_area(Arc::new(move |_, _| {
+            told.send(()).unwrap();
+            let _ = finished.lock().unwrap().recv();
+        }));
+        let start = |action: fn(&Session)| {
+            let session = session.clone();
+            thread::spawn(move || action(&session))
+        };
+        let first = start(Session::forget_private_area);
+        hears.recv_timeout(Duration::from_secs(10)).unwrap();
+        let others = [
+            start(Session::forget_private_area),
+            start(Session::close_private_area_again),
+            start(|session| session.open_session(open_household())),
+        ];
+        thread::sleep(Duration::from_millis(100));
+        assert!(others.iter().all(|other| !other.is_finished()));
+        drop(finish);
+        first.join().unwrap();
+        for other in others {
+            other.join().unwrap();
+        }
     }
 
     #[test]

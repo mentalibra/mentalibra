@@ -334,6 +334,15 @@ export const messages = {
     remindHere: "Remind on this device",
     remindHereHint:
       "Everything else applies to all your devices. On a computer, reminders come only while Mentalibra is running.",
+    autostartTitle: "Without a window",
+    autostart: "Start with Windows",
+    autostartHint:
+      "Mentalibra then starts at sign-in without a window and keeps running next to the clock when you close it. What is private stays locked.",
+    autostartNotSaved: "Windows did not allow the change.",
+    autostartOffer:
+      "Should Mentalibra start when you sign in? Then appointments and reminders arrive even if no window is open.",
+    autostartAccept: "Yes, start with Windows",
+    autostartDecline: "No, thanks",
     updates: "Updates",
     updateReady: "New version ready: {version}",
     updateAvailable: "New version: {version}",
@@ -1183,6 +1192,15 @@ export const messages = {
     remindHere: "Auf diesem Gerät erinnern",
     remindHereHint:
       "Alles andere gilt für alle deine Geräte. Am Rechner kommen Erinnerungen nur, solange Mentalibra läuft.",
+    autostartTitle: "Ohne Fenster",
+    autostart: "Mit Windows starten",
+    autostartHint:
+      "Mentalibra startet dann beim Anmelden ohne Fenster und läuft neben der Uhr weiter, wenn du es schließt. Privates bleibt gesperrt.",
+    autostartNotSaved: "Windows hat die Änderung nicht erlaubt.",
+    autostartOffer:
+      "Soll Mentalibra beim Anmelden mitstarten? Dann kommen Termine und Erinnerungen auch an, wenn kein Fenster offen ist.",
+    autostartAccept: "Ja, mit Windows starten",
+    autostartDecline: "Nein, danke",
     updates: "Aktualisierungen",
     updateReady: "Neue Version bereit: {version}",
     updateAvailable: "Neue Version: {version}",
