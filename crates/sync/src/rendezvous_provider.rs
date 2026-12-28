@@ -3,8 +3,9 @@
 //! Both sides derive the key of a temporary endpoint from the invitation, so
 //! the code alone is enough to find it. The new device connects with its own
 //! final key, which the connection proves. It first hears what it is offered.
-//! Once somebody agreed there, it sends its request and waits on the same
-//! connection until a person decides.
+//! Once somebody agreed there, it sends its request with its share of the
+//! comparison number and hears the share of the inviting device. Then it waits
+//! on the same connection until a person decides.
 
 use std::{
     fmt,
@@ -19,11 +20,14 @@ use std::{
 use hkdf::Hkdf;
 use iroh::{
     Endpoint, RelayMode, SecretKey,
-    endpoint::{Connection, Incoming, RecvStream, SendStream},
+    endpoint::{
+        Connection, ConnectionError, Incoming, RecvStream, SendStream, WeakConnectionHandle,
+    },
 };
 use mentalibra_core::{
     device_log::{JoinOffer, Ownership},
     household::{DevicePublicKeys, JoinRequest, RecoveryRequest, Timestamp},
+    number_comparison::{ComparisonNonce, NonceCommitment},
     recovery_request_codec::RecoveryRequestCodec,
 };
 use mentalibra_store::{
@@ -43,10 +47,13 @@ use tracing::warn;
 use crate::network::{Background, Network, relay_mode, secret_key};
 
 /// Raise the number whenever the messages change.
-const ALPN: &[u8] = b"mentalibra/pairing/2";
+const ALPN: &[u8] = b"mentalibra/pairing/3";
 
 /// Separates this key from any other derived from the same invitation.
 const KEY_PURPOSE: &[u8] = b"mentalibra rendezvous endpoint v1";
+
+/// One byte says whether the request is held, the rest is the share.
+const RECEPTION_LENGTH: usize = 33;
 
 /// More than any name or offer needs.
 const REQUEST_LIMIT: usize = 4_096;
@@ -62,9 +69,17 @@ const PAUSE_BETWEEN_TRIES: Duration = Duration::from_millis(500);
 const REQUEST_TIME: Duration = Duration::from_secs(10);
 const DELIVERY_TIME: Duration = Duration::from_secs(60);
 
+/// How the joining device ends the connection: it gave up or understood
+/// nothing, or it has read the last answer.
+const HUNG_UP: u32 = 0;
+const ANSWER_HEARD: u32 = 1;
+
 /// How long somebody may think about an offer: as long as an invitation is
 /// valid.
 const OFFER_TIME: Duration = Duration::from_secs(10 * 60);
+/// How long an invitation can be used, with a minute to spare: whether it is
+/// still valid is decided elsewhere, and what was decided in time must arrive.
+const INVITATION_TIME: Duration = Duration::from_secs(11 * 60);
 
 /// Raise the number whenever the recovery messages change.
 const RECOVERY_ALPN: &[u8] = b"mentalibra/recovery/2";
@@ -89,17 +104,28 @@ const RECOVERY_DELIVERY: Duration = Duration::from_secs(10);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NotReachable;
 
+/// Why the inviting device does not hold a request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RequestProblem {
+    /// The invitation belongs to another request already, or it has ended.
+    TurnedAway,
+    /// The invitation has ended, or the connection broke.
+    NotReachable,
+}
+
 /// What the inviting device does with a join request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reception {
-    /// A person will decide. The other device waits.
-    Held,
-    /// Nobody will be asked. The other device hears a rejection.
+    /// A person will decide. The other device hears this share and waits.
+    Held(ComparisonNonce),
+    /// Nobody will be asked. The other device is turned away and never hears
+    /// the share.
     Refused,
 }
 
-/// Called with every request that arrives while none is waiting.
-pub type RequestListener = Arc<dyn Fn(JoinRequest) -> Reception + Send + Sync>;
+/// Called with every request that arrives while none is waiting, and the
+/// share of the device that sent it.
+pub type RequestListener = Arc<dyn Fn(JoinRequest, ComparisonNonce) -> Reception + Send + Sync>;
 
 /// What a recovering device makes of an approval.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,42 +178,70 @@ impl RecoveryCall {
 #[derive(Debug)]
 pub struct JoinCall {
     pub offer: JoinOffer,
+    pub commitment: NonceCommitment,
     request: oneshot::Sender<OutgoingRequest>,
 }
 
 /// A request on its way to the inviting device.
+#[derive(Debug)]
 struct OutgoingRequest {
     message: Vec<u8>,
-    sent: mpsc::Sender<()>,
-    on_answer: Box<dyn FnOnce(JoinApproval) + Send>,
-}
-
-impl fmt::Debug for OutgoingRequest {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("OutgoingRequest")
-    }
+    held: mpsc::Sender<Result<HeldRequest, RequestProblem>>,
 }
 
 impl JoinCall {
-    /// Sends the request. `on_answer` is called once, when a person has
-    /// decided on the other device or the connection broke.
+    /// Sends the request and returns once the inviting device holds it.
     pub fn send_request(
         self,
         request: &JoinRequest,
-        on_answer: impl FnOnce(JoinApproval) + Send + 'static,
-    ) -> Result<(), NotReachable> {
-        let (sent, result) = mpsc::channel();
+        nonce: ComparisonNonce,
+    ) -> Result<HeldRequest, RequestProblem> {
+        let (held, result) = mpsc::channel();
         let outgoing = OutgoingRequest {
             message: encode(&RequestMessage {
                 device_name: request.device_name.clone(),
                 sealing_key: request.public_keys.sealing,
                 consent: request.consent.to_vec(),
+                nonce,
             }),
-            sent,
-            on_answer: Box::new(on_answer),
+            held,
         };
-        self.request.send(outgoing).map_err(|_| NotReachable)?;
-        result.recv().map_err(|_| NotReachable)
+        self.request
+            .send(outgoing)
+            .map_err(|_| RequestProblem::NotReachable)?;
+        result.recv().unwrap_or(Err(RequestProblem::NotReachable))
+    }
+}
+
+/// The inviting device holds the request. Nobody listens to its answer yet.
+/// Dropping it hangs up.
+pub struct HeldRequest {
+    pub inviting_nonce: ComparisonNonce,
+    listener: oneshot::Sender<AnswerListener>,
+    hang_up: HangUp,
+}
+
+/// Called once with the decision of the inviting device.
+type AnswerListener = Box<dyn FnOnce(JoinApproval) + Send>;
+
+/// Hangs up when dropped. Whoever listens hears nothing any more.
+#[derive(Debug)]
+pub struct HangUp {
+    _waits: oneshot::Sender<()>,
+}
+
+impl fmt::Debug for HeldRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("HeldRequest")
+    }
+}
+
+impl HeldRequest {
+    /// Listens to the answer from now on. `on_answer` is called once, when a
+    /// person has decided on the other device or the connection broke.
+    pub fn await_answer(self, on_answer: impl FnOnce(JoinApproval) + Send + 'static) -> HangUp {
+        let _ = self.listener.send(Box::new(on_answer));
+        self.hang_up
     }
 }
 
@@ -198,13 +252,50 @@ struct RequestMessage {
     device_name: String,
     sealing_key: [u8; 32],
     consent: Vec<u8>,
+    nonce: ComparisonNonce,
 }
 
-/// The other end of a request that waits for a decision.
+/// The offer on the wire.
+#[derive(Serialize, Deserialize)]
+struct OfferMessage {
+    offer: JoinOffer,
+    commitment: NonceCommitment,
+}
+
+/// The first answer to a request, always as long as [`RECEPTION_LENGTH`]. The
+/// decision follows on the same stream.
+#[derive(Serialize, Deserialize)]
+struct ReceptionMessage {
+    is_held: bool,
+    nonce: ComparisonNonce,
+}
+
+/// The other end of a request that waits for a decision. Dropping it hangs
+/// up.
 #[derive(Debug)]
 struct WaitingPeer {
-    connection: Connection,
-    answer: SendStream,
+    answer: oneshot::Sender<OutgoingAnswer>,
+    /// Tells whether the device is still there. Does not keep it connected.
+    connection: WeakConnectionHandle,
+}
+
+/// The decision on its way to the waiting device.
+#[derive(Debug)]
+struct OutgoingAnswer {
+    message: Vec<u8>,
+    /// Hears whether the message was delivered.
+    delivery: oneshot::Sender<bool>,
+}
+
+/// How far a rendezvous has come.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Stage {
+    /// Its time can run out.
+    #[default]
+    Open,
+    /// The answer is on its way, however long it takes.
+    Decided,
+    Ended,
 }
 
 /// What the inviting device keeps open.
@@ -212,8 +303,9 @@ struct WaitingPeer {
 struct Meeting {
     endpoint: Option<Endpoint>,
     waiting: Option<WaitingPeer>,
-    /// Counts the invitations, to tell an old one from the current one.
-    number: u64,
+    /// Tells an old invitation from the current one.
+    invitation_id: u64,
+    stage: Stage,
 }
 
 /// Connects two devices that share nothing but an invitation.
@@ -222,6 +314,8 @@ pub struct RendezvousProvider {
     background: Background,
     network: Network,
     meeting: Arc<Mutex<Meeting>>,
+    /// How long an invitation can be used.
+    invitation_time: Duration,
     /// Counts the waits for a household, to end an old one.
     recovery: Arc<Mutex<u64>>,
 }
@@ -237,52 +331,61 @@ impl RendezvousProvider {
             background: Background::new("rendezvous"),
             network,
             meeting: Arc::default(),
+            invitation_time: INVITATION_TIME,
             recovery: Arc::default(),
         }
     }
 
     /// Makes this device reachable for whoever knows the secret, and tells
-    /// them the offer. Replaces an
-    /// earlier rendezvous; a device still waiting there hears a rejection.
+    /// them the offer and the commitment. Replaces an earlier rendezvous; a
+    /// device still waiting there hears a rejection.
     pub fn open_rendezvous(
         &self,
+        invitation_id: u64,
         secret: &HouseholdInvitationSecret,
         relay_urls: &[String],
         offer: JoinOffer,
+        commitment: NonceCommitment,
         listener: RequestListener,
     ) {
-        let number = {
-            let mut meeting = lock(&self.meeting);
-            let number = meeting.number + 1;
-            // Dropping the waiting connection ends it.
-            let old = std::mem::replace(
-                &mut *meeting,
-                Meeting {
-                    number,
-                    ..Meeting::default()
-                },
-            );
-            if let Some(endpoint) = old.endpoint {
-                self.background.spawn(async move { endpoint.close().await });
-            }
-            number
-        };
+        // Dropping the waiting connection ends it.
+        let old = std::mem::replace(
+            &mut *lock(&self.meeting),
+            Meeting {
+                invitation_id,
+                ..Meeting::default()
+            },
+        );
+        if let Some(endpoint) = old.endpoint {
+            self.background.spawn(async move { endpoint.close().await });
+        }
+        let message: Arc<[u8]> = encode(&OfferMessage { offer, commitment }).into();
         let (network, meeting) = (self.network.clone(), self.meeting.clone());
         let (key, relays) = (endpoint_key(secret), relay_mode(relay_urls));
+        let ending = self.meeting.clone();
+        let open_for = self.invitation_time;
+        self.background.spawn(async move {
+            sleep(open_for).await;
+            // An answer that has begun takes as long as it needs.
+            let has_run_out = decide(&mut lock(&ending), invitation_id);
+            if has_run_out {
+                end_meeting(&ending, invitation_id, encode(&JoinApproval::Rejected)).await;
+            }
+        });
         self.background.spawn(async move {
             let Some(endpoint) = network.bind(key, relays, ALPN, true).await else {
                 return;
             };
-            if !hold_endpoint(&meeting, number, &endpoint) {
+            if !hold_endpoint(&meeting, invitation_id, &endpoint) {
                 endpoint.close().await;
                 return;
             }
             while let Some(incoming) = endpoint.accept().await {
                 tokio::spawn(receive(
                     incoming,
-                    offer,
+                    message.clone(),
                     meeting.clone(),
-                    number,
+                    invitation_id,
                     listener.clone(),
                 ));
             }
@@ -308,16 +411,24 @@ impl RendezvousProvider {
             let deadline = Instant::now() + network.wait_at_most(REACH_FOR);
             let reached = async {
                 let connection = connect(&endpoint, host, ALPN).await;
-                let offer = read_offer(&connection).await?;
-                Some((connection, offer))
+                let message: OfferMessage = decode(&read_message(&connection).await?)?;
+                Some((connection, message))
             };
-            if let Ok(Some((connection, offer))) = timeout_at(deadline, reached).await {
+            if let Ok(Some((connection, OfferMessage { offer, commitment }))) =
+                timeout_at(deadline, reached).await
+            {
                 let (request, outgoing) = oneshot::channel();
-                let _ = got.send(JoinCall { offer, request });
-                if let Ok(Ok(outgoing)) = timeout(OFFER_TIME, outgoing).await {
-                    send_request(&connection, outgoing).await;
-                }
-                connection.close(0u32.into(), b"done");
+                let _ = got.send(JoinCall {
+                    offer,
+                    commitment,
+                    request,
+                });
+                let is_heard = match timeout(OFFER_TIME, outgoing).await {
+                    Ok(Ok(outgoing)) => send_request(&connection, outgoing).await,
+                    _ => false,
+                };
+                let code = if is_heard { ANSWER_HEARD } else { HUNG_UP };
+                connection.close(code.into(), b"done");
             } else {
                 drop(got);
             }
@@ -326,32 +437,44 @@ impl RendezvousProvider {
         call.recv().map_err(|_| NotReachable)
     }
 
-    /// Answers the waiting device and ends the rendezvous: an invitation is
-    /// good for one device. Returns once the answer arrived, or could not be
-    /// delivered in time.
-    pub fn send_join_approval(&self, approval: &JoinApproval) {
-        let (waiting, endpoint) = {
-            let mut meeting = lock(&self.meeting);
-            (meeting.waiting.take(), meeting.endpoint.take())
-        };
-        let answer = encode(approval);
-        let (done, finished) = mpsc::channel::<()>();
-        self.background.spawn(async move {
-            if let Some(peer) = waiting {
-                peer.answer_with(&answer).await;
-            }
-            if let Some(endpoint) = endpoint {
-                endpoint.close().await;
-            }
-            drop(done);
-        });
-        // Ends with an error as soon as the task is through.
-        let _ = finished.recv();
+    /// Claims the device that waits for this invitation, right before
+    /// something is saved for it. From then on the time of the invitation does
+    /// not run out: an answer must follow. Fails if nobody waits any more.
+    pub fn begin_answer(&self, invitation_id: u64) -> Result<(), NotReachable> {
+        let mut meeting = lock(&self.meeting);
+        let peer = meeting.waiting.as_ref();
+        let connection = peer.and_then(|peer| peer.connection.upgrade());
+        let is_waiting = connection.is_some_and(|open| open.close_reason().is_none());
+        if is_waiting && decide(&mut meeting, invitation_id) {
+            Ok(())
+        } else {
+            Err(NotReachable)
+        }
     }
 
-    /// Tells the waiting device that it may not join.
-    pub fn send_rejection(&self) {
-        self.send_join_approval(&JoinApproval::Rejected);
+    /// Answers the device that waits for this invitation and ends the
+    /// rendezvous: an invitation is good for one device. Returns once the
+    /// answer arrived, or fails if it could not be delivered in time. Leaves a
+    /// newer invitation alone.
+    pub fn send_join_approval(
+        &self,
+        invitation_id: u64,
+        approval: &JoinApproval,
+    ) -> Result<(), NotReachable> {
+        let message = encode(approval);
+        let meeting = self.meeting.clone();
+        let (done, finished) = mpsc::channel();
+        self.background.spawn(async move {
+            let _ = done.send(end_meeting(&meeting, invitation_id, message).await);
+        });
+        let is_delivered = finished.recv().unwrap_or(false);
+        is_delivered.then_some(()).ok_or(NotReachable)
+    }
+
+    /// Tells the device that waits for this invitation that it may not join.
+    pub fn send_rejection(&self, invitation_id: u64) {
+        // Whoever does not hear it is not let in either.
+        let _ = self.send_join_approval(invitation_id, &JoinApproval::Rejected);
     }
 
     /// Waits under the address of the sheet until a device of the household
@@ -415,7 +538,7 @@ impl RendezvousProvider {
                     if !is_current() {
                         return None;
                     }
-                    let offer = read_offer(&connection).await?;
+                    let offer: JoinOffer = decode(&read_message(&connection).await?)?;
                     // Whoever holds the sheet agrees to nothing else.
                     if !matches!(offer.ownership, Ownership::WithSheet(_)) {
                         return None;
@@ -434,6 +557,8 @@ impl RendezvousProvider {
                         .ok()?;
                     send.finish().ok()?;
                     let approval = read_answer(answer).await;
+                    // A broken connection counts as a rejection.
+                    let approval = approval.unwrap_or(JoinApproval::Rejected);
                     let verdict = if is_current() {
                         task::spawn_blocking(move || on_approval(approval))
                             .await
@@ -497,7 +622,7 @@ impl RendezvousProvider {
             // The whole call, request included, gives up at the deadline.
             let reached = async {
                 let connection = connect(&endpoint, host, RECOVERY_ALPN).await;
-                send_offer(&connection, &offer).await?;
+                send_message(&connection, &encode(&offer)).await?;
                 let (answer, mut request) = connection.accept_bi().await.ok()?;
                 let bytes = request.read_to_end(REQUEST_LIMIT).await.ok()?;
                 let message: RecoveryMessage = decode(&bytes)?;
@@ -580,75 +705,160 @@ impl Default for RendezvousProvider {
     }
 }
 
-impl WaitingPeer {
-    async fn answer_with(mut self, answer: &[u8]) {
-        let delivery = async {
-            self.answer.write_all(answer).await.ok()?;
-            self.answer.finish().ok()?;
-            // The other side closes the connection once it has read all.
-            self.connection.closed().await;
-            Some(())
-        };
-        if timeout(DELIVERY_TIME, delivery)
-            .await
-            .ok()
-            .flatten()
-            .is_none()
-        {
-            warn!("the answer to a join request was not delivered");
-        }
+/// Settles once who ends this rendezvous: an answer or its time.
+fn decide(meeting: &mut Meeting, invitation_id: u64) -> bool {
+    let is_open = meeting.invitation_id == invitation_id && meeting.stage == Stage::Open;
+    if is_open {
+        meeting.stage = Stage::Decided;
     }
+    is_open
 }
 
-/// Keeps the endpoint, unless a newer rendezvous was opened in the meantime.
-fn hold_endpoint(meeting: &Mutex<Meeting>, number: u64, endpoint: &Endpoint) -> bool {
+/// Keeps the endpoint, unless this rendezvous has ended or a newer one was
+/// opened in the meantime.
+fn hold_endpoint(meeting: &Mutex<Meeting>, invitation_id: u64, endpoint: &Endpoint) -> bool {
     let mut meeting = lock(meeting);
-    let current = meeting.number == number;
+    let current = meeting.invitation_id == invitation_id && meeting.stage != Stage::Ended;
     if current {
         meeting.endpoint = Some(endpoint.clone());
     }
     current
 }
 
-/// Makes the offer, takes one request and either keeps the device waiting or turns it away.
+/// Tells the waiting device the answer, if there is one, and is not reachable
+/// any more. Leaves a newer rendezvous alone. Returns whether the answer was
+/// delivered.
+async fn end_meeting(meeting: &Mutex<Meeting>, invitation_id: u64, message: Vec<u8>) -> bool {
+    let (waiting, endpoint) = {
+        let mut meeting = lock(meeting);
+        if meeting.invitation_id != invitation_id {
+            return false;
+        }
+        meeting.stage = Stage::Ended;
+        (meeting.waiting.take(), meeting.endpoint.take())
+    };
+    let mut is_delivered = false;
+    if let Some(peer) = waiting {
+        let (delivery, delivered) = oneshot::channel();
+        let _ = peer.answer.send(OutgoingAnswer { message, delivery });
+        is_delivered = delivered.await.unwrap_or(false);
+    }
+    if let Some(endpoint) = endpoint {
+        endpoint.close().await;
+    }
+    is_delivered
+}
+
+/// Makes the offer, takes one request and either keeps the device waiting or
+/// turns it away.
 async fn receive(
     incoming: Incoming,
-    offer: JoinOffer,
+    offer: Arc<[u8]>,
     meeting: Arc<Mutex<Meeting>>,
-    number: u64,
+    invitation_id: u64,
     listener: RequestListener,
 ) {
-    let Some((request, peer)) = read_request(incoming, &offer).await else {
+    let Some(received) = read_request(incoming, &offer).await else {
         return;
     };
-    let turned_away = {
+    let ReceivedRequest {
+        request,
+        nonce,
+        connection,
+        mut answer,
+    } = received;
+    let (peer, decision) = oneshot::channel();
+    let has_place = {
         let mut current = lock(&meeting);
-        if current.number != number || current.waiting.is_some() {
-            Some(peer)
-        } else {
-            current.waiting = Some(peer);
-            None
+        let is_free = current.invitation_id == invitation_id
+            && current.stage == Stage::Open
+            && current.waiting.is_none();
+        if is_free {
+            current.waiting = Some(WaitingPeer {
+                answer: peer,
+                connection: connection.weak_handle(),
+            });
         }
+        is_free
     };
     // Asked without the lock, so that the listener may answer right away.
-    let turned_away = match turned_away {
-        None if listener(request) == Reception::Refused => {
-            let mut current = lock(&meeting);
-            (current.number == number)
-                .then(|| current.waiting.take())
-                .flatten()
-        }
-        other => other,
+    let reception = if has_place {
+        listener(request, nonce)
+    } else {
+        Reception::Refused
     };
-    if let Some(peer) = turned_away {
-        peer.answer_with(&encode(&JoinApproval::Rejected)).await;
+    let (is_held, inviting_nonce) = match reception {
+        Reception::Held(nonce) => (true, nonce),
+        Reception::Refused => (false, ComparisonNonce([0; 32])),
+    };
+    let message = encode(&ReceptionMessage {
+        is_held,
+        nonce: inviting_nonce,
+    });
+    if !is_held {
+        if has_place {
+            let mut current = lock(&meeting);
+            if current.invitation_id == invitation_id {
+                current.waiting = None;
+            }
+        }
+        deliver(&connection, &mut answer, &message).await;
+        return;
+    }
+    if !matches!(
+        timeout(REQUEST_TIME, answer.write_all(&message)).await,
+        Ok(Ok(()))
+    ) {
+        return;
+    }
+    tokio::select! {
+        biased;
+        // Without a decision, a newer invitation replaced this one.
+        decided = decision => {
+            if let Ok(OutgoingAnswer { message, delivery }) = decided {
+                let _ = delivery.send(deliver(&connection, &mut answer, &message).await);
+            }
+        }
+        // Whoever has gone is not let in any more.
+        _ = connection.closed() => {}
     }
 }
 
-async fn read_request(incoming: Incoming, offer: &JoinOffer) -> Option<(JoinRequest, WaitingPeer)> {
+/// Sends the last message on a connection. Returns whether it arrived.
+async fn deliver(connection: &Connection, answer: &mut SendStream, message: &[u8]) -> bool {
+    let delivery = async {
+        answer.write_all(message).await.ok()?;
+        answer.finish().ok()?;
+        // The other side says so once it has read all. Any other end means
+        // that it may have heard nothing.
+        match connection.closed().await {
+            ConnectionError::ApplicationClosed(close) => {
+                (close.error_code == ANSWER_HEARD.into()).then_some(())
+            }
+            _ => None,
+        }
+    };
+    match timeout(DELIVERY_TIME, delivery).await {
+        Ok(Some(())) => true,
+        _ => {
+            warn!("the answer to a join request was not delivered");
+            false
+        }
+    }
+}
+
+/// A request as it came in, with the stream for the answers.
+struct ReceivedRequest {
+    request: JoinRequest,
+    nonce: ComparisonNonce,
+    connection: Connection,
+    answer: SendStream,
+}
+
+async fn read_request(incoming: Incoming, offer: &[u8]) -> Option<ReceivedRequest> {
     let offered = async {
         let connection = incoming.await.ok()?;
-        send_offer(&connection, offer).await?;
+        send_message(&connection, offer).await?;
         Some(connection)
     };
     let connection = timeout(REQUEST_TIME, offered).await.ok()??;
@@ -665,7 +875,12 @@ async fn read_request(incoming: Incoming, offer: &JoinOffer) -> Option<(JoinRequ
         },
         consent: message.consent.try_into().ok()?,
     };
-    Some((request, WaitingPeer { connection, answer }))
+    Some(ReceivedRequest {
+        request,
+        nonce: message.nonce,
+        connection,
+        answer,
+    })
 }
 
 /// Tries to connect again and again; the caller sets the deadline.
@@ -678,35 +893,57 @@ async fn connect(endpoint: &Endpoint, host: iroh::EndpointId, alpn: &[u8]) -> Co
     }
 }
 
-async fn send_offer(connection: &Connection, offer: &JoinOffer) -> Option<()> {
+async fn send_message(connection: &Connection, message: &[u8]) -> Option<()> {
     let mut stream = connection.open_uni().await.ok()?;
-    stream.write_all(&encode(offer)).await.ok()?;
+    stream.write_all(message).await.ok()?;
     stream.finish().ok()
 }
 
-async fn read_offer(connection: &Connection) -> Option<JoinOffer> {
+async fn read_message(connection: &Connection) -> Option<Vec<u8>> {
     let mut stream = connection.accept_uni().await.ok()?;
-    decode(&stream.read_to_end(REQUEST_LIMIT).await.ok()?)
+    stream.read_to_end(REQUEST_LIMIT).await.ok()
 }
 
-/// Sends the request and waits until a person decided.
-async fn send_request(connection: &Connection, outgoing: OutgoingRequest) {
-    let OutgoingRequest {
-        message,
-        sent,
-        on_answer,
-    } = outgoing;
+/// Sends the request, hears whether it is held and waits until a person
+/// decided or somebody hangs up. Returns whether it heard the last answer.
+async fn send_request(connection: &Connection, outgoing: OutgoingRequest) -> bool {
+    let OutgoingRequest { message, held } = outgoing;
     let sending = async {
-        let (mut send, answer) = connection.open_bi().await.ok()?;
+        let (mut send, mut answer) = connection.open_bi().await.ok()?;
         send.write_all(&message).await.ok()?;
         send.finish().ok()?;
-        Some(answer)
+        let mut reception = [0; RECEPTION_LENGTH];
+        answer.read_exact(&mut reception).await.ok()?;
+        Some((answer, decode::<ReceptionMessage>(&reception)?))
     };
-    let Ok(Some(answer)) = timeout(REQUEST_TIME, sending).await else {
-        return;
+    let Ok(Some((answer, reception))) = timeout(REQUEST_TIME, sending).await else {
+        return false;
     };
-    let _ = sent.send(());
-    on_answer(read_answer(answer).await);
+    if !reception.is_held {
+        let _ = held.send(Err(RequestProblem::TurnedAway));
+        return true;
+    }
+    let (listener, listening) = oneshot::channel();
+    let (waits, mut hung_up) = oneshot::channel();
+    let _ = held.send(Ok(HeldRequest {
+        inviting_nonce: reception.nonce,
+        listener,
+        hang_up: HangUp { _waits: waits },
+    }));
+    let Ok(on_answer) = listening.await else {
+        return false;
+    };
+    // Read only now: before, nobody had checked who is on the other side.
+    tokio::select! {
+        biased;
+        _ = &mut hung_up => false,
+        approval = read_answer(answer) => {
+            let is_heard = approval.is_some();
+            // A broken connection counts as a rejection.
+            on_answer(approval.unwrap_or(JoinApproval::Rejected));
+            is_heard
+        }
+    }
 }
 
 /// Runs `call` until it ends, `limit` passes or a newer wait or a stop makes
@@ -726,14 +963,8 @@ async fn until_stale<T>(
     }
 }
 
-/// A broken connection counts as a rejection.
-async fn read_answer(mut answer: RecvStream) -> JoinApproval {
-    answer
-        .read_to_end(ANSWER_LIMIT)
-        .await
-        .ok()
-        .and_then(|bytes| decode(&bytes))
-        .unwrap_or(JoinApproval::Rejected)
+async fn read_answer(mut answer: RecvStream) -> Option<JoinApproval> {
+    decode(&answer.read_to_end(ANSWER_LIMIT).await.ok()?)
 }
 
 fn endpoint_key(secret: &HouseholdInvitationSecret) -> SecretKey {
@@ -778,6 +1009,8 @@ pub mod test_data {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::LazyLock;
+
     use mentalibra_core::{
         device_log::EntryId,
         household::{AreaId, SheetId},
@@ -814,18 +1047,41 @@ mod tests {
         }
     }
 
+    const INVITING: ComparisonNonce = ComparisonNonce([7; 32]);
+    const COMMITMENT: NonceCommitment = NonceCommitment([9; 32]);
+    const HELD: Reception = Reception::Held(INVITING);
+
+    /// The same one throughout a test run.
+    static JOINING: LazyLock<ComparisonNonce> =
+        LazyLock::new(SecretProvider::draw_comparison_nonce);
+
+    /// The invitation every test opens unless it needs a second one.
+    const FIRST: u64 = 1;
+
     /// Opens a rendezvous and returns the requests that arrive there.
     fn open(
         host: &RendezvousProvider,
         secret: &HouseholdInvitationSecret,
         reception: Reception,
     ) -> mpsc::Receiver<JoinRequest> {
+        open_as(FIRST, host, secret, reception)
+    }
+
+    fn open_as(
+        invitation_id: u64,
+        host: &RendezvousProvider,
+        secret: &HouseholdInvitationSecret,
+        reception: Reception,
+    ) -> mpsc::Receiver<JoinRequest> {
         let (sender, requests) = mpsc::channel();
         host.open_rendezvous(
+            invitation_id,
             secret,
             &[],
             offer(Ownership::NewPerson),
-            Arc::new(move |request| {
+            COMMITMENT,
+            Arc::new(move |request, nonce| {
+                assert_eq!(nonce, *JOINING);
                 let _ = sender.send(request);
                 reception
             }),
@@ -833,18 +1089,28 @@ mod tests {
         requests
     }
 
-    /// Sends a request and returns where the answer arrives.
+    /// A joining device whose request is held.
+    struct Joining {
+        answers: mpsc::Receiver<JoinApproval>,
+        hang_up: HangUp,
+    }
+
+    /// Sends a request and listens to the answer.
     fn join(
         guest: &RendezvousProvider,
         secret: &HouseholdInvitationSecret,
         device: &JoiningDevice,
-    ) -> Result<mpsc::Receiver<JoinApproval>, NotReachable> {
+    ) -> Result<Joining, RequestProblem> {
         let (sender, answers) = mpsc::channel();
-        let call = guest.call_inviting_device(secret, &device.device_secrets)?;
-        call.send_request(&request(device), move |answer| {
+        let call = guest
+            .call_inviting_device(secret, &device.device_secrets)
+            .map_err(|NotReachable| RequestProblem::NotReachable)?;
+        let held = call.send_request(&request(device), *JOINING)?;
+        assert_eq!(held.inviting_nonce, INVITING);
+        let hang_up = held.await_answer(move |answer| {
             let _ = sender.send(answer);
-        })?;
-        Ok(answers)
+        });
+        Ok(Joining { answers, hang_up })
     }
 
     /// Fails instead of hanging.
@@ -852,17 +1118,17 @@ mod tests {
         receiver.recv_timeout(Duration::from_secs(5)).unwrap()
     }
 
-    fn assert_rejected(answers: &mpsc::Receiver<JoinApproval>) {
-        assert!(matches!(next(answers), JoinApproval::Rejected));
+    fn assert_rejected(joining: &Joining) {
+        assert!(matches!(next(&joining.answers), JoinApproval::Rejected));
     }
 
     #[test]
     fn request_arrives_and_the_approval_comes_back_complete() {
         let (host, guest) = loopback_devices();
         let secret = SecretProvider::draw_invitation_secret();
-        let requests = open(&host, &secret, Reception::Held);
+        let requests = open(&host, &secret, HELD);
         let device = joining_device("Laptop");
-        let answers = join(&guest, &secret, &device).unwrap();
+        let joining = join(&guest, &secret, &device).unwrap();
         assert_eq!(next(&requests), request(&device));
 
         let area = EncryptedArea {
@@ -872,13 +1138,14 @@ mod tests {
             nonce: [2; 24],
             ciphertext: vec![3; 3_000_000],
         };
-        host.send_join_approval(&JoinApproval::Approved(SealedJoinApproval {
+        let approval = JoinApproval::Approved(SealedJoinApproval {
             keys: Vec::new(),
             areas: vec![area.clone()],
             device_log: vec![5; 3_000],
             decisions: vec![6],
-        }));
-        let JoinApproval::Approved(approval) = next(&answers) else {
+        });
+        assert_eq!(host.send_join_approval(FIRST, &approval), Ok(()));
+        let JoinApproval::Approved(approval) = next(&joining.answers) else {
             panic!("rejected");
         };
         assert_eq!(approval.device_log, [5; 3_000]);
@@ -890,12 +1157,13 @@ mod tests {
     fn offer_is_heard_before_anything_is_sent() {
         let (host, guest) = loopback_devices();
         let secret = SecretProvider::draw_invitation_secret();
-        let requests = open(&host, &secret, Reception::Held);
+        let requests = open(&host, &secret, HELD);
         let device = joining_device("Laptop");
         let call = guest
             .call_inviting_device(&secret, &device.device_secrets)
             .unwrap();
         assert_eq!(call.offer, offer(Ownership::NewPerson));
+        assert_eq!(call.commitment, COMMITMENT);
         let waited = requests.recv_timeout(Duration::from_millis(300));
         assert!(waited.is_err(), "nobody agreed yet");
         // Who does not agree leaves the place to others.
@@ -910,29 +1178,31 @@ mod tests {
     }
 
     #[test]
-    fn debug_output_of_a_request_names_only_the_type() {
-        let request = OutgoingRequest {
-            message: Vec::new(),
-            sent: mpsc::channel().0,
-            on_answer: Box::new(drop),
+    fn debug_output_of_a_held_request_names_only_the_type() {
+        let request = HeldRequest {
+            inviting_nonce: INVITING,
+            listener: oneshot::channel().0,
+            hang_up: HangUp {
+                _waits: oneshot::channel().0,
+            },
         };
-        assert_eq!(format!("{request:?}"), "OutgoingRequest");
+        assert_eq!(format!("{request:?}"), "HeldRequest");
     }
 
     #[test]
     fn agreeing_after_the_invitation_ended_reaches_nobody() {
         let (host, guest) = loopback_devices();
         let secret = SecretProvider::draw_invitation_secret();
-        let requests = open(&host, &secret, Reception::Held);
+        let requests = open(&host, &secret, HELD);
         let device = joining_device("Laptop");
         let call = guest
             .call_inviting_device(&secret, &device.device_secrets)
             .unwrap();
-        host.send_rejection();
+        host.send_rejection(FIRST);
         std::thread::sleep(Duration::from_millis(300));
         assert_eq!(
-            call.send_request(&request(&device), |_| {}),
-            Err(NotReachable)
+            call.send_request(&request(&device), *JOINING).err(),
+            Some(RequestProblem::NotReachable)
         );
         assert!(requests.try_recv().is_err());
     }
@@ -941,10 +1211,10 @@ mod tests {
     fn rejection_arrives_and_ends_the_invitation() {
         let (host, guest) = loopback_devices();
         let secret = SecretProvider::draw_invitation_secret();
-        let requests = open(&host, &secret, Reception::Held);
+        let requests = open(&host, &secret, HELD);
         let answers = join(&guest, &secret, &joining_device("Laptop")).unwrap();
         next(&requests);
-        host.send_rejection();
+        host.send_rejection(FIRST);
         assert_rejected(&answers);
         assert!(join(&guest, &secret, &joining_device("Tablet")).is_err());
     }
@@ -952,11 +1222,7 @@ mod tests {
     #[test]
     fn wrong_code_reaches_nobody() {
         let (host, guest) = loopback_devices();
-        let requests = open(
-            &host,
-            &SecretProvider::draw_invitation_secret(),
-            Reception::Held,
-        );
+        let requests = open(&host, &SecretProvider::draw_invitation_secret(), HELD);
         let other = SecretProvider::draw_invitation_secret();
         assert!(join(&guest, &other, &joining_device("Laptop")).is_err());
         assert!(requests.try_recv().is_err());
@@ -969,7 +1235,7 @@ mod tests {
         std::thread::scope(|scope| {
             let joining = scope.spawn(|| join(&guest, &secret, &joining_device("Laptop")).is_ok());
             std::thread::sleep(Duration::from_millis(200));
-            let requests = open(&host, &secret, Reception::Held);
+            let requests = open(&host, &secret, HELD);
             assert!(joining.join().unwrap());
             next(&requests);
         });
@@ -979,14 +1245,11 @@ mod tests {
     fn broken_connection_counts_as_a_rejection() {
         let (host, guest) = loopback_devices();
         let secret = SecretProvider::draw_invitation_secret();
-        let requests = open(&host, &secret, Reception::Held);
+        let requests = open(&host, &secret, HELD);
         let answers = join(&guest, &secret, &joining_device("Laptop")).unwrap();
         next(&requests);
-        open(
-            &host,
-            &SecretProvider::draw_invitation_secret(),
-            Reception::Held,
-        );
+        let secret = SecretProvider::draw_invitation_secret();
+        open_as(2, &host, &secret, HELD);
         assert_rejected(&answers);
     }
 
@@ -995,8 +1258,8 @@ mod tests {
         let (host, guest) = loopback_devices();
         let old = SecretProvider::draw_invitation_secret();
         let new = SecretProvider::draw_invitation_secret();
-        open(&host, &old, Reception::Held);
-        let requests = open(&host, &new, Reception::Held);
+        open(&host, &old, HELD);
+        let requests = open_as(2, &host, &new, HELD);
         join(&guest, &new, &joining_device("Laptop")).unwrap();
         next(&requests);
         assert!(join(&guest, &old, &joining_device("Tablet")).is_err());
@@ -1014,13 +1277,16 @@ mod tests {
     fn second_request_is_turned_away_while_one_waits() {
         let (host, guest) = loopback_devices();
         let secret = SecretProvider::draw_invitation_secret();
-        let requests = open(&host, &secret, Reception::Held);
+        let requests = open(&host, &secret, HELD);
         let first = join(&guest, &secret, &joining_device("Laptop")).unwrap();
         assert_eq!(next(&requests).device_name, "Laptop");
-        let second = join(&guest, &secret, &joining_device("Tablet")).unwrap();
-        assert_rejected(&second);
+        let second = join(&guest, &secret, &joining_device("Tablet"));
+        assert_eq!(second.err(), Some(RequestProblem::TurnedAway));
         assert!(requests.try_recv().is_err());
-        assert!(first.try_recv().is_err(), "the first one still waits");
+        assert!(
+            first.answers.try_recv().is_err(),
+            "the first one still waits"
+        );
     }
 
     #[test]
@@ -1029,9 +1295,214 @@ mod tests {
         let secret = SecretProvider::draw_invitation_secret();
         let requests = open(&host, &secret, Reception::Refused);
         for name in ["Laptop", "Tablet"] {
-            assert_rejected(&join(&guest, &secret, &joining_device(name)).unwrap());
+            let refused = join(&guest, &secret, &joining_device(name));
+            assert_eq!(refused.err(), Some(RequestProblem::TurnedAway));
             assert_eq!(next(&requests).device_name, name);
         }
+    }
+
+    /// The share must reach nobody but the one device that is held.
+    #[test]
+    fn a_device_that_is_turned_away_hears_no_share() {
+        let (host, guest) = loopback_devices();
+        let secret = SecretProvider::draw_invitation_secret();
+        let _requests = open(&host, &secret, HELD);
+        let first = join(&guest, &secret, &joining_device("Laptop")).unwrap();
+        let device = joining_device("Tablet");
+        let answer = send_raw(&guest, &secret, &device, &raw_request());
+        assert_eq!(answer, [0; RECEPTION_LENGTH]);
+        assert!(first.answers.try_recv().is_err());
+    }
+
+    /// A connection that broke off after the share was shown.
+    #[test]
+    fn an_invitation_stays_taken_after_the_connection_broke() {
+        let (host, guest) = loopback_devices();
+        let secret = SecretProvider::draw_invitation_secret();
+        let _requests = open(&host, &secret, HELD);
+        drop(join(&guest, &secret, &joining_device("Laptop")).unwrap());
+        std::thread::sleep(Duration::from_millis(300));
+        let second = join(&guest, &secret, &joining_device("Tablet"));
+        assert_eq!(second.err(), Some(RequestProblem::TurnedAway));
+    }
+
+    #[test]
+    fn whoever_hangs_up_hears_no_answer() {
+        let (host, guest) = loopback_devices();
+        let secret = SecretProvider::draw_invitation_secret();
+        let requests = open(&host, &secret, HELD);
+        let joining = join(&guest, &secret, &joining_device("Laptop")).unwrap();
+        next(&requests);
+        drop(joining.hang_up);
+        host.send_rejection(FIRST);
+        let heard = joining.answers.recv_timeout(Duration::from_secs(5));
+        assert_eq!(heard.err(), Some(mpsc::RecvTimeoutError::Disconnected));
+    }
+
+    #[test]
+    fn an_answer_waits_until_somebody_listens() {
+        let (host, guest) = loopback_devices();
+        let secret = SecretProvider::draw_invitation_secret();
+        let requests = open(&host, &secret, HELD);
+        let device = joining_device("Laptop");
+        let call = guest
+            .call_inviting_device(&secret, &device.device_secrets)
+            .unwrap();
+        let held = call.send_request(&request(&device), *JOINING).unwrap();
+        next(&requests);
+        std::thread::scope(|scope| {
+            scope.spawn(|| host.send_rejection(FIRST));
+            std::thread::sleep(Duration::from_millis(200));
+            let (sender, answers) = mpsc::channel();
+            let _hang_up = held.await_answer(move |answer| sender.send(answer).unwrap());
+            assert!(matches!(next(&answers), JoinApproval::Rejected));
+        });
+    }
+
+    #[test]
+    fn whoever_answers_in_time_still_reaches_the_other_device() {
+        let spare = INVITATION_TIME.saturating_sub(OFFER_TIME);
+        assert_eq!(spare, Duration::from_secs(60));
+    }
+
+    /// Saving takes longer than what is left of the invitation.
+    #[test]
+    fn a_begun_answer_arrives_after_the_invitation_ran_out() {
+        let (mut host, guest) = loopback_devices();
+        host.invitation_time = Duration::from_secs(4);
+        let secret = SecretProvider::draw_invitation_secret();
+        let requests = open(&host, &secret, HELD);
+        let joining = join(&guest, &secret, &joining_device("Laptop")).unwrap();
+        next(&requests);
+        assert_eq!(host.begin_answer(2), Err(NotReachable), "another one");
+        assert_eq!(host.begin_answer(FIRST), Ok(()));
+        assert_eq!(host.begin_answer(FIRST), Err(NotReachable), "only once");
+        let heard = joining.answers.recv_timeout(Duration::from_secs(5));
+        assert_eq!(heard.err(), Some(mpsc::RecvTimeoutError::Timeout));
+        let sent = host.send_join_approval(FIRST, &JoinApproval::Rejected);
+        assert_eq!(sent, Ok(()));
+        assert_rejected(&joining);
+    }
+
+    #[test]
+    fn no_answer_begins_once_nobody_waits() {
+        let (mut host, guest) = loopback_devices();
+        let secret = SecretProvider::draw_invitation_secret();
+        let requests = open(&host, &secret, HELD);
+        assert_eq!(host.begin_answer(FIRST), Err(NotReachable), "nobody yet");
+        let joining = join(&guest, &secret, &joining_device("Laptop")).unwrap();
+        next(&requests);
+        drop(joining.hang_up);
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(host.begin_answer(FIRST), Err(NotReachable), "hung up");
+
+        host.invitation_time = Duration::from_secs(4);
+        // Another address: the former rendezvous may still be ending.
+        let secret = SecretProvider::draw_invitation_secret();
+        let requests = open_as(2, &host, &secret, HELD);
+        let joining = join(&guest, &secret, &joining_device("Laptop")).unwrap();
+        next(&requests);
+        assert_rejected(&joining);
+        assert_eq!(host.begin_answer(2), Err(NotReachable), "too late");
+        let sent = host.send_join_approval(2, &JoinApproval::Rejected);
+        assert_eq!(sent, Err(NotReachable), "nobody is there to hear it");
+    }
+
+    /// It may have closed the connection for any reason.
+    #[test]
+    fn only_a_device_that_says_so_has_heard_the_answer() {
+        let (host, guest) = loopback_devices();
+        let secret = SecretProvider::draw_invitation_secret();
+        let requests = open(&host, &secret, HELD);
+        std::thread::scope(|scope| {
+            scope.spawn(|| send_raw(&guest, &secret, &joining_device("Laptop"), &raw_request()));
+            next(&requests);
+            let sent = host.send_join_approval(FIRST, &JoinApproval::Rejected);
+            assert_eq!(sent, Err(NotReachable));
+        });
+    }
+
+    /// The endpoint may be ready only after the invitation has ended.
+    #[test]
+    fn an_ended_rendezvous_takes_no_endpoint() {
+        let (host, _) = loopback_devices();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let key = SecretKey::from_bytes(&[1; 32]);
+        let bound = host.network.bind(key, RelayMode::Disabled, ALPN, true);
+        let endpoint = runtime.block_on(bound).unwrap();
+        lock(&host.meeting).invitation_id = FIRST;
+        assert!(!hold_endpoint(&host.meeting, 2, &endpoint));
+        assert!(hold_endpoint(&host.meeting, FIRST, &endpoint));
+        host.send_rejection(FIRST);
+        assert!(!hold_endpoint(&host.meeting, FIRST, &endpoint));
+        assert!(lock(&host.meeting).endpoint.is_none());
+    }
+
+    #[test]
+    fn nobody_waits_longer_than_the_invitation_lasts() {
+        let (mut host, guest) = loopback_devices();
+        host.invitation_time = Duration::from_millis(1500);
+        let secret = SecretProvider::draw_invitation_secret();
+        let _requests = open(&host, &secret, HELD);
+        let joining = join(&guest, &secret, &joining_device("Laptop")).unwrap();
+        assert_rejected(&joining);
+        let late = join(&guest, &secret, &joining_device("Tablet"));
+        assert_eq!(late.err(), Some(RequestProblem::NotReachable));
+        // The newer one is not ended by the time of the older one.
+        let requests = open_as(2, &host, &secret, HELD);
+        host.send_rejection(FIRST);
+        let _tablet = join(&guest, &secret, &joining_device("Tablet")).unwrap();
+        next(&requests);
+    }
+
+    #[test]
+    fn an_answer_for_an_earlier_invitation_reaches_nobody() {
+        let (host, guest) = loopback_devices();
+        let secret = SecretProvider::draw_invitation_secret();
+        let requests = open_as(2, &host, &secret, HELD);
+        let joining = join(&guest, &secret, &joining_device("Laptop")).unwrap();
+        next(&requests);
+        host.send_rejection(FIRST);
+        let heard = joining.answers.recv_timeout(Duration::from_millis(300));
+        assert_eq!(heard.err(), Some(mpsc::RecvTimeoutError::Timeout));
+        host.send_rejection(2);
+        assert_rejected(&joining);
+    }
+
+    fn raw_request() -> Vec<u8> {
+        encode(&RequestMessage {
+            device_name: "Tablet".into(),
+            sealing_key: [1; 32],
+            consent: vec![6; 64],
+            nonce: *JOINING,
+        })
+    }
+
+    /// Plays a device that keeps to no rules: sends the bytes and returns
+    /// everything that comes back.
+    fn send_raw(
+        guest: &RendezvousProvider,
+        secret: &HouseholdInvitationSecret,
+        device: &JoiningDevice,
+        message: &[u8],
+    ) -> Vec<u8> {
+        let (network, host) = (guest.network.clone(), endpoint_key(secret).public());
+        let key = secret_key(&device.device_secrets.endpoint);
+        let message = message.to_vec();
+        let (got, answer) = mpsc::channel();
+        guest.background.spawn(async move {
+            let endpoint = network.bind(key, RelayMode::Default, ALPN, false).await;
+            let endpoint = endpoint.unwrap();
+            let connection = connect(&endpoint, host, ALPN).await;
+            read_message(&connection).await.unwrap();
+            let (mut send, mut answer) = connection.open_bi().await.unwrap();
+            send.write_all(&message).await.unwrap();
+            send.finish().unwrap();
+            let _ = got.send(answer.read_to_end(ANSWER_LIMIT).await.unwrap());
+            connection.close(HUNG_UP.into(), b"done");
+            endpoint.close().await;
+        });
+        next(&answer)
     }
 
     mod recovery {

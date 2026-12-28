@@ -43,7 +43,7 @@ describe("canPrint", () => {
 
 describe("problemAfterRestore", () => {
   it("waits quietly and names typos and an unreachable start", () => {
-    expect(problemAfterRestore({ kind: "Waiting" })).toBeNull();
+    expect(problemAfterRestore({ kind: "Waiting", value: "a" })).toBeNull();
     expect(problemAfterRestore({ kind: "Typos", value: [2, 4] })).toBe(
       "linesTypo",
     );

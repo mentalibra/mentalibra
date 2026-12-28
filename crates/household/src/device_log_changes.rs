@@ -2,10 +2,13 @@
 //! one.
 
 use mentalibra_core::{
-    device_log::{LogChange, RemovalDecisions, SignedEntry, VerifiedEntry},
+    device_log::{
+        DeviceLog, HouseholdAccess, LogChange, RemovalDecisions, SignedEntry, VerifiedEntry,
+    },
     device_log_merge::DeviceLogMerge,
     device_log_rules::DeviceLogRules,
     disputed_removals::DisputedRemovals,
+    household::DeviceId,
 };
 use mentalibra_store::{
     device_log_store::DeviceLogStore, key_wrapper::KeyWrapper, message_signer::MessageSigner,
@@ -45,6 +48,21 @@ impl DeviceLogChanges {
         Self { session, store }
     }
 
+    /// Whether this device may write the change now. That can be over by the
+    /// time it is written.
+    ///
+    /// # Panics
+    /// If no household is held yet.
+    pub fn check(&self, change: &LogChange) -> Result<(), LogProblem> {
+        let access = self.session.read_known_devices().access;
+        let device_id = self.session.read_locked_keyring().device_id;
+        if is_possible(&access, device_id, change) {
+            Ok(())
+        } else {
+            Err(LogProblem::Unavailable)
+        }
+    }
+
     /// Writes one entry for each change, all or none. They count once they
     /// are saved.
     ///
@@ -52,18 +70,18 @@ impl DeviceLogChanges {
     /// If no household is held yet.
     pub fn write(&self, changes: Vec<LogChange>) -> Result<(), LogProblem> {
         let _saving = self.session.wait_for_saving();
+        let known = self.session.read_known_devices();
         let KnownDevices {
             log,
             decisions,
             access,
             ..
-        } = self.session.read_known_devices();
+        } = known.clone();
         let keyring = self.session.read_locked_keyring();
-        let is_possible = changes.iter().all(|change| {
-            DeviceLogRules::check_change(&access, keyring.device_id, change).is_ok()
-                && has_usable_key(change)
-        });
-        if !is_possible {
+        let all_possible = changes
+            .iter()
+            .all(|change| is_possible(&access, keyring.device_id, change));
+        if !all_possible {
             return Err(LogProblem::Unavailable);
         }
         let endpoint = &keyring.device_secrets.endpoint;
@@ -75,14 +93,36 @@ impl DeviceLogChanges {
             .map_err(|_| LogProblem::Unavailable)?;
         let log = DeviceLogMerge::add(log, entries);
         let access = DeviceLogRules::decide_access(&log, &decisions);
-        self.store.save_log(&log)?;
+        let is_saved = match self.save(&log) {
+            Ok(is_saved) => is_saved,
+            Err(error) => {
+                // Nobody knows what the file holds now. The next sync writes
+                // what counts here, so that a restart changes nothing.
+                self.session.install_known_devices(KnownDevices {
+                    is_saved: false,
+                    ..known
+                });
+                return Err(error.into());
+            }
+        };
         self.session.install_known_devices(KnownDevices {
             log,
             decisions,
             access,
-            is_saved: true,
+            is_saved,
         });
         Ok(())
+    }
+
+    /// A write can fail after the file was replaced. The entries count after a
+    /// restart then, so they count now as well. Returns whether the log is
+    /// safe on the disk; if not, it is saved again with the next change.
+    fn save(&self, log: &DeviceLog) -> Result<bool, SaveError> {
+        match self.store.save_log(log) {
+            Ok(()) => Ok(true),
+            Err(_) if self.store.load_log().as_ref() == Ok(log) => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 
     /// Adds what another device sent, as far as it is valid. Whatever it says
@@ -129,6 +169,10 @@ impl DeviceLogChanges {
         self.session.install_known_devices(known);
         Ok(())
     }
+}
+
+fn is_possible(access: &HouseholdAccess, own_id: DeviceId, change: &LogChange) -> bool {
+    DeviceLogRules::check_change(access, own_id, change).is_ok() && has_usable_key(change)
 }
 
 /// Whatever is wrapped for a new device must stay secret.
@@ -199,6 +243,32 @@ mod tests {
         assert_eq!(session.read_known_devices(), known);
     }
 
+    /// The folder can be written to but not read, so making the new name safe
+    /// fails after the file was replaced. Does nothing special as root.
+    #[cfg(unix)]
+    #[test]
+    fn a_change_that_was_saved_despite_an_error_counts() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (device, session, changes) = founded();
+        let folder = device.folder.path();
+        let secrets = SecretProvider::draw_device_secrets();
+        let addition = adding(&session, &secrets, secrets.public_keys().sealing);
+        let readable = fs::metadata(folder).unwrap().permissions();
+        fs::set_permissions(folder, fs::Permissions::from_mode(0o300)).unwrap();
+        let is_root = fs::read_dir(folder).is_ok();
+        let written = changes.write(vec![addition]);
+        fs::set_permissions(folder, readable).unwrap();
+        assert!(written.is_ok(), "{written:?}");
+        let known = session.read_known_devices();
+        assert_eq!(known.is_saved, is_root);
+        assert_eq!(known.access.devices.len(), 2);
+        assert_eq!(known_after_a_restart(&device).access, known.access);
+
+        changes.receive(Vec::new()).unwrap();
+        assert!(session.read_known_devices().is_saved, "saved again");
+    }
+
     #[test]
     fn one_impossible_change_keeps_all_of_them_out() {
         let (device, session, changes) = founded();
@@ -216,6 +286,11 @@ mod tests {
         let itself = LogChange::DevicesRemoved {
             device_ids: vec![session.read_locked_keyring().device_id],
         };
+        changes.check(&good).unwrap();
+        for bad in [&weak_key, &itself] {
+            let checked = changes.check(bad);
+            assert!(matches!(checked, Err(LogProblem::Unavailable)));
+        }
         for bad in [weak_key, without_consent, itself] {
             let written = changes.write(vec![good.clone(), bad]);
             assert!(matches!(written, Err(LogProblem::Unavailable)));
@@ -235,9 +310,12 @@ mod tests {
         fs::create_dir(&file).unwrap();
         let written = changes.write(vec![addition.clone()]);
         assert!(matches!(written, Err(LogProblem::Save(_))));
-        assert_eq!(session.read_known_devices(), before);
+        let known = session.read_known_devices();
+        assert_eq!((&known.log, &known.access), (&before.log, &before.access));
 
         fs::remove_dir(&file).unwrap();
+        changes.receive(Vec::new()).unwrap();
+        assert_eq!(known_after_a_restart(&device), before, "written again");
         changes.write(vec![addition]).unwrap();
         assert_eq!(known_after_a_restart(&device), session.read_known_devices());
     }

@@ -587,6 +587,8 @@ pub struct RecoverySheet {
 /// An invitation to show to the invited device.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ShareableHouseholdInvitation {
+    /// The requests for it carry the same.
+    pub invitation_id: u64,
     pub invitation_code: String,
     pub qr_image: QrImage,
     pub expires_at: Timestamp,
@@ -596,6 +598,9 @@ pub struct ShareableHouseholdInvitation {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct JoinRequestSummary {
     pub request_id: u32,
+    pub invitation_id: u64,
+    /// Afterwards the device is turned away.
+    pub expires_at: Timestamp,
     pub device_name: String,
     /// Missing if it is another device of the same member.
     pub person_name: Option<String>,

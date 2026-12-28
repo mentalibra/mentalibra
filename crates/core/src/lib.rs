@@ -70,6 +70,7 @@ pub mod log_identifiers;
 #[cfg(test)]
 mod log_test_data;
 mod morning_summary;
+pub mod number_comparison;
 mod occurrence_times;
 pub mod person;
 pub mod person_document_mapper;

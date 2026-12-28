@@ -3,11 +3,12 @@
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use mentalibra_core::household::{
-    AreaDocument, DeviceId, DevicePublicKeys, MemberId, RecoveryCode,
+use mentalibra_core::{
+    device_log::JoinOffer,
+    household::{AreaDocument, DeviceId, DevicePublicKeys, MemberId, RecoveryCode},
 };
 use mentalibra_store::keys::{AreaKey, DeviceSecrets, JoiningDevice};
-use mentalibra_sync::rendezvous_provider::JoinCall;
+use mentalibra_sync::rendezvous_provider::{HangUp, JoinCall};
 
 use crate::session::KnownDevices;
 
@@ -32,16 +33,41 @@ pub struct ChosenNames {
     pub device_name: String,
 }
 
+/// The approval is gone, or it belongs to an earlier attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Outdated;
+
 #[derive(Debug, Default)]
 struct State {
     device: Option<JoiningDevice>,
     /// The inviting device, until somebody agreed to its offer.
     call: Option<JoinCall>,
+    /// What this device agreed to.
+    offer: Option<JoinOffer>,
+    /// The connection the answer comes on. Dropping it hangs up.
+    hang_up: Option<HangUp>,
     /// Kept until the approval of a recovering device was checked.
     code: Option<RecoveryCode>,
     /// Kept until the device joined, only when it recovers.
     names: Option<ChosenNames>,
     approval: Option<ApprovedDevice>,
+    /// Whether the person agreed to the approval. The recovery code has
+    /// proved already whose household it is.
+    is_accepted: bool,
+}
+
+impl State {
+    fn is_current(&self, asked_as: &DevicePublicKeys) -> bool {
+        let device = self.device.as_ref();
+        device.is_some_and(|device| device.public_keys == *asked_as)
+    }
+
+    fn is_named(&self, approval_id: &str) -> bool {
+        let device = self.device.as_ref();
+        device.is_some_and(|device| {
+            PendingJoinApproval::approval_id(&device.public_keys) == approval_id
+        })
+    }
 }
 
 /// Holds the keys of the joining device and its approval, only in memory: if
@@ -71,18 +97,40 @@ impl PendingJoinApproval {
             device: Some(device),
             code: Some(code),
             names: Some(names),
+            is_accepted: true,
             ..State::default()
         };
     }
 
     /// Keeps the inviting device waiting while somebody reads its offer.
     pub fn hold_call(&self, call: JoinCall) {
-        self.state().call = Some(call);
+        let mut state = self.state();
+        state.offer = Some(call.offer);
+        state.call = Some(call);
     }
 
     /// The inviting device. An offer is answered once.
     pub fn take_call(&self) -> Option<JoinCall> {
         self.state().call.take()
+    }
+
+    #[cfg(test)]
+    pub fn hold_offer(&self, offer: JoinOffer) {
+        self.state().offer = Some(offer);
+    }
+
+    /// What the current attempt agreed to.
+    pub fn read_offer(&self) -> Option<JoinOffer> {
+        self.state().offer
+    }
+
+    /// Keeps the connection open while the attempt that asked with these keys
+    /// is the current one, and hangs up otherwise.
+    pub fn hold_connection_for(&self, asked_as: &DevicePublicKeys, hang_up: HangUp) {
+        let mut state = self.state();
+        if state.is_current(asked_as) {
+            state.hang_up = Some(hang_up);
+        }
     }
 
     /// The names a recovering device will carry once it joined.
@@ -110,12 +158,22 @@ impl PendingJoinApproval {
             .collect()
     }
 
+    /// Notes that the person agreed to the approval named `approval_id`.
+    pub fn accept(&self, approval_id: &str) -> Result<(), Outdated> {
+        let mut state = self.state();
+        if state.approval.is_none() || !state.is_named(approval_id) {
+            return Err(Outdated);
+        }
+        state.is_accepted = true;
+        Ok(())
+    }
+
     /// The approval held for the attempt named `approval_id`, if it is
-    /// still the current one. Read under one lock with the attempt.
+    /// still the current one and was accepted. Read under one lock with the
+    /// attempt.
     pub fn read_approval_of(&self, approval_id: &str) -> Option<ApprovedDevice> {
         let state = self.state();
-        let device = state.device.as_ref()?;
-        (Self::approval_id(&device.public_keys) == approval_id)
+        (state.is_accepted && state.is_named(approval_id))
             .then(|| state.approval.clone())
             .flatten()
     }
@@ -128,11 +186,7 @@ impl PendingJoinApproval {
         let mut state = self.state();
         // Only the first approval of an attempt counts: the page may show it
         // already, and a later caller must not replace it.
-        let is_current = state.approval.is_none()
-            && state
-                .device
-                .as_ref()
-                .is_some_and(|device| device.public_keys == *asked_as);
+        let is_current = state.approval.is_none() && state.is_current(asked_as);
         if is_current {
             state.approval = Some(approval);
             state.code = None;
@@ -154,11 +208,7 @@ impl PendingJoinApproval {
     /// nothing already approved. Whether it was forgotten.
     pub fn discard_for(&self, asked_as: &DevicePublicKeys) -> bool {
         let mut state = self.state();
-        let is_current = state.approval.is_none()
-            && state
-                .device
-                .as_ref()
-                .is_some_and(|device| device.public_keys == *asked_as);
+        let is_current = state.approval.is_none() && state.is_current(asked_as);
         if is_current {
             *state = State::default();
         }
@@ -265,7 +315,34 @@ mod tests {
         assert!(pending.hold_approval_for(&second.public_keys, approval(&second)));
         assert!(pending.read_approval_of(&first_id).is_none());
         let second_id = PendingJoinApproval::approval_id(&second.public_keys);
+        assert!(pending.read_approval_of(&second_id).is_none(), "not yet");
+        assert_eq!(pending.accept(&first_id), Err(Outdated));
+        assert!(pending.read_approval_of(&second_id).is_none(), "not yet");
+        assert_eq!(pending.accept(&second_id), Ok(()));
         assert!(pending.read_approval_of(&second_id).is_some());
+        assert!(pending.read_approval_of(&first_id).is_none());
+    }
+
+    #[test]
+    fn nothing_can_be_accepted_before_there_is_an_approval() {
+        let pending = PendingJoinApproval::default();
+        assert_eq!(pending.accept(""), Err(Outdated));
+        let joining = device();
+        pending.hold_joining_device(joining.clone());
+        let id = PendingJoinApproval::approval_id(&joining.public_keys);
+        assert_eq!(pending.accept(&id), Err(Outdated));
+        assert!(pending.hold_approval_for(&joining.public_keys, approval(&joining)));
+        assert!(pending.read_approval_of(&id).is_none());
+    }
+
+    #[test]
+    fn a_recovered_device_needs_no_further_yes() {
+        let pending = PendingJoinApproval::default();
+        let joining = device();
+        pending.hold_recovering_device(joining.clone(), code(), names());
+        let id = PendingJoinApproval::approval_id(&joining.public_keys);
+        assert!(pending.hold_approval_for(&joining.public_keys, approval(&joining)));
+        assert!(pending.read_approval_of(&id).is_some());
     }
 
     #[test]

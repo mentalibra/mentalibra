@@ -83,7 +83,8 @@ export const shortSheetId = (sheetId: string) =>
 export const canPrint = (userAgent: string) => !/android/i.test(userAgent);
 
 export type RestoreOutcome =
-  | { kind: "Waiting" }
+  /** The answer carries the same identifier. */
+  | { kind: "Waiting"; value: string }
   | { kind: "Typos"; value: number[] }
   | { kind: "NotReachable" };
 

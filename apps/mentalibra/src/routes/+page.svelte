@@ -115,6 +115,8 @@
   // Whoever invited may have moved on to another page: lead them back.
   $effect(() => {
     const listening = onJoinRequest((request) => {
+      // One for an earlier invitation may still have been on its way.
+      if (request.invitation_id < joinRequest.invitationId) return;
       joinRequest.waiting = request;
       if ("household" in current.page) {
         current.page = { name: "pairing", household: current.page.household };

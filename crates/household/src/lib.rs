@@ -1,6 +1,7 @@
 //! What the app can do with a household. Knows nothing about the UI.
 
 pub mod alarm_provider;
+mod approved_join_mapping;
 pub mod area_access_interactors;
 pub mod area_changes;
 pub mod area_selection;
@@ -42,6 +43,7 @@ pub mod household_schedule;
 mod household_summary_mapping;
 pub mod household_tasks;
 pub mod imported_events;
+pub mod invited_device;
 pub mod job_claims;
 pub mod job_execution;
 pub mod job_interactors;
@@ -59,7 +61,7 @@ pub mod log_entry_factory;
 mod member_factory;
 pub mod notification_provider;
 pub mod open_areas;
-mod open_household_invitations;
+pub mod open_household_invitations;
 pub mod pairing_interactors;
 pub mod partner_sync;
 pub mod pending_join_approval;
@@ -104,7 +106,6 @@ mod vault_key;
 mod vault_rules;
 #[cfg(test)]
 mod vault_tests;
-pub mod waiting_request;
 pub mod wake_endpoints;
 pub mod wake_interactors;
 pub mod wake_rules;

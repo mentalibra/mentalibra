@@ -222,6 +222,7 @@ pub(crate) mod test_data {
     use mentalibra_core::{
         device_log::{LogChange, Ownership},
         household::{AreaDocument, AreaId, DeviceId},
+        number_comparison::ComparisonNumber,
     };
     use mentalibra_store::{
         keyring_protector::KeyringProtector,
@@ -241,11 +242,11 @@ pub(crate) mod test_data {
         join_request_factory::JoinRequestFactory,
         log_entry_factory::LogEntryFactory,
         member_factory::MemberFactory,
+        open_household_invitations::WaitingJoin,
         private_area::PrivateArea,
         session::OpenHousehold,
         setup_interactors::test_data::{PIN, TestDevice, draft, forge_entry, id_of, offer},
         sync_queue::{SyncPauses, SyncRequests},
-        waiting_request::WaitingJoin,
     };
 
     /// A device of a household with everything it was told.
@@ -310,7 +311,13 @@ pub(crate) mod test_data {
         ) -> Self {
             let secrets = SecretProvider::draw_device_secrets();
             let waiting = WaitingJoin {
+                expires_at: mentalibra_core::household::Timestamp { unix_millis: 0 },
                 request_id: 1,
+                invitation_id: 1,
+                number: ComparisonNumber {
+                    digits: String::new(),
+                },
+                tries_left: 1,
                 request: JoinRequestFactory::create(
                     &JoinRequestFactory::create_device(secrets.clone(), "Another device"),
                     &offer(&self.session, Ownership::from(&purpose)),
@@ -573,10 +580,10 @@ mod tests {
             on_join_answer,
         );
         let lines: Vec<String> = sheet.lines.iter().map(|line| line.digits.clone()).collect();
-        assert_eq!(
+        assert!(matches!(
             tablet_recovery.restore_family_area(&lines, "Alex", "Tablet"),
-            RestoreOutcome::Waiting
-        );
+            RestoreOutcome::Waiting(_)
+        ));
         assert!(phone_recovery.approve_by_recovery_sheet().is_some());
         let JoinAnswer::Approved(shown) = answers.recv_timeout(Duration::from_secs(5)).unwrap()
         else {

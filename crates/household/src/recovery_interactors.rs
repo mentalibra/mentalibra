@@ -65,8 +65,8 @@ pub enum VerifyOutcome {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", content = "value")]
 pub enum RestoreOutcome {
-    /// The answer comes later as a [`JoinAnswer`].
-    Waiting,
+    /// The answer comes later as a [`JoinAnswer`] with the same identifier.
+    Waiting(String),
     /// These lines were not copied correctly. Nothing was sent.
     Typos(Vec<u8>),
     /// Another device waits with the same code, or there is no network.
@@ -185,7 +185,9 @@ impl RecoveryInteractors {
         );
         let on_give_up = move || {
             if pending.discard_for(&asked_as) {
-                on_join_answer(JoinAnswer::NotReachable);
+                on_join_answer(JoinAnswer::NotReachable(PendingJoinApproval::approval_id(
+                    &asked_as,
+                )));
             }
         };
         let waiting = self.rendezvous.wait_for_household(
@@ -197,7 +199,7 @@ impl RecoveryInteractors {
             on_give_up,
         );
         match waiting {
-            Ok(()) => RestoreOutcome::Waiting,
+            Ok(()) => RestoreOutcome::Waiting(PendingJoinApproval::approval_id(&asked_as)),
             Err(_) => {
                 self.pending_join_approval.discard();
                 RestoreOutcome::NotReachable
@@ -334,7 +336,7 @@ fn receive_recovery_approval(
     if !RecoveryApprovalRules::check_approval(&approved, asked_as, &code) {
         return None;
     }
-    let answer = ApprovedJoin::of(&approved, asked_as);
+    let answer = ApprovedJoin::from((&approved, asked_as));
     pending
         .hold_approval_for(asked_as, approved)
         .then_some(JoinAnswer::Approved(answer))
@@ -735,11 +737,12 @@ mod tests {
         #[test]
         fn a_new_device_joins_a_locked_household_with_the_code_alone() {
             let (household, new) = devices();
-            assert_eq!(
-                new.page
-                    .restore_family_area(&household.lines, "Robin", "Tablet"),
-                RestoreOutcome::Waiting
-            );
+            let outcome = new
+                .page
+                .restore_family_area(&household.lines, "Robin", "Tablet");
+            let device = new.pairing.pending_join_approval().read_joining_device();
+            let attempt = PendingJoinApproval::approval_id(&device.unwrap().public_keys);
+            assert_eq!(outcome, RestoreOutcome::Waiting(attempt));
             let joined = household.page.approve_by_recovery_sheet().expect("let in");
             // Whoever listens at the address of the sheet hears no names.
             assert_eq!(joined.device_name, RESTORED_DEVICE_NAME);
@@ -926,7 +929,7 @@ mod tests {
             let (household, new) = devices();
             new.page
                 .restore_family_area(&household.lines, "Robin", "Tablet");
-            assert_eq!(next(&new.answers), JoinAnswer::NotReachable);
+            assert!(matches!(next(&new.answers), JoinAnswer::NotReachable(_)));
             assert!(
                 new.pairing
                     .pending_join_approval()
@@ -967,7 +970,7 @@ mod tests {
             }
             let heard = new.answers.try_recv();
             assert!(
-                matches!(heard, Err(_) | Ok(JoinAnswer::NotReachable)),
+                matches!(heard, Err(_) | Ok(JoinAnswer::NotReachable(_))),
                 "nobody even called"
             );
             assert_eq!(count_devices(&household.session), 1);

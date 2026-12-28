@@ -94,6 +94,8 @@ pub fn run() {
             household::show_household,
             pairing::agree_to_offer,
             pairing::confirm_join,
+            pairing::cancel_joining,
+            pairing::accept_join_approval,
             pairing::finish_joining,
             pairing::invite_own_device,
             pairing::invite_person,

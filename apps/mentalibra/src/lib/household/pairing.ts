@@ -21,6 +21,8 @@ export type DeviceSummary = {
 export type QrImage = { size: number; modules: boolean[] };
 
 export type Invitation = {
+  /** The requests for it carry the same. */
+  invitation_id: number;
   invitation_code: string;
   qr_image: QrImage;
   expires_at: { unix_millis: number };
@@ -28,6 +30,9 @@ export type Invitation = {
 
 export type JoinRequestSummary = {
   request_id: number;
+  invitation_id: number;
+  /** Afterwards the device is turned away. */
+  expires_at: { unix_millis: number };
   device_name: string;
   /** Missing if it is another device of the same member. */
   person_name: string | null;
@@ -42,22 +47,46 @@ export type JoinOutcome =
   | { kind: "InvalidCode" }
   | { kind: "NotReachable" };
 
-export type AgreeOutcome = { kind: "RequestSent" } | { kind: "NotReachable" };
+export type AgreeOutcome =
+  /** Somebody has to type this number on the other device now. */
+  | { kind: "Number"; value: { digits: string; approval_id: string } }
+  /** Another device was faster, or the invitation has ended. */
+  | { kind: "TurnedAway" }
+  /** The other device did not keep to the rules. */
+  | { kind: "Untrusted" }
+  | { kind: "NotReachable" };
+
+/** The device that was let in, and all devices by now. */
+export type AddedDevice = { device_id: string; devices: DeviceSummary[] };
 
 export type ConfirmOutcome =
-  | { kind: "Confirmed"; value: DeviceSummary[] }
+  | { kind: "Confirmed"; value: AddedDevice }
+  /** The device is in the household, but the answer did not reach it. */
+  | { kind: "Unheard"; value: AddedDevice }
   | { kind: "PrivateAreaLocked" }
-  /** This device may not let anybody in. The other one was turned away. */
-  | { kind: "Unavailable" };
+  /** How many tries are left. */
+  | { kind: "WrongNumber"; value: number }
+  /** The other device was turned away. */
+  | { kind: "TooManyTries" }
+  /**
+   * This device may not let anybody in, or the invitation is too old. The
+   * other device was turned away.
+   */
+  | { kind: "Unavailable" }
+  /** Decided already, or a new invitation replaced it. Nothing was changed. */
+  | { kind: "Outdated" };
 
 /** The page hands `approval_id` back with the PIN. */
 export type ApprovedJoin = { household: HouseholdSummary; approval_id: string };
 
+/** Without an approval, the value is the identifier of the attempt. */
 export type JoinAnswer =
   | { kind: "Approved"; value: ApprovedJoin }
-  | { kind: "Rejected" }
+  | { kind: "Rejected"; value: string }
   /** Only with the recovery sheet: nobody of the household called in time. */
-  | { kind: "NotReachable" };
+  | { kind: "NotReachable"; value: string };
+
+export type AcceptOutcome = { kind: "Accepted" } | { kind: "Outdated" };
 
 export type FinishOutcome =
   | { kind: "Finished"; value: HouseholdSummary }
@@ -88,11 +117,18 @@ export const joinWithCode = (invitationCode: string, deviceName: string) =>
 export const agreeToOffer = () => invoke<AgreeOutcome>("agree_to_offer");
 
 /** Rejects if the new device could not be saved. It was turned away then. */
-export const confirmJoin = (requestId: number) =>
-  invoke<ConfirmOutcome>("confirm_join", { requestId });
+export const confirmJoin = (requestId: number, typedNumber: string) =>
+  invoke<ConfirmOutcome>("confirm_join", { requestId, typedNumber });
 
 export const rejectJoin = (requestId: number) =>
   invoke<void>("reject_join", { requestId });
+
+/** Breaks the attempt off. Nothing was saved yet. */
+export const cancelJoining = () => invoke<void>("cancel_joining");
+
+/** The person saw the other device name this one as let in. */
+export const acceptJoinApproval = (approvalId: string) =>
+  invoke<AcceptOutcome>("accept_join_approval", { approvalId });
 
 /** Rejects if the household could not be saved. */
 /** Saves only the approval the page showed. */
@@ -105,20 +141,45 @@ export const onJoinRequest = (handle: (request: JoinRequestSummary) => void) =>
 export const onJoinAnswer = (handle: (answer: JoinAnswer) => void) =>
   listen<JoinAnswer>("join-answer", ({ payload }) => handle(payload));
 
+/**
+ * The answer to this attempt. It may arrive before the page knows the attempt,
+ * and one to an earlier attempt may still be on its way.
+ */
+export const findAnswer = (
+  answers: JoinAnswer[],
+  attemptId: string,
+): JoinAnswer | undefined =>
+  answers.find(
+    ({ kind, value }) =>
+      (kind === "Approved" ? value.approval_id : value) === attemptId,
+  );
+
 /** What went wrong, or null if joining goes on. */
 export function problemAfterJoin(
   outcome: JoinOutcome | AgreeOutcome,
 ): MessageKey | null {
   switch (outcome.kind) {
     case "Offered":
-    case "RequestSent":
+    case "Number":
       return null;
     case "InvalidCode":
       return "invalidCode";
     case "NotReachable":
       return "inviterNotReachable";
+    case "TurnedAway":
+      return "otherDeviceFaster";
+    case "Untrusted":
+      return "inviterUntrusted";
   }
 }
+
+/** In two groups, easier to read out and to type. */
+export const groupDigits = (digits: string): string =>
+  `${digits.slice(0, 3)} ${digits.slice(3)}`;
+
+/** Whether six digits were typed. Spaces and hyphens do not count. */
+export const isNumberComplete = (typed: string): boolean =>
+  /^\d{6}$/.test(typed.replace(/[\s-]/g, ""));
 
 /** What somebody agrees to on the new device. */
 export const offerText = (joiningAs: JoiningAs): MessageKey =>

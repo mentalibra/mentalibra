@@ -2,13 +2,15 @@
 
 use crate::{
     dialog::JoinRequestSummary, household_invitation_rules::HouseholdInvitationPurpose,
-    waiting_request::WaitingJoin,
+    open_household_invitations::WaitingJoin,
 };
 
 impl From<&WaitingJoin> for JoinRequestSummary {
     fn from(waiting: &WaitingJoin) -> Self {
         Self {
             request_id: waiting.request_id,
+            invitation_id: waiting.invitation_id,
+            expires_at: waiting.expires_at,
             device_name: waiting.request.device_name.clone(),
             person_name: match &waiting.purpose {
                 HouseholdInvitationPurpose::OwnDevice => None,

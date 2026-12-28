@@ -12,8 +12,10 @@
     invitePerson,
     removeDevices,
     showDevices,
+    type AddedDevice,
     type DeviceSummary,
     type Invitation,
+    type JoinRequestSummary,
   } from "./pairing.ts";
   import RemovalView from "./RemovalView.svelte";
 
@@ -22,6 +24,8 @@
   let invitation = $state<Invitation | null>(null);
   let personName = $state("");
   let notice = $state<MessageKey | null>(null);
+  let addedName = $state("");
+  let addedId = $state<string>();
   let busy = $state(false);
   let removalTarget = $state<string | null>(null);
   let disputed = $state<DisputedRemoval[]>([]);
@@ -39,9 +43,18 @@
     busy = true;
     notice = null;
     try {
-      invitation = await create();
-      // A request for an earlier invitation ends with it.
-      joinRequest.waiting = null;
+      const created = await create();
+      invitation = created;
+      joinRequest.invitationId = created.invitation_id;
+      // A request for an earlier invitation ends with it. One for this
+      // invitation may be here already.
+      if (joinRequest.waiting?.invitation_id !== created.invitation_id) {
+        joinRequest.waiting = null;
+      }
+      devices = await showDevices();
+      if (devices.some(({ device_id }) => device_id === addedId)) {
+        notice = "deviceAddedBefore";
+      }
     } finally {
       busy = false;
     }
@@ -72,17 +85,43 @@
   function showDecided(decided: DisputedRemoval[]) {
     disputed = decided;
     notice = "answerSaved";
+    refreshDevices();
+  }
+
+  function refreshDevices() {
     void showDevices().then((shown) => (devices = shown));
   }
 
-  function finishInvitation(result: MessageKey) {
-    invitation = null;
-    personName = "";
-    notice = result;
+  const isCurrent = (asked: JoinRequestSummary) =>
+    asked.invitation_id === joinRequest.invitationId;
+
+  /** A newer invitation may be open by now. Then its page stays as it is. */
+  function finishInvitation(result: MessageKey, asked: JoinRequestSummary) {
+    if (isCurrent(asked)) {
+      invitation = null;
+      personName = "";
+      notice = result;
+    }
+    if (result === "requestOutdated") refreshDevices();
+  }
+
+  function showAdded(
+    result: MessageKey,
+    added: AddedDevice,
+    asked: JoinRequestSummary,
+  ) {
+    if (!isCurrent(asked)) {
+      refreshDevices();
+      return;
+    }
+    addedId = added.device_id;
+    addedName = asked.device_name;
+    devices = added.devices;
+    finishInvitation(result, asked);
   }
 
   $effect(() => {
-    void showDevices().then((shown) => (devices = shown));
+    refreshDevices();
     void showDisputedRemovals().then((shown) => (disputed = shown));
   });
 </script>
@@ -130,17 +169,16 @@
   </ul>
 
   {#if notice}
-    <p role="status">{t(locale, notice)}</p>
+    <p role="status">
+      {t(locale, notice).replace("{device}", () => addedName)}
+    </p>
   {/if}
   {#if joinRequest.waiting}
     {#key joinRequest.waiting.request_id}
       <JoinRequestView
         request={joinRequest.waiting}
-        onconfirm={(confirmed) => {
-          devices = confirmed;
-          finishInvitation("deviceAdded");
-        }}
-        onreject={() => finishInvitation("deviceTurnedAway")}
+        onconfirm={showAdded}
+        onreject={(asked) => finishInvitation("deviceTurnedAway", asked)}
         onfail={finishInvitation}
       />
     {/key}

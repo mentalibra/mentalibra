@@ -9,7 +9,8 @@ use mentalibra_household::{
         DeviceSummary, DisputedRemovalSummary, RemovalDecision, ShareableHouseholdInvitation,
     },
     pairing_interactors::{
-        AgreeOutcome, ConfirmOutcome, FinishOutcome, JoinOutcome, PairingListeners, RemoveOutcome,
+        AcceptOutcome, AgreeOutcome, ConfirmOutcome, FinishOutcome, JoinOutcome, PairingListeners,
+        RemoveOutcome,
     },
 };
 use mentalibra_store::save_error::SaveError;
@@ -117,10 +118,11 @@ pub fn confirm_join(
     app: AppHandle,
     interactors: State<'_, SharedInteractors>,
     request_id: u32,
+    typed_number: String,
 ) -> Result<ConfirmOutcome, String> {
     interactors
         .run(&app, |interactors| {
-            interactors.pairing.confirm_join(request_id)
+            interactors.pairing.confirm_join(request_id, &typed_number)
         })
         .map_err(|error| error.to_string())
 }
@@ -130,6 +132,22 @@ pub fn reject_join(app: AppHandle, interactors: State<'_, SharedInteractors>, re
     interactors.run(&app, |interactors| {
         interactors.pairing.reject_join(request_id);
     });
+}
+
+#[tauri::command(async)]
+pub fn cancel_joining(app: AppHandle, interactors: State<'_, SharedInteractors>) {
+    interactors.run(&app, |interactors| interactors.pairing.cancel_joining());
+}
+
+#[tauri::command(async)]
+pub fn accept_join_approval(
+    app: AppHandle,
+    interactors: State<'_, SharedInteractors>,
+    approval_id: String,
+) -> AcceptOutcome {
+    interactors.run(&app, |interactors| {
+        interactors.pairing.accept_join_approval(&approval_id)
+    })
 }
 
 #[tauri::command(async)]

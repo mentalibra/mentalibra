@@ -44,6 +44,26 @@ impl OpenHousehold {
             key: keys.find(|key| key.area_id == area_id)?,
         })
     }
+
+    /// The private document with its key, if it is open.
+    pub fn into_private_area(self) -> Option<KeyedArea> {
+        let private = self.keyring.personal_key_wrapped.area_id;
+        self.into_area(private)
+    }
+
+    /// Adds the private area, unless it is open here anyway.
+    #[must_use]
+    pub fn with_private_area(mut self, area: Option<KeyedArea>) -> Self {
+        let is_open = |area: &KeyedArea| {
+            let mut keys = self.area_keys.iter();
+            keys.any(|key| key.area_id == area.key.area_id)
+        };
+        if let Some(area) = area.filter(|area| !is_open(area)) {
+            self.area_keys.push(area.key);
+            self.documents.push(area.document);
+        }
+        self
+    }
 }
 
 /// What this device knows about the devices of the household.
