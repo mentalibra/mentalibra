@@ -8,6 +8,7 @@ use mentalibra_core::{
     list::{ListKind, Urgency},
     list_draft::ListProblem,
     reminder::{NotificationAccess, ReminderPreferences, ReminderProblem},
+    routine_draft::RoutineProblem,
     task_draft::AssignmentScope,
     visibility::Visibility,
 };
@@ -774,4 +775,112 @@ pub struct WakeSettings {
 pub struct DistributorSummary {
     pub distributor_id: String,
     pub name: String,
+}
+
+/// A step of a routine as it was typed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StepInput {
+    /// Hexadecimal. Missing for a new one.
+    pub step_id: Option<String>,
+    pub title: String,
+    pub minutes: u16,
+    pub is_break: bool,
+}
+
+/// A routine as it was typed, with the identifiers the page was given.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoutineInput {
+    pub title: String,
+    /// On the clock of its time zone.
+    pub goal_time: Time,
+    /// Missing for a new one: it gets the one of this device.
+    pub time_zone: Option<String>,
+    /// 1 for Monday.
+    pub weekdays: Vec<i8>,
+    pub steps: Vec<StepInput>,
+    /// Who carries it out.
+    pub member_ids: Vec<String>,
+    /// Whom it is for.
+    pub person_ids: Vec<String>,
+    pub lead_minutes: u16,
+    pub holds_back: bool,
+    pub paused_until: Option<Date>,
+}
+
+/// What was changed about a routine on its form.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct RoutineEditInput {
+    /// Hexadecimal.
+    pub routine_id: String,
+    /// As the form showed it.
+    pub before: RoutineInput,
+    pub after: RoutineInput,
+}
+
+/// Which routines the page shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RoutineFilter {
+    Active,
+    /// Deleted ones, the latest first.
+    Trash,
+}
+
+/// A routine among others.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RoutineRow {
+    /// Hexadecimal.
+    pub routine_id: String,
+    pub title: String,
+    /// On the clock of its time zone, like the goal. Missing if it cannot be
+    /// calculated.
+    pub starts_at: Option<Time>,
+    /// Only if this device has another one.
+    pub other_time_zone: Option<String>,
+    /// Whom it is for.
+    pub person_names: Vec<String>,
+    /// Only while it is paused.
+    pub paused_until: Option<Date>,
+    /// What the form begins with to edit the routine.
+    pub draft: RoutineInput,
+    /// What somebody else made of the steps at the same time.
+    pub other_steps: Vec<StepInput>,
+    /// Without this, the routine never reminds. It was damaged or comes from a
+    /// newer app.
+    pub is_readable: bool,
+}
+
+/// The routines that match a filter, and what a new one needs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RoutinesSummary {
+    pub filter: RoutineFilter,
+    pub rows: Vec<RoutineRow>,
+    pub persons: Vec<PersonName>,
+}
+
+/// A step with the time it begins.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct StepRow {
+    /// Hexadecimal.
+    pub step_id: String,
+    pub title: String,
+    /// On the clock of the routine.
+    pub begins: Time,
+    pub minutes: u16,
+    pub is_break: bool,
+}
+
+/// What the form of a routine shows while somebody types.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", content = "value")]
+pub enum PreviewRoutineOutcome {
+    Planned(Vec<StepRow>),
+    Invalid(RoutineProblem),
+}
+
+/// How creating a routine ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", content = "value")]
+pub enum CreateRoutineOutcome {
+    Saved,
+    Invalid(RoutineProblem),
 }
