@@ -48,6 +48,12 @@
 //!              backups of this person (112 bytes)
 //!
 //! family area
+//!   routine:<id>
+//!              { title, goal_time, time_zone, weekdays, steps (JSON),
+//!                members { <id>: true }, persons { <id>: true },
+//!                lead_minutes, holds_back, paused_until, created_at,
+//!                trashed_at }
+//!                The steps are always replaced as a whole
 //!   busy:<id>:<field>
 //!              member_id, time (JSON), excluded:<day>
 //!   reminders:<member id>
@@ -75,7 +81,7 @@
 //! ```
 
 use crate::household::{
-    BusyId, DeviceId, EventId, FeedId, ItemId, JobId, ListId, MemberId, TaskId,
+    BusyId, DeviceId, EventId, FeedId, ItemId, JobId, ListId, MemberId, RoutineId, TaskId,
 };
 
 /// Version of this layout. Raise it only for changes older apps cannot read.
@@ -150,6 +156,12 @@ pub(crate) const EXCLUDED: &str = "excluded:";
 /// Starts the field of a block that an event does not have any more.
 pub(crate) const FORMER_BUSY: &str = "former_busy:";
 
+pub(crate) const GOAL_TIME: &str = "goal_time";
+pub(crate) const STEPS: &str = "steps";
+pub(crate) const LEAD_MINUTES: &str = "lead_minutes";
+pub(crate) const HOLDS_BACK: &str = "holds_back";
+pub(crate) const PAUSED_UNTIL: &str = "paused_until";
+
 /// What another calendar says about an event.
 pub(crate) const SERVER_VERSION: &str = "server_version";
 
@@ -182,6 +194,8 @@ pub(crate) const LIST: &str = "list:";
 pub(crate) const LIST_ITEM: &str = "list_item:";
 /// Starts the key of a task.
 pub(crate) const TASK: &str = "task:";
+/// Starts the key of a routine.
+pub(crate) const ROUTINE: &str = "routine:";
 /// Starts the key of a cared-for person.
 pub(crate) const PERSON: &str = "person:";
 /// Starts the key of the reminder preferences of a member.
@@ -198,6 +212,11 @@ pub(crate) const SHEET_SEAL: &str = "sheet_seal:";
 /// Where the task is, at the root of its area.
 pub(crate) fn task_key(task_id: TaskId) -> String {
     format!("{TASK}{task_id}")
+}
+
+/// Where the routine is, at the root of the family area.
+pub(crate) fn routine_key(routine_id: RoutineId) -> String {
+    format!("{ROUTINE}{routine_id}")
 }
 
 /// Where the list is, at the root of its area.

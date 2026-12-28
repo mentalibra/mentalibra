@@ -82,6 +82,14 @@ id_type!(
     ItemId
 );
 id_type!(
+    /// Identifies a routine.
+    RoutineId
+);
+id_type!(
+    /// Identifies a step of a routine.
+    StepId
+);
+id_type!(
     /// Identifies work in the background.
     JobId
 );
