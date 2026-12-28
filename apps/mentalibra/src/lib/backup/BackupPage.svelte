@@ -112,7 +112,7 @@
           <p role="alert">{t(locale, problem)}</p>
         {/if}
         {#if !hasFolders}
-          <p>{t(locale, "backupOnlyWindows")}</p>
+          <p>{t(locale, "backupNotHere")}</p>
         {:else if !status.has_usable_sheet}
           <p>{t(locale, "backupNeedsSheet")}</p>
         {:else if status.folder_name}
