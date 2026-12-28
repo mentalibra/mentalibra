@@ -18,7 +18,7 @@ use serde::Serialize;
 
 use crate::{
     area_changes::AreaChanges,
-    backup_folder_provider::FolderPicker,
+    backup_folder_provider::{BackupFolderProvider, FolderPicker},
     backup_rules::{BackupRules, BackupTrigger},
     clock_provider::ClockProvider,
     dialog::{BackupStatus, RecoverySheet},
@@ -94,6 +94,7 @@ impl BackupInteractors {
         sync_queue: SyncQueue,
         notices: SyncNotices,
         folder_picker: Arc<dyn FolderPicker>,
+        folder_provider: Arc<dyn BackupFolderProvider>,
     ) -> Self {
         let files = HouseholdFileProvider::new(folder);
         let settings = BackupSettingsStore::new(files.clone(), keystore);
@@ -105,6 +106,7 @@ impl BackupInteractors {
                 settings.clone(),
                 areas,
                 area_changes.clone(),
+                folder_provider,
             ),
             area_changes,
             personal_key: PersonalBackupKey::new(session.clone(), settings.clone()),
@@ -285,7 +287,7 @@ pub(crate) mod test_data {
 
     use super::*;
     use crate::{
-        backup_folder_provider::test_data::backup_folder,
+        backup_folder_provider::{DiskFolderProvider, test_data::backup_folder},
         pending_join_approval::PendingJoinApproval,
         recovery_interactors::{RecoveryInteractors, VerifyOutcome},
         setup_interactors::test_data::{PIN, TestDevice, draft, unheard_queue},
@@ -437,6 +439,7 @@ pub(crate) mod test_data {
             unheard_queue(),
             SyncNotices::default(),
             picker,
+            Arc::new(DiskFolderProvider),
         )
     }
 }
@@ -457,7 +460,7 @@ mod tests {
 
     use super::{test_data::*, *};
     use crate::{
-        backup_folder_provider::{BackupFolderProvider, test_data::backup_folder},
+        backup_folder_provider::{DiskFolderProvider, test_data::backup_folder},
         setup_interactors::test_data::PIN,
     };
 
@@ -557,7 +560,9 @@ mod tests {
 
         let folder = backup_folder(app.place.path());
         let written = app.page.settings.load_settings().written_files;
-        let files = BackupFolderProvider::list_files(&folder, "", &written).unwrap();
+        let files = DiskFolderProvider
+            .list_files(&folder, "", &written)
+            .unwrap();
         let sheets: BTreeSet<_> = files
             .iter()
             .map(|file| file.written.unwrap().sheet_id)

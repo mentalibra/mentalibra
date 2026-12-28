@@ -100,6 +100,7 @@ object BackgroundSync {
   fun prepare(context: Context) {
     Reminders.prepare(context)
     Wake.prepare(context)
+    Backups.prepare(context)
     prepareContext(context.applicationContext)
   }
 
@@ -115,6 +116,7 @@ object BackgroundSync {
     Reminders.prepare(context)
     Updates.prepare(context)
     Wake.prepare(context)
+    Backups.prepare(context)
     resumeWork()
   }
 

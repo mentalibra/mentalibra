@@ -24,12 +24,11 @@ use mentalibra_household::{
     vault_interactors::VaultInteractors,
     wake_interactors::WakeInteractors,
 };
-use mentalibra_store::keystore_provider::KeystoreProvider;
 use mentalibra_sync::rendezvous_provider::RendezvousProvider;
 use tauri::{AppHandle, Manager};
 
 use crate::{
-    android_context::with_context,
+    android_context::{system_keystore, with_context},
     autostart_system::AutostartSystem,
     pairing::pairing_listeners,
     sync::{SyncedHousehold, announce_to_pages},
@@ -63,7 +62,7 @@ impl Interactors {
             .app_local_data_dir()
             .expect("the system names a folder for app data")
             .join("household");
-        let keystore = KeystoreProvider::for_this_system(&app.config().identifier);
+        let keystore = system_keystore(&app.config().identifier);
         announce_to_pages(app);
         let household = SyncedHousehold::shared(&folder, keystore.clone());
         let session = household.session.clone();

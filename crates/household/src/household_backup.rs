@@ -21,6 +21,7 @@ use crate::{
     area_changes::AreaChanges,
     backup_content_factory::BackupContentFactory,
     backup_files::BackupFiles,
+    backup_folder_provider::BackupFolderProvider,
     backup_rules::{BackupRules, BackupTrigger},
     household_devices::HouseholdDevices,
     personal_backup_key::PersonalBackupKey,
@@ -35,6 +36,7 @@ pub struct HouseholdBackup {
     personal_key: PersonalBackupKey,
     areas: AreaStore,
     area_changes: AreaChanges,
+    folder_provider: Arc<dyn BackupFolderProvider>,
     running: Arc<Mutex<()>>,
 }
 
@@ -53,6 +55,7 @@ impl HouseholdBackup {
         settings: BackupSettingsStore,
         areas: AreaStore,
         area_changes: AreaChanges,
+        folder_provider: Arc<dyn BackupFolderProvider>,
     ) -> Self {
         Self {
             personal_key: PersonalBackupKey::new(session.clone(), settings.clone()),
@@ -60,6 +63,7 @@ impl HouseholdBackup {
             session,
             settings,
             area_changes,
+            folder_provider,
             running: Arc::default(),
         }
     }
@@ -180,6 +184,7 @@ impl HouseholdBackup {
         let bytes = BackupCodec::encode(&sealed).map_err(|_| BackupProblem::TooLarge)?;
         let former_sheets = BackupRules::find_former_sheets(settings, record.sheet_id, now);
         let written_files = BackupFiles::save(
+            &*self.folder_provider,
             folder,
             settings,
             record.sheet_id,

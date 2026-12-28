@@ -771,8 +771,8 @@ export const messages = {
       "Choose a folder that is not only on this device, for example one that your cloud storage copies, or a USB stick. Mentalibra then saves there once a day if something changed.",
     backUpNow: "Back up now",
     backingUp: "Backing up …",
-    backupOnlyWindows:
-      "For now, backups are made on a Windows computer of your household. You can check one here.",
+    backupNotHere:
+      "Backups are made on the phones and Windows computers of your household. You can check one here.",
     backupNeedsSheet:
       "Backups need a recovery sheet from this version of the app. Please make a new one first.",
     backupNoSheet:
@@ -1655,8 +1655,8 @@ export const messages = {
       "Wähle einen Ordner, der nicht nur auf diesem Gerät liegt, zum Beispiel einen, den euer Cloudspeicher kopiert, oder einen USB-Stick. Mentalibra sichert dann einmal am Tag dorthin, wenn sich etwas geändert hat.",
     backUpNow: "Jetzt sichern",
     backingUp: "Sichert …",
-    backupOnlyWindows:
-      "Gesichert wird vorerst auf einem Windows-Rechner eures Haushalts. Prüfen kannst du eine Sicherung auch hier.",
+    backupNotHere:
+      "Gesichert wird auf den Handys und Windows-Rechnern eures Haushalts. Prüfen kannst du eine Sicherung auch hier.",
     backupNeedsSheet:
       "Für Sicherungen braucht ihr ein Notfallblatt aus dieser Version der App. Bitte lege zuerst ein neues an.",
     backupNoSheet:

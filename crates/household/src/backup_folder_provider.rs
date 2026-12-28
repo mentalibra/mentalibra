@@ -25,13 +25,88 @@ pub trait FolderPicker: fmt::Debug + Send + Sync {
 }
 
 /// Reads and writes the files in that folder.
-#[derive(Debug)]
-pub struct BackupFolderProvider;
+pub trait BackupFolderProvider: fmt::Debug + Send + Sync {
+    /// The names of all files in it.
+    fn list_names(&self, folder: &BackupFolder) -> Result<Vec<String>, BackupProblem>;
 
-impl BackupFolderProvider {
-    /// Writes a new file. It gets its name once all of it lies safely on the
-    /// disk, so that nobody ever sees half of it.
-    pub fn write_file(
+    fn open_file(
+        &self,
+        folder: &BackupFolder,
+        file_name: &str,
+    ) -> Result<Box<dyn Read>, BackupProblem>;
+
+    /// Writes a new file, never to one that is there already.
+    fn write_file(
+        &self,
+        folder: &BackupFolder,
+        file_name: &str,
+        bytes: &[u8],
+    ) -> Result<(), BackupProblem>;
+
+    fn delete_file(&self, folder: &BackupFolder, file_name: &str) -> Result<(), BackupProblem>;
+
+    /// Whether the file holds exactly `bytes`. Reads no more than that, even
+    /// if somebody else changes the file meanwhile.
+    fn check_file(
+        &self,
+        folder: &BackupFolder,
+        file_name: &str,
+        bytes: &[u8],
+    ) -> Result<(), BackupProblem> {
+        let mut file = self.open_file(folder, file_name)?;
+        let is_same = has_content(&mut file, bytes).map_err(|error| to_problem(&error))?;
+        is_same.then_some(()).ok_or(BackupProblem::Damaged)
+    }
+
+    /// The files whose name begins like this. `written_files` tells which of
+    /// them are as this device wrote them.
+    fn list_files(
+        &self,
+        folder: &BackupFolder,
+        prefix: &str,
+        written_files: &[WrittenFile],
+    ) -> Result<Vec<BackupFileInfo>, BackupProblem> {
+        let find_written = |file_name: &str| {
+            let file = self.open_file(folder, file_name).ok()?;
+            let digest = calculate_digest(file).ok()??;
+            let mut written = written_files.iter();
+            written.find(|file| file.digest == digest).copied()
+        };
+        let names = self.list_names(folder)?.into_iter();
+        Ok(names
+            .filter(|name| name.starts_with(prefix))
+            .map(|file_name| BackupFileInfo {
+                written: find_written(&file_name),
+                file_name,
+            })
+            .collect())
+    }
+}
+
+/// A folder of the file system.
+#[derive(Debug)]
+pub struct DiskFolderProvider;
+
+impl BackupFolderProvider for DiskFolderProvider {
+    fn list_names(&self, folder: &BackupFolder) -> Result<Vec<String>, BackupProblem> {
+        let entries = fs::read_dir(&folder.location).map_err(|error| to_problem(&error))?;
+        let names = entries.filter_map(|entry| entry.ok()?.file_name().into_string().ok());
+        Ok(names.collect())
+    }
+
+    fn open_file(
+        &self,
+        folder: &BackupFolder,
+        file_name: &str,
+    ) -> Result<Box<dyn Read>, BackupProblem> {
+        let file = File::open(find_path(folder, file_name)?).map_err(|error| to_problem(&error))?;
+        Ok(Box::new(file))
+    }
+
+    /// The file gets its name once all of it lies safely on the disk, so that
+    /// nobody ever sees half of it.
+    fn write_file(
+        &self,
         folder: &BackupFolder,
         file_name: &str,
         bytes: &[u8],
@@ -52,43 +127,7 @@ impl BackupFolderProvider {
         published.map_err(|error| to_problem(&error))
     }
 
-    /// Whether the file holds exactly `bytes`. Reads no more than that, even
-    /// if somebody else changes the file meanwhile.
-    pub fn check_file(
-        folder: &BackupFolder,
-        file_name: &str,
-        bytes: &[u8],
-    ) -> Result<(), BackupProblem> {
-        let path = find_path(folder, file_name)?;
-        let is_same = has_content(&path, bytes).map_err(|error| to_problem(&error))?;
-        is_same.then_some(()).ok_or(BackupProblem::Damaged)
-    }
-
-    /// The files whose name begins like this. `written_files` tells which of
-    /// them are as this device wrote them.
-    pub fn list_files(
-        folder: &BackupFolder,
-        prefix: &str,
-        written_files: &[WrittenFile],
-    ) -> Result<Vec<BackupFileInfo>, BackupProblem> {
-        let entries = fs::read_dir(&folder.location).map_err(|error| to_problem(&error))?;
-        let names = entries.filter_map(|entry| entry.ok()?.file_name().into_string().ok());
-        let find_written = |file_name: &str| {
-            let path = Path::new(&folder.location).join(file_name);
-            let digest = calculate_digest(&path).ok()??;
-            let mut written = written_files.iter();
-            written.find(|file| file.digest == digest).copied()
-        };
-        Ok(names
-            .filter(|name| name.starts_with(prefix))
-            .map(|file_name| BackupFileInfo {
-                written: find_written(&file_name),
-                file_name,
-            })
-            .collect())
-    }
-
-    pub fn delete_file(folder: &BackupFolder, file_name: &str) -> Result<(), BackupProblem> {
+    fn delete_file(&self, folder: &BackupFolder, file_name: &str) -> Result<(), BackupProblem> {
         fs::remove_file(find_path(folder, file_name)?).map_err(|error| to_problem(&error))
     }
 }
@@ -115,8 +154,7 @@ fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
     })
 }
 
-fn has_content(path: &Path, mut expected: &[u8]) -> io::Result<bool> {
-    let mut file = File::open(path)?;
+fn has_content(file: &mut impl Read, mut expected: &[u8]) -> io::Result<bool> {
     let mut block = vec![0; BLOCK_BYTES];
     loop {
         let length = file.read(&mut block)?;
@@ -132,8 +170,8 @@ fn has_content(path: &Path, mut expected: &[u8]) -> io::Result<bool> {
 
 /// `None` for a file longer than any backup. Reads no more than one byte past
 /// the largest one.
-fn calculate_digest(path: &Path) -> io::Result<Option<[u8; 32]>> {
-    let mut file = File::open(path)?.take(MAX_FILE_BYTES as u64 + 1);
+fn calculate_digest(file: impl Read) -> io::Result<Option<[u8; 32]>> {
+    let mut file = file.take(MAX_FILE_BYTES as u64 + 1);
     let mut block = vec![0; BLOCK_BYTES];
     let mut digest = Sha256::new();
     loop {
@@ -179,15 +217,15 @@ mod tests {
     fn a_file_is_complete_or_not_there() {
         let place = tempdir().unwrap();
         let folder = backup_folder(place.path());
-        BackupFolderProvider::write_file(&folder, "a", b"one").unwrap();
-        let again = BackupFolderProvider::write_file(&folder, "a", b"two");
+        DiskFolderProvider.write_file(&folder, "a", b"one").unwrap();
+        let again = DiskFolderProvider.write_file(&folder, "a", b"two");
         assert_eq!(again, Err(BackupProblem::NotWritable), "never replaced");
         assert_eq!(fs::read(place.path().join("a")).unwrap(), b"one");
-        let names = BackupFolderProvider::list_files(&folder, "", &[]).unwrap();
+        let names = DiskFolderProvider.list_files(&folder, "", &[]).unwrap();
         assert_eq!(names.len(), 1, "nothing unfinished is left");
 
-        BackupFolderProvider::delete_file(&folder, "a").unwrap();
-        let names = BackupFolderProvider::list_files(&folder, "a", &[]);
+        DiskFolderProvider.delete_file(&folder, "a").unwrap();
+        let names = DiskFolderProvider.list_files(&folder, "a", &[]);
         assert_eq!(names, Ok(Vec::new()));
     }
 
@@ -196,15 +234,12 @@ mod tests {
         let place = tempdir().unwrap();
         let folder = backup_folder(&place.path().join("usb"));
         let gone = BackupProblem::FolderGone;
-        let written = BackupFolderProvider::write_file(&folder, "a", b"one");
+        let written = DiskFolderProvider.write_file(&folder, "a", b"one");
         assert_eq!(written, Err(gone));
-        let checked = BackupFolderProvider::check_file(&folder, "a", b"one");
+        let checked = DiskFolderProvider.check_file(&folder, "a", b"one");
         assert_eq!(checked, Err(gone));
-        assert_eq!(
-            BackupFolderProvider::list_files(&folder, "a", &[]),
-            Err(gone)
-        );
-        assert_eq!(BackupFolderProvider::delete_file(&folder, "a"), Err(gone));
+        assert_eq!(DiskFolderProvider.list_files(&folder, "a", &[]), Err(gone));
+        assert_eq!(DiskFolderProvider.delete_file(&folder, "a"), Err(gone));
         assert!(!place.path().join("usb").exists());
     }
 
@@ -232,7 +267,9 @@ mod tests {
         altered[BLOCK_BYTES + 1] = 8;
         for (content, expected) in [(&bytes, Some(written)), (&altered, None)] {
             fs::write(place.path().join("a"), content).unwrap();
-            let files = BackupFolderProvider::list_files(&folder, "", &[written]).unwrap();
+            let files = DiskFolderProvider
+                .list_files(&folder, "", &[written])
+                .unwrap();
             assert_eq!(files[0].written, expected);
         }
     }
@@ -253,7 +290,7 @@ mod tests {
             (Vec::new(), damaged),
         ] {
             fs::write(place.path().join("a"), &content).unwrap();
-            let checked = BackupFolderProvider::check_file(&folder, "a", &bytes);
+            let checked = DiskFolderProvider.check_file(&folder, "a", &bytes);
             assert_eq!(checked, expected, "{}", content.len());
         }
     }
@@ -265,7 +302,7 @@ mod tests {
         let place = tempdir().unwrap();
         std::os::unix::fs::symlink("/dev/zero", place.path().join("a")).unwrap();
         let folder = backup_folder(place.path());
-        let checked = BackupFolderProvider::check_file(&folder, "a", &[0; 100_000]);
+        let checked = DiskFolderProvider.check_file(&folder, "a", &[0; 100_000]);
         assert_eq!(checked, Err(BackupProblem::Damaged));
     }
 
@@ -281,7 +318,9 @@ mod tests {
         };
         for (length, expected) in [(MAX_FILE_BYTES, Some(written)), (MAX_FILE_BYTES + 1, None)] {
             file.set_len(length as u64).unwrap();
-            let files = BackupFolderProvider::list_files(&folder, "a", &[written]).unwrap();
+            let files = DiskFolderProvider
+                .list_files(&folder, "a", &[written])
+                .unwrap();
             assert_eq!(files[0].written, expected, "{length}");
         }
     }
@@ -302,7 +341,7 @@ mod tests {
         for name in ["own-1", "other-1", "own-2.part"] {
             fs::write(place.path().join(name), b"no backup").unwrap();
         }
-        let mut files = BackupFolderProvider::list_files(&folder, "own-", &[]).unwrap();
+        let mut files = DiskFolderProvider.list_files(&folder, "own-", &[]).unwrap();
         files.sort_by(|a, b| a.file_name.cmp(&b.file_name));
         let names: Vec<_> = files.iter().map(|file| file.file_name.as_str()).collect();
         assert_eq!(names, ["own-1", "own-2.part"]);

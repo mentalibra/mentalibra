@@ -46,8 +46,12 @@ use tauri::{AppHandle, Emitter, State};
 use tauri::{Manager, WebviewWindow};
 
 use crate::{
-    android_context::with_context, device_system::DeviceSystem, folder_dialog::SystemFolderDialog,
-    interactors::SharedInteractors, reminder_system::ReminderSystem, wake_system::WakeSystem,
+    android_context::with_context,
+    backup_folder_system::{SystemFolderDialog, folder_provider},
+    device_system::DeviceSystem,
+    interactors::SharedInteractors,
+    reminder_system::ReminderSystem,
+    wake_system::WakeSystem,
 };
 
 /// Long enough for several changes at once, short enough to be done before the
@@ -166,6 +170,7 @@ impl SyncedHousehold {
             sync_queue.clone(),
             notices.clone(),
             Arc::new(SystemFolderDialog),
+            Arc::new(folder_provider(folder)),
         ));
         let (synced, wake_requests) = mpsc::channel();
         sync_in_background(
@@ -281,6 +286,8 @@ impl SyncedHousehold {
         if let Some(device) = self.recovery.approve_by_recovery_sheet() {
             announce_recovered(&device);
         }
+        // Last, because the folder may take its time.
+        self.backup.back_up_if_due();
         synced
     }
 

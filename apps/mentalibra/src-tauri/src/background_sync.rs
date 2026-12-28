@@ -15,10 +15,9 @@ use jni::{
     sys::jboolean,
 };
 use mentalibra_household::setup_interactors::SetupInteractors;
-use mentalibra_store::keystore_provider::KeystoreProvider;
 
 use crate::{
-    android_context::{set_missing, with_context},
+    android_context::{set_missing, system_keystore, with_context},
     sync::{SyncedHousehold, app_identifier},
 };
 
@@ -96,7 +95,7 @@ fn sync_once(data_folder: &Path) -> bool {
 /// The household of this process, loaded without its PIN if it is not yet.
 pub fn load_household(data_folder: &Path) -> &'static SyncedHousehold {
     let folder = data_folder.join("household");
-    let keystore = KeystoreProvider::for_this_system(&app_identifier());
+    let keystore = system_keystore(&app_identifier());
     let household = SyncedHousehold::shared(&folder, keystore.clone());
     let mut setup = SetupInteractors::new(&folder, keystore, household.session.clone());
     household.load(&mut setup);
