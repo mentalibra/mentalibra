@@ -576,10 +576,12 @@ pub struct SyncNoticeSummary {
     pub device_name: Option<String>,
 }
 
-/// A recovery sheet to print or copy by hand.
+/// A recovery sheet or a personal sheet to print or copy by hand.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RecoverySheet {
     pub household_name: String,
+    /// Only on a personal sheet, which opens the private area of this person.
+    pub person_name: Option<String>,
     pub sheet_id: String,
     pub created_at: Timestamp,
     pub lines: Vec<CodeLine>,
@@ -600,6 +602,11 @@ pub struct BackupStatus {
     pub is_notice_due: bool,
     /// Why the last attempt failed.
     pub problem: Option<BackupProblem>,
+    /// The sheet with which this device backs up the private area. `None`
+    /// without one, or if the area was not open here since it was made.
+    pub personal_sheet_id: Option<String>,
+    /// Whether the last backup of this device has a private part.
+    pub includes_private_area: bool,
 }
 
 /// What is in a backup, before anything is restored.
@@ -609,6 +616,10 @@ pub struct BackupPreview {
     pub saved_at: Timestamp,
     pub saved_by_device: String,
     pub saved_by_member: String,
+    /// Hexadecimal, as in [`BackupMember`].
+    pub saved_by_member_id: String,
+    /// Always that of `saved_by_member`. It opens with their personal sheet.
+    pub has_private_part: bool,
     /// The household had not agreed whether that device still belongs to it.
     pub is_disputed: bool,
     pub members: Vec<BackupMember>,

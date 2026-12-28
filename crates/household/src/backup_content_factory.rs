@@ -6,7 +6,10 @@ use mentalibra_core::{
     device_log_codec::DeviceLogCodec,
     household::Timestamp,
 };
-use mentalibra_store::backup::{BackupContent, BackupId, FamilyBackup};
+use mentalibra_store::{
+    backup::{BackupContent, BackupId, FamilyBackup, PrivateBackup, SealedPersonalKey},
+    keys::EncryptedArea,
+};
 
 use crate::session::{KnownDevices, OpenHousehold};
 
@@ -15,8 +18,8 @@ use crate::session::{KnownDevices, OpenHousehold};
 pub struct BackupContentFactory;
 
 impl BackupContentFactory {
-    /// The family area and the device log from the same moment. `sheet` comes
-    /// with its seal.
+    /// The family area, the device log and the file of the private area from the
+    /// same moment. `sheet` comes with its seal.
     ///
     /// # Panics
     /// If the family area is not open.
@@ -25,6 +28,7 @@ impl BackupContentFactory {
         known: &KnownDevices,
         own_device: &DeviceAccess,
         (sheet, household_seal): (LogSheet, [u8; 32]),
+        private: Option<(SealedPersonalKey, EncryptedArea)>,
         backup_id: BackupId,
         now: Timestamp,
     ) -> BackupContent {
@@ -43,6 +47,12 @@ impl BackupContentFactory {
                 decisions: DeviceLogCodec::encode_decisions(&known.decisions),
                 household_seal,
             },
+            private: private.map(|(personal_key, area)| PrivateBackup {
+                backup_id,
+                member_id: own_device.member_id,
+                personal_key,
+                area,
+            }),
             device_secrets,
         }
     }

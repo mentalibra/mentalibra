@@ -221,8 +221,9 @@ pub struct HeldRequest {
     hang_up: HangUp,
 }
 
-/// Called once with the decision of the inviting device.
-type AnswerListener = Box<dyn FnOnce(JoinApproval) + Send>;
+/// Called once with the decision of the inviting device. Returns whether this
+/// device took it.
+type AnswerListener = Box<dyn FnOnce(JoinApproval) -> bool + Send>;
 
 /// Hangs up when dropped. Whoever listens hears nothing any more.
 #[derive(Debug)]
@@ -238,8 +239,12 @@ impl fmt::Debug for HeldRequest {
 
 impl HeldRequest {
     /// Listens to the answer from now on. `on_answer` is called once, when a
-    /// person has decided on the other device or the connection broke.
-    pub fn await_answer(self, on_answer: impl FnOnce(JoinApproval) + Send + 'static) -> HangUp {
+    /// person has decided on the other device or the connection broke. The
+    /// other device hears that its answer arrived only if `on_answer` took it.
+    pub fn await_answer(
+        self,
+        on_answer: impl FnOnce(JoinApproval) -> bool + Send + 'static,
+    ) -> HangUp {
         let _ = self.listener.send(Box::new(on_answer));
         self.hang_up
     }
@@ -905,7 +910,8 @@ async fn read_message(connection: &Connection) -> Option<Vec<u8>> {
 }
 
 /// Sends the request, hears whether it is held and waits until a person
-/// decided or somebody hangs up. Returns whether it heard the last answer.
+/// decided or somebody hangs up. Returns whether it heard the last answer and
+/// took it.
 async fn send_request(connection: &Connection, outgoing: OutgoingRequest) -> bool {
     let OutgoingRequest { message, held } = outgoing;
     let sending = async {
@@ -938,10 +944,10 @@ async fn send_request(connection: &Connection, outgoing: OutgoingRequest) -> boo
         biased;
         _ = &mut hung_up => false,
         approval = read_answer(answer) => {
-            let is_heard = approval.is_some();
+            let is_complete = approval.is_some();
             // A broken connection counts as a rejection.
-            on_answer(approval.unwrap_or(JoinApproval::Rejected));
-            is_heard
+            let is_taken = on_answer(approval.unwrap_or(JoinApproval::Rejected));
+            is_complete && is_taken
         }
     }
 }
@@ -1107,9 +1113,7 @@ mod tests {
             .map_err(|NotReachable| RequestProblem::NotReachable)?;
         let held = call.send_request(&request(device), *JOINING)?;
         assert_eq!(held.inviting_nonce, INVITING);
-        let hang_up = held.await_answer(move |answer| {
-            let _ = sender.send(answer);
-        });
+        let hang_up = held.await_answer(move |answer| sender.send(answer).is_ok());
         Ok(Joining { answers, hang_up })
     }
 
@@ -1340,6 +1344,22 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_that_is_not_taken_does_not_count_as_delivered() {
+        let (host, guest) = loopback_devices();
+        let secret = SecretProvider::draw_invitation_secret();
+        let requests = open(&host, &secret, HELD);
+        let device = joining_device("Laptop");
+        let call = guest
+            .call_inviting_device(&secret, &device.device_secrets)
+            .unwrap();
+        let held = call.send_request(&request(&device), *JOINING).unwrap();
+        next(&requests);
+        let _hang_up = held.await_answer(|_| false);
+        let sent = host.send_join_approval(FIRST, &JoinApproval::Rejected);
+        assert_eq!(sent, Err(NotReachable));
+    }
+
+    #[test]
     fn an_answer_waits_until_somebody_listens() {
         let (host, guest) = loopback_devices();
         let secret = SecretProvider::draw_invitation_secret();
@@ -1354,7 +1374,7 @@ mod tests {
             scope.spawn(|| host.send_rejection(FIRST));
             std::thread::sleep(Duration::from_millis(200));
             let (sender, answers) = mpsc::channel();
-            let _hang_up = held.await_answer(move |answer| sender.send(answer).unwrap());
+            let _hang_up = held.await_answer(move |answer| sender.send(answer).is_ok());
             assert!(matches!(next(&answers), JoinApproval::Rejected));
         });
     }

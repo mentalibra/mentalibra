@@ -8,8 +8,11 @@ export const SHEET_LINES = 5;
 
 export type CodeLine = { line_number: number; digits: string };
 
+/** The recovery sheet of the household or the personal sheet of somebody. */
 export type RecoverySheet = {
   household_name: string;
+  /** Only on a personal sheet. */
+  person_name: string | null;
   sheet_id: string;
   created_at: { unix_millis: number };
   lines: CodeLine[];

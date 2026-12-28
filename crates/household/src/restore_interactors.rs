@@ -42,6 +42,22 @@ pub enum OpenBackupOutcome {
     Unreadable(BackupFileProblem),
 }
 
+/// What became of opening the private part of a backup.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", content = "value")]
+pub enum OpenPrivatePartOutcome {
+    Opened,
+    /// These lines were not copied correctly.
+    Typos(Vec<u8>),
+    /// The code is from another sheet, for example the recovery sheet.
+    OtherSheet,
+    /// The private area in this backup belongs to somebody else.
+    OtherPerson,
+    Damaged,
+    /// The app was closed meanwhile, or the backup has no private part.
+    Outdated,
+}
+
 /// What became of restoring the household.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", content = "value")]
@@ -91,13 +107,41 @@ impl RestoreInteractors {
         };
         match BackupEnvelope::open(&backup.family, &code) {
             Ok(family) => {
-                let preview = BackupPreview::from(&family);
-                self.pending.hold_family_part(family);
+                let preview = BackupPreview::from((&family, backup.private.as_ref()));
+                self.pending.hold_family_part(family, backup.private);
                 OpenBackupOutcome::Opened(preview)
             }
             Err(OpenProblem::OtherSheet) => OpenBackupOutcome::OtherSheet,
             Err(OpenProblem::Damaged) => OpenBackupOutcome::Unreadable(BackupFileProblem::Damaged),
         }
+    }
+
+    /// Opens the private part of the opened backup with the personal sheet of
+    /// the person who goes on. Without it, their private area starts empty.
+    pub fn open_private_part(
+        &mut self,
+        former_member_id: &str,
+        lines: &[String],
+    ) -> OpenPrivatePartOutcome {
+        let code = match RecoveryCodeRules::check_lines(lines) {
+            Ok(code) => code,
+            Err(typos) => return OpenPrivatePartOutcome::Typos(typos),
+        };
+        let family = self.pending.read();
+        let Some((family, part)) = family.zip(self.pending.read_sealed_private_part()) else {
+            return OpenPrivatePartOutcome::Outdated;
+        };
+        let private = match BackupEnvelope::open_private(part, &code, family) {
+            Ok(private) => private,
+            Err(OpenProblem::OtherSheet) => return OpenPrivatePartOutcome::OtherSheet,
+            Err(OpenProblem::Damaged) => return OpenPrivatePartOutcome::Damaged,
+        };
+        // Everybody else would find a stranger's entries.
+        if MemberId::parse(former_member_id) != Some(private.member_id) {
+            return OpenPrivatePartOutcome::OtherPerson;
+        }
+        self.pending.hold_private_part(private);
+        OpenPrivatePartOutcome::Opened
     }
 
     /// Forgets the opened backup, for whoever only checked it.
@@ -122,7 +166,17 @@ impl RestoreInteractors {
             .and_then(|(former, family)| {
                 let keys = SecretProvider::draw_new_household_keys();
                 let now = ClockProvider::read_clock();
-                RestoredHousehold::found(&family.document, former, device_name, keys, now)
+                // Somebody else may go on after all.
+                let private = self.pending.read_private_part();
+                let private = private.filter(|private| private.member_id == former);
+                RestoredHousehold::found(
+                    &family.document,
+                    private.map(|private| &private.document),
+                    former,
+                    device_name,
+                    keys,
+                    now,
+                )
             });
         let Some(founded) = founded else {
             return Ok(RestoreHouseholdOutcome::Outdated);
@@ -158,10 +212,16 @@ impl RestoreInteractors {
 /// The emergency: every device is gone, only the file and the sheet are left.
 #[cfg(test)]
 mod tests {
+    use std::thread;
+
     use jiff::civil::date;
     use mentalibra_core::{
-        device_log::Ownership, event::EventTime, event_draft::EventVisibility, household::Member,
-        log_identifiers::LogIdentifiers, visibility::Visibility,
+        device_log::Ownership,
+        event::EventTime,
+        event_draft::EventVisibility,
+        household::{Area, Member},
+        log_identifiers::LogIdentifiers,
+        visibility::Visibility,
     };
 
     use super::*;
@@ -169,8 +229,10 @@ mod tests {
         backup_interactors::test_data::BackedUpDevice,
         calendar_interactors::CalendarInteractors,
         dialog::{
-            CalendarPeriod, CalendarRowSubject, CalendarView, EventInput, TaskFilter, TaskInput,
+            CalendarPeriod, CalendarRowSubject, CalendarView, EventInput, OccurrenceKey,
+            TaskEditInput, TaskFilter, TaskInput,
         },
+        household_tasks::EditTaskOutcome,
         setup_interactors::{
             StartOutcome, UnlockOutcome,
             test_data::{PIN, TestDevice, unheard_queue},
@@ -214,8 +276,9 @@ mod tests {
     }
 
     /// Alex and Robin with something of each, backed up by the locked app of
-    /// Alex. Returns the file and the lines of the sheet.
-    fn lose_everything() -> (Vec<u8>, Vec<String>) {
+    /// Alex. Returns the file, the lines of the recovery sheet and those of the
+    /// personal sheet of Alex.
+    fn lose_everything() -> (Vec<u8>, Vec<String>, Vec<String>) {
         let mut app = BackedUpDevice::new();
         let robin = app.device.add_device(&app.session, Ownership::NewPerson);
         let robin = Member {
@@ -250,6 +313,7 @@ mod tests {
             .unwrap();
         // The family key changes with it.
         let lines = app.replace_sheet();
+        let personal_lines = app.replace_personal_sheet();
         app.choose_folder();
         // A second one, made by the locked app.
         let file = app.files().pop().unwrap();
@@ -257,7 +321,7 @@ mod tests {
         app.forget_last_backup();
         app.restart();
         app.page.back_up_if_due();
-        (app.read_backup(), lines)
+        (app.read_backup(), lines, personal_lines)
     }
 
     fn member_id(preview: &BackupPreview, name: &str) -> String {
@@ -293,7 +357,7 @@ mod tests {
 
     #[test]
     fn a_household_comes_back_from_file_and_sheet() {
-        let (file, lines) = lose_everything();
+        let (file, lines, _) = lose_everything();
         let (device, session) = (TestDevice::new(), Session::default());
         let mut page = restore(&device, &session);
         let preview = open(&mut page, &file, &lines);
@@ -301,6 +365,8 @@ mod tests {
         assert_eq!(preview.saved_by_device, "Test phone");
         assert_eq!(preview.saved_by_member, "Alex");
         assert!(!preview.is_disputed);
+        assert!(preview.has_private_part);
+        assert_eq!(preview.saved_by_member_id, member_id(&preview, "Alex"));
         assert_eq!(preview.members.len(), 2);
         let start = device.launch_app(&Session::default()).start();
         assert_eq!(start, StartOutcome::NoHousehold, "nothing is saved yet");
@@ -370,7 +436,7 @@ mod tests {
 
     #[test]
     fn somebody_else_can_go_on_from_the_same_file() {
-        let (file, lines) = lose_everything();
+        let (file, lines, _) = lose_everything();
         let (device, session) = (TestDevice::new(), Session::default());
         let mut page = restore(&device, &session);
         let preview = open(&mut page, &file, &lines);
@@ -388,6 +454,168 @@ mod tests {
                 && area.member_id.to_string() != preview.members[1].member_id
         };
         assert_eq!(household.areas.iter().filter(own).count(), 1);
+    }
+
+    /// Restores as `name`, after Alex opened the private part.
+    fn restore_with_private_part(name: &str) -> (TestDevice, Session) {
+        let (file, lines, personal_lines) = lose_everything();
+        let (device, session) = (TestDevice::new(), Session::default());
+        let mut page = restore(&device, &session);
+        let preview = open(&mut page, &file, &lines);
+        let alex = member_id(&preview, "Alex");
+        let opened = page.open_private_part(&alex, &personal_lines);
+        assert_eq!(opened, OpenPrivatePartOutcome::Opened);
+        let draft = draft(member_id(&preview, name));
+        page.restore_household(&draft, PIN).unwrap();
+        (device, session)
+    }
+
+    #[test]
+    fn the_private_area_comes_back_with_the_personal_sheet() {
+        let (device, _) = restore_with_private_part("Alex");
+        let session = Session::default();
+        let mut app = device.launch_app(&session);
+        app.start();
+        app.unlock_app(PIN).unwrap();
+        let rows = tasks(&device, &session).show_tasks(TaskFilter::Mine).rows;
+        let mut titles: Vec<_> = rows.iter().map(|row| row.title.as_str()).collect();
+        titles.sort_unstable();
+        assert_eq!(titles, ["Buy a present", "Water the plants"]);
+
+        let household = session.read_open_household();
+        let areas = HouseholdDocumentMapper::read_household(&household.documents).areas;
+        let private = household.into_private_area().unwrap();
+        let own = session.read_known_devices().access.devices[0].member_id;
+        let area = Area {
+            area_id: private.key.area_id,
+            member_id: own,
+        };
+        assert_eq!(areas, [area], "and no other private area");
+        let owner = HouseholdDocumentMapper::find_private_owner(&private.document);
+        assert_eq!(owner, Some(own));
+        // The paper still counts for the next backups.
+        let sheet = HouseholdDocumentMapper::read_personal_sheet(&private.document);
+        assert!(sheet.is_some());
+    }
+
+    #[test]
+    fn nobody_else_gets_the_private_area() {
+        let (device, session) = restore_with_private_part("Robin");
+        let rows = tasks(&device, &session).show_tasks(TaskFilter::All).rows;
+        assert!(rows.iter().all(|row| row.title != "Buy a present"));
+        let private = session.read_open_household().into_private_area().unwrap();
+        let sheet = HouseholdDocumentMapper::read_personal_sheet(&private.document);
+        assert_eq!(sheet, None, "a new area");
+    }
+
+    #[test]
+    fn a_private_part_that_does_not_fit_is_told_apart() {
+        let (file, lines, personal_lines) = lose_everything();
+        let device = TestDevice::new();
+        let mut page = restore(&device, &Session::default());
+        let outdated = OpenPrivatePartOutcome::Outdated;
+        assert_eq!(page.open_private_part("", &personal_lines), outdated);
+        let preview = open(&mut page, &file, &lines);
+        let [alex, robin] = ["Alex", "Robin"].map(|name| member_id(&preview, name));
+        let mut typo = personal_lines.clone();
+        typo[4].pop();
+        for (member_id, lines, expected) in [
+            (&alex, &typo, OpenPrivatePartOutcome::Typos(vec![5])),
+            (&alex, &lines, OpenPrivatePartOutcome::OtherSheet),
+            (&robin, &personal_lines, OpenPrivatePartOutcome::OtherPerson),
+            (
+                &"nobody".to_owned(),
+                &personal_lines,
+                OpenPrivatePartOutcome::OtherPerson,
+            ),
+        ] {
+            assert_eq!(page.open_private_part(member_id, lines), expected);
+        }
+        page.close_backup();
+        assert_eq!(page.open_private_part(&alex, &personal_lines), outdated);
+
+        // One without a private part follows.
+        let mut backup = BackupCodec::decode(&file).unwrap();
+        let private = backup.private.take();
+        let without = BackupCodec::encode(&backup).unwrap();
+        let preview = open(&mut page, &without, &lines);
+        assert!(!preview.has_private_part);
+        assert_eq!(page.open_private_part(&alex, &personal_lines), outdated);
+
+        let mut altered = private.unwrap();
+        *altered.ciphertext.last_mut().unwrap() ^= 1;
+        backup.private = Some(altered);
+        open(&mut page, &BackupCodec::encode(&backup).unwrap(), &lines);
+        let opened = page.open_private_part(&alex, &personal_lines);
+        assert_eq!(opened, OpenPrivatePartOutcome::Damaged);
+    }
+
+    /// Whichever moment the backup catches, the task is there once.
+    #[test]
+    fn a_task_on_its_way_to_another_area_is_not_lost() {
+        let app = BackedUpDevice::new();
+        create_task(&app, "Buy a present", None, Visibility::Private);
+        let lines = app.replace_sheet();
+        let personal_lines = app.replace_personal_sheet();
+        app.choose_folder();
+        let moving = tasks(&app.device, &app.session);
+        for _ in 0..8 {
+            app.make_files_older();
+            thread::scope(|scope| {
+                let backup = scope.spawn(|| app.page.back_up_now());
+                while !backup.is_finished() {
+                    let row = moving.show_tasks(TaskFilter::All).rows.remove(0);
+                    let visibility = if row.is_private {
+                        Visibility::Shared
+                    } else {
+                        Visibility::Private
+                    };
+                    let edit = TaskEditInput {
+                        key: OccurrenceKey {
+                            task_id: row.task_id,
+                            number: row.number,
+                            is_private: row.is_private,
+                        },
+                        after: TaskInput {
+                            visibility,
+                            ..row.draft.clone()
+                        },
+                        before: row.draft,
+                    };
+                    let edited = moving.edit_task(edit).unwrap();
+                    assert_eq!(edited, EditTaskOutcome::Saved);
+                }
+            });
+            let (device, session) = (TestDevice::new(), Session::default());
+            let mut page = restore(&device, &session);
+            let preview = open(&mut page, &app.read_backup(), &lines);
+            let alex = preview.saved_by_member_id;
+            let opened = page.open_private_part(&alex, &personal_lines);
+            assert_eq!(opened, OpenPrivatePartOutcome::Opened);
+            page.restore_household(&draft(alex), PIN).unwrap();
+            let rows = tasks(&device, &session).show_tasks(TaskFilter::All).rows;
+            assert_eq!(rows.len(), 1);
+        }
+    }
+
+    /// Whoever holds the folder puts the parts of two days together.
+    #[test]
+    fn parts_of_two_files_do_not_fit() {
+        let app = BackedUpDevice::new();
+        let lines = app.replace_sheet();
+        let personal_lines = app.replace_personal_sheet();
+        app.choose_folder();
+        let mut mixed = BackupCodec::decode(&app.read_backup()).unwrap();
+        app.make_files_older();
+        app.page.back_up_now();
+        let newer = BackupCodec::decode(&app.read_backup()).unwrap();
+        mixed.private = newer.private;
+        let device = TestDevice::new();
+        let mut page = restore(&device, &Session::default());
+        let file = BackupCodec::encode(&mixed).unwrap();
+        let preview = open(&mut page, &file, &lines);
+        let opened = page.open_private_part(&preview.saved_by_member_id, &personal_lines);
+        assert_eq!(opened, OpenPrivatePartOutcome::Damaged);
     }
 
     #[test]

@@ -974,6 +974,7 @@ mod tests {
         let new = TestHome::new(peers.next().unwrap());
         let restored = RestoredHousehold::found(
             &family.document,
+            None,
             former,
             "New phone",
             SecretProvider::draw_new_household_keys(),

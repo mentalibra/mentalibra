@@ -75,6 +75,7 @@ pub mod partner_sync;
 pub mod pending_backup;
 pub mod pending_join_approval;
 pub mod pending_sheet;
+pub mod personal_backup_key;
 pub mod personal_key;
 pub mod pin_attempts;
 pub mod private_area;

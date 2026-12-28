@@ -1,12 +1,18 @@
 //! What the backup page can do.
 
-use std::{path::Path, sync::Arc};
+use std::{
+    path::Path,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+};
 
-use mentalibra_core::{backup_status_entries::BackupStatusEntries, local_time::LocalTime};
+use mentalibra_core::{
+    backup_status_entries::BackupStatusEntries, household::TestLine,
+    household_document_mapper::HouseholdDocumentMapper, local_time::LocalTime,
+};
 use mentalibra_store::{
     area_store::AreaStore, backup::BackupProblem, backup_settings_store::BackupSettingsStore,
-    household_file_provider::HouseholdFileProvider, keystore_provider::KeystoreProvider,
-    save_error::SaveError,
+    household_file_provider::HouseholdFileProvider, key_wrapper::KeyWrapper,
+    keystore_provider::KeystoreProvider, save_error::SaveError, secret_provider::SecretProvider,
 };
 use serde::Serialize;
 
@@ -15,9 +21,15 @@ use crate::{
     backup_folder_provider::FolderPicker,
     backup_rules::{BackupRules, BackupTrigger},
     clock_provider::ClockProvider,
-    dialog::BackupStatus,
+    dialog::{BackupStatus, RecoverySheet},
     household_backup::HouseholdBackup,
-    session::Session,
+    household_devices::HouseholdDevices,
+    pending_sheet::{Mismatch, PendingSheet},
+    personal_backup_key::PersonalBackupKey,
+    recovery_code_factory::RecoveryCodeFactory,
+    recovery_code_rules::{RecoveryCodeRules, Typo},
+    session::{OpenHousehold, Session},
+    sheet_layout::SheetLayout,
     sync_notices::SyncNotices,
     sync_queue::SyncQueue,
 };
@@ -40,6 +52,27 @@ pub enum BackUpOutcome {
     Failed(BackupProblem),
 }
 
+/// What became of drawing a personal sheet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", content = "value")]
+pub enum CreatePersonalSheetOutcome {
+    Drawn(RecoverySheet),
+    PrivateAreaLocked,
+}
+
+/// What became of confirming a personal sheet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", content = "value")]
+pub enum VerifyPersonalSheetOutcome {
+    Verified(BackupStatus),
+    /// This line was not copied correctly.
+    Typo(u8),
+    /// The line belongs to another sheet.
+    Mismatch,
+    /// The sheet can still be confirmed once the area is open again.
+    PrivateAreaLocked,
+}
+
 /// The interactions of the backup page, and the backups in the background.
 #[derive(Debug)]
 pub struct BackupInteractors {
@@ -47,6 +80,9 @@ pub struct BackupInteractors {
     settings: BackupSettingsStore,
     folder_picker: Arc<dyn FolderPicker>,
     household_backup: HouseholdBackup,
+    area_changes: AreaChanges,
+    personal_key: PersonalBackupKey,
+    pending_personal_sheet: Mutex<PendingSheet>,
 }
 
 impl BackupInteractors {
@@ -62,9 +98,17 @@ impl BackupInteractors {
         let files = HouseholdFileProvider::new(folder);
         let settings = BackupSettingsStore::new(files.clone(), keystore);
         let areas = AreaStore::new(files);
-        let area_changes = AreaChanges::new(session.clone(), areas, sync_queue, notices);
+        let area_changes = AreaChanges::new(session.clone(), areas.clone(), sync_queue, notices);
         Self {
-            household_backup: HouseholdBackup::new(session.clone(), settings.clone(), area_changes),
+            household_backup: HouseholdBackup::new(
+                session.clone(),
+                settings.clone(),
+                areas,
+                area_changes.clone(),
+            ),
+            area_changes,
+            personal_key: PersonalBackupKey::new(session.clone(), settings.clone()),
+            pending_personal_sheet: Mutex::default(),
             session,
             settings,
             folder_picker,
@@ -129,6 +173,87 @@ impl BackupInteractors {
         self.settings
             .change_settings(|settings| settings.notice_dismissed_at = Some(now))?;
         Ok(())
+    }
+
+    /// Draws a sheet that opens only the private area of this person. Saves
+    /// nothing: the sheet counts once a line of it was typed.
+    ///
+    /// # Panics
+    /// If the household is locked.
+    pub fn create_personal_sheet(&self) -> CreatePersonalSheetOutcome {
+        if !self.session.is_private_area_open() {
+            return CreatePersonalSheetOutcome::PrivateAreaLocked;
+        }
+        let code = RecoveryCodeFactory::create(&SecretProvider::draw_recovery_digits());
+        let sheet = KeyWrapper::create_sheet(&code);
+        self.pending_personal_sheet()
+            .hold_pending_sheet(code.clone(), sheet);
+        let open = self.session.read_open_household();
+        let household = HouseholdDocumentMapper::read_household(&open.documents);
+        let access = self.session.read_known_devices().access;
+        let own = HouseholdDevices::find_active(&access, open.keyring.device_id);
+        let mut members = household.members.iter();
+        let person =
+            members.find(|member| own.is_some_and(|own| own.member_id == member.member_id));
+        let person_name = person.map_or("", |member| &member.name);
+        let now = ClockProvider::read_clock();
+        let sheet = SheetLayout::compose_personal(&household, person_name, &code, &sheet, now);
+        CreatePersonalSheetOutcome::Drawn(sheet)
+    }
+
+    /// The private area is backed up from now on if the line was copied from
+    /// the new sheet. The other devices of this person follow as soon as it is
+    /// open there.
+    ///
+    /// # Panics
+    /// If the household is locked.
+    pub fn verify_personal_sheet(
+        &self,
+        line: &TestLine,
+    ) -> Result<VerifyPersonalSheetOutcome, SaveError> {
+        let line = match RecoveryCodeRules::check_line(line) {
+            Ok(line) => line,
+            Err(Typo { line_number }) => return Ok(VerifyPersonalSheetOutcome::Typo(line_number)),
+        };
+        let mut pending = self.pending_personal_sheet();
+        let sheet = match pending.compare_with_pending_sheet(&line) {
+            Ok(sheet) => sheet,
+            Err(Mismatch) => return Ok(VerifyPersonalSheetOutcome::Mismatch),
+        };
+        let mut kept_key = Ok(());
+        // Nothing can wrap the key for the former sheet in between, as that
+        // waits for saving, too.
+        let write = |household: OpenHousehold| {
+            let mut area = household.into_private_area()?;
+            kept_key = self.personal_key.forget();
+            kept_key.as_ref().ok()?;
+            area.document = HouseholdDocumentMapper::write_personal_sheet(area.document, &sheet);
+            Some(area)
+        };
+        // Whoever hears that it failed throws the sheet away.
+        let saved = self.area_changes.save_new(write, |area| {
+            HouseholdDocumentMapper::has_personal_sheet(area, &sheet)
+        });
+        self.personal_key.refresh();
+        kept_key?;
+        if !saved? {
+            return Ok(VerifyPersonalSheetOutcome::PrivateAreaLocked);
+        }
+        pending.discard_pending_sheet();
+        Ok(VerifyPersonalSheetOutcome::Verified(
+            self.show_backup_status(),
+        ))
+    }
+
+    /// Whenever the private area was opened: another device of this person may
+    /// have replaced the personal sheet. Does nothing if it is still locked.
+    pub fn refresh_personal_key(&self) {
+        self.personal_key.refresh();
+    }
+
+    fn pending_personal_sheet(&self) -> MutexGuard<'_, PendingSheet> {
+        let pending = self.pending_personal_sheet.lock();
+        pending.unwrap_or_else(PoisonError::into_inner)
     }
 
     fn find_status(&self, local_time: &LocalTime) -> BackupStatus {
@@ -244,6 +369,22 @@ pub(crate) mod test_data {
             sheet.lines.into_iter().map(|line| line.digits).collect()
         }
 
+        /// The lines of a new personal sheet that counts from now on.
+        pub fn replace_personal_sheet(&self) -> Vec<String> {
+            let drawn = self.page.create_personal_sheet();
+            let CreatePersonalSheetOutcome::Drawn(sheet) = drawn else {
+                panic!("{drawn:?}");
+            };
+            let line = &sheet.lines[3];
+            let line = TestLine {
+                line_number: line.line_number,
+                digits: line.digits.clone(),
+            };
+            let outcome = self.page.verify_personal_sheet(&line).unwrap();
+            assert!(matches!(outcome, VerifyPersonalSheetOutcome::Verified(_)));
+            sheet.lines.into_iter().map(|line| line.digits).collect()
+        }
+
         pub fn area_changes(&self) -> AreaChanges {
             AreaChanges::new(
                 self.session.clone(),
@@ -305,12 +446,20 @@ mod tests {
     use std::{collections::BTreeSet, fs};
 
     use mentalibra_core::{
-        device_log::Ownership, household::Member,
-        household_document_mapper::HouseholdDocumentMapper, log_identifiers::LogIdentifiers,
+        device_log::{LogSheet, Ownership},
+        household::Member,
+        household_document_mapper::HouseholdDocumentMapper,
+        log_identifiers::LogIdentifiers,
     };
 
+    use mentalibra_store::backup_codec::BackupCodec;
+    use sha2::{Digest, Sha256};
+
     use super::{test_data::*, *};
-    use crate::backup_folder_provider::{BackupFolderProvider, test_data::backup_folder};
+    use crate::{
+        backup_folder_provider::{BackupFolderProvider, test_data::backup_folder},
+        setup_interactors::test_data::PIN,
+    };
 
     /// Changes the household and makes the last backup look a day old.
     fn after_a_day(app: &BackedUpDevice, name: &str) {
@@ -508,5 +657,190 @@ mod tests {
         app.page.dismiss_backup_notice().unwrap();
         let settings = app.page.settings.load_settings();
         assert!(settings.notice_dismissed_at >= Some(now));
+    }
+
+    fn draw(app: &BackedUpDevice) -> RecoverySheet {
+        match app.page.create_personal_sheet() {
+            CreatePersonalSheetOutcome::Drawn(sheet) => sheet,
+            locked => panic!("{locked:?}"),
+        }
+    }
+
+    fn line(sheet: &RecoverySheet) -> TestLine {
+        let line = sheet.lines[1].clone();
+        TestLine {
+            line_number: line.line_number,
+            digits: line.digits,
+        }
+    }
+
+    /// Whether the newest file has a private part.
+    fn has_private_part(app: &BackedUpDevice) -> bool {
+        let backup = BackupCodec::decode(&app.read_backup()).unwrap();
+        backup.private.is_some()
+    }
+
+    #[test]
+    fn a_personal_sheet_counts_once_a_line_was_typed() {
+        let app = BackedUpDevice::new();
+        app.replace_sheet();
+        app.choose_folder();
+        app.make_files_older();
+        let earlier = draw(&app);
+        let sheet = draw(&app);
+        assert_eq!(sheet.person_name.as_deref(), Some("Alex"));
+        assert_eq!(sheet.household_name, "Sample household");
+        assert_ne!(sheet.lines, earlier.lines);
+        let verify = |line| app.page.verify_personal_sheet(&line).unwrap();
+        assert_eq!(verify(line(&earlier)), VerifyPersonalSheetOutcome::Mismatch);
+        let mut typo = line(&sheet);
+        typo.digits.pop();
+        assert_eq!(verify(typo), VerifyPersonalSheetOutcome::Typo(2));
+        assert_eq!(app.page.show_backup_status().personal_sheet_id, None);
+        app.page.back_up_if_due();
+        assert_eq!(app.files().len(), 1);
+
+        let VerifyPersonalSheetOutcome::Verified(status) = verify(line(&sheet)) else {
+            panic!("not verified");
+        };
+        assert_eq!(status.personal_sheet_id.as_ref(), Some(&sheet.sheet_id));
+        assert!(!status.includes_private_area);
+        assert_eq!(
+            verify(line(&sheet)),
+            VerifyPersonalSheetOutcome::Mismatch,
+            "the code is forgotten"
+        );
+        app.page.back_up_if_due();
+        assert!(has_private_part(&app));
+        assert!(app.page.show_backup_status().includes_private_area);
+        // The recovery sheet of the household stays the same.
+        assert!(app.page.show_backup_status().has_usable_sheet);
+    }
+
+    #[test]
+    fn the_last_file_with_a_private_part_is_remembered() {
+        let app = BackedUpDevice::new();
+        app.replace_sheet();
+        app.replace_personal_sheet();
+        app.choose_folder();
+        let remembered = || app.page.settings.load_settings().last_private_file;
+        let digest: [u8; 32] = Sha256::digest(app.read_backup()).into();
+        assert_eq!(remembered(), Some(digest));
+        app.page
+            .settings
+            .change_settings(|settings| settings.personal_key = None)
+            .unwrap();
+        app.device
+            .private_interactors(&app.session)
+            .lock_private_area();
+        app.make_files_older();
+        assert!(matches!(app.page.back_up_now(), BackUpOutcome::Saved(_)));
+        assert!(!has_private_part(&app));
+        assert_eq!(remembered(), Some(digest));
+    }
+
+    #[test]
+    fn a_personal_sheet_needs_the_open_private_area() {
+        let app = BackedUpDevice::new();
+        let sheet = draw(&app);
+        let mut private = app.device.private_interactors(&app.session);
+        private.lock_private_area();
+        let drawn = app.page.create_personal_sheet();
+        assert_eq!(drawn, CreatePersonalSheetOutcome::PrivateAreaLocked);
+        let verify = || app.page.verify_personal_sheet(&line(&sheet)).unwrap();
+        assert_eq!(verify(), VerifyPersonalSheetOutcome::PrivateAreaLocked);
+        private.open_private_area(PIN).unwrap();
+        assert!(matches!(verify(), VerifyPersonalSheetOutcome::Verified(_)));
+    }
+
+    #[test]
+    fn private_changes_are_backed_up_while_the_app_is_locked() {
+        let mut app = BackedUpDevice::new();
+        app.replace_sheet();
+        app.replace_personal_sheet();
+        app.choose_folder();
+        assert!(has_private_part(&app));
+        app.page.back_up_if_due();
+        assert_eq!(app.files().len(), 1, "nothing new");
+        after_a_day_in_private(&app);
+        app.restart();
+        app.page.back_up_if_due();
+        assert_eq!(app.files().len(), 2);
+        assert!(has_private_part(&app));
+        app.page.back_up_if_due();
+        assert_eq!(app.files().len(), 2);
+    }
+
+    /// Changes only the private area.
+    fn after_a_day_in_private(app: &BackedUpDevice) {
+        app.make_files_older();
+        let is_saved = app.area_changes().save_and_commit(|household| {
+            let sheet = LogSheet {
+                salt: [1; 32],
+                ..HouseholdDocumentMapper::read_personal_sheet(
+                    &app.session
+                        .read_open_household()
+                        .into_private_area()?
+                        .document,
+                )?
+            };
+            let mut area = household.into_private_area()?;
+            area.document = HouseholdDocumentMapper::write_personal_sheet(area.document, &sheet);
+            Some(area)
+        });
+        assert!(is_saved.unwrap());
+        app.page
+            .settings
+            .change_settings(|settings| {
+                let last = settings.last_backup.as_mut().unwrap();
+                last.saved_at.unix_millis -= 24 * 60 * 60 * 1000;
+            })
+            .unwrap();
+    }
+
+    /// A key that would not open the file is worse than none.
+    #[test]
+    fn a_key_that_does_not_fit_leaves_only_the_family_part() {
+        let mut app = BackedUpDevice::new();
+        app.replace_sheet();
+        app.replace_personal_sheet();
+        app.choose_folder();
+        app.make_files_older();
+        app.page
+            .settings
+            .change_settings(|settings| {
+                let key = settings.personal_key.as_mut().unwrap();
+                key.wrapped_key.version += 1;
+            })
+            .unwrap();
+        app.restart();
+        app.device.launch_app(&app.session).unlock_app(PIN).unwrap();
+        app.device
+            .private_interactors(&app.session)
+            .lock_private_area();
+        assert!(matches!(app.page.back_up_now(), BackUpOutcome::Saved(_)));
+        assert!(!has_private_part(&app));
+        assert!(!app.page.show_backup_status().includes_private_area);
+        app.make_files_older();
+        app.device
+            .private_interactors(&app.session)
+            .open_private_area(PIN)
+            .unwrap();
+        app.page.refresh_personal_key();
+        app.page.back_up_if_due();
+        assert!(has_private_part(&app), "once the area was open");
+    }
+
+    #[test]
+    fn a_failed_backup_keeps_what_the_last_one_had() {
+        let app = BackedUpDevice::new();
+        app.replace_sheet();
+        app.replace_personal_sheet();
+        app.choose_folder();
+        let elsewhere = app.place.path().with_added_extension("elsewhere");
+        fs::rename(app.place.path(), &elsewhere).unwrap();
+        app.page.back_up_now();
+        assert!(app.page.show_backup_status().includes_private_area);
+        fs::rename(&elsewhere, app.place.path()).unwrap();
     }
 }

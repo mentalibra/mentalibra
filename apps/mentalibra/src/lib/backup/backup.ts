@@ -1,6 +1,11 @@
 /** Calls of the backup interactions and what the pages need of them. */
 import { invoke } from "@tauri-apps/api/core";
 import type { HouseholdSummary, InputProblem } from "#lib/household/setup.ts";
+import {
+  shortSheetId,
+  type CodeLine,
+  type RecoverySheet,
+} from "#lib/household/recovery.ts";
 import { t, type Locale, type MessageKey } from "#lib/i18n.ts";
 
 type Timestamp = { unix_millis: number };
@@ -24,6 +29,10 @@ export type BackupStatus = {
   household_saved_on: string | null;
   is_notice_due: boolean;
   problem: BackupProblem | null;
+  /** Null too if the private area was not open here since the sheet was made. */
+  personal_sheet_id: string | null;
+  /** Whether the last backup of this device has a private part. */
+  includes_private_area: boolean;
 };
 
 export type ChooseFolderOutcome =
@@ -44,6 +53,9 @@ export type BackupPreview = {
   saved_at: Timestamp;
   saved_by_device: string;
   saved_by_member: string;
+  saved_by_member_id: string;
+  /** The private area of whoever saved it. */
+  has_private_part: boolean;
   /** The household had not agreed whether that device still belongs to it. */
   is_disputed: boolean;
   members: BackupMember[];
@@ -54,6 +66,24 @@ export type OpenBackupOutcome =
   | { kind: "Typos"; value: number[] }
   | { kind: "OtherSheet" }
   | { kind: "Unreadable"; value: "NoBackup" | "NewerFormat" | "Damaged" };
+
+export type CreatePersonalSheetOutcome =
+  { kind: "Drawn"; value: RecoverySheet } | { kind: "PrivateAreaLocked" };
+
+export type VerifyPersonalSheetOutcome =
+  | { kind: "Verified"; value: BackupStatus }
+  | { kind: "Typo"; value: number }
+  | { kind: "Mismatch" }
+  | { kind: "PrivateAreaLocked" };
+
+export type OpenPrivatePartOutcome =
+  | { kind: "Opened" }
+  | { kind: "Typos"; value: number[] }
+  | { kind: "OtherSheet" }
+  | { kind: "OtherPerson" }
+  | { kind: "Damaged" }
+  /** The app was closed meanwhile. */
+  | { kind: "Outdated" };
 
 export type RestoreHouseholdOutcome =
   | { kind: "Restored"; value: HouseholdSummary }
@@ -71,6 +101,20 @@ export const chooseBackupFolder = () =>
   invoke<ChooseFolderOutcome>("choose_backup_folder");
 
 export const backUpNow = () => invoke<BackUpOutcome>("back_up_now");
+
+export const createPersonalSheet = () =>
+  invoke<CreatePersonalSheetOutcome>("create_personal_sheet");
+
+/** Rejects if the confirmed sheet could not be saved. */
+export const verifyPersonalSheet = (line: CodeLine) =>
+  invoke<VerifyPersonalSheetOutcome>("verify_personal_sheet", { line });
+
+/** Needs an opened backup. */
+export const openPrivatePart = (formerMemberId: string, lines: string[]) =>
+  invoke<OpenPrivatePartOutcome>("open_private_part", {
+    formerMemberId,
+    lines,
+  });
 
 export const dismissBackupNotice = () => invoke<void>("dismiss_backup_notice");
 
@@ -143,6 +187,42 @@ const unreadableTexts = {
   Damaged: "backupDamaged",
 } as const satisfies Record<string, MessageKey>;
 
+/** What the page says about a line that was not accepted, or null. */
+export function problemAfterPersonalLine(
+  outcome: VerifyPersonalSheetOutcome,
+): MessageKey | null {
+  switch (outcome.kind) {
+    case "Verified":
+      return null;
+    case "Typo":
+      return "lineTypo";
+    case "Mismatch":
+      return "lineMismatch";
+    case "PrivateAreaLocked":
+      return "personalSheetLocked";
+  }
+}
+
+/** What the page says about a private part that did not open, or null. */
+export function problemAfterPrivatePart(
+  outcome: OpenPrivatePartOutcome,
+): MessageKey | null {
+  switch (outcome.kind) {
+    case "Opened":
+      return null;
+    case "Typos":
+      return "linesTypo";
+    case "OtherSheet":
+      return "privatePartOtherSheet";
+    case "OtherPerson":
+      return "privatePartMissing";
+    case "Damaged":
+      return "backupDamaged";
+    case "Outdated":
+      return "backupOutdated";
+  }
+}
+
 const inWords = (locale: Locale, at: Date, timeZone?: string) =>
   at.toLocaleString(locale, {
     dateStyle: "medium",
@@ -166,3 +246,22 @@ export function savedTexts(locale: Locale, status: BackupStatus): string[] {
   }
   return texts;
 }
+
+/** Whether the private area is in the backups of this device. */
+export function privateText(locale: Locale, status: BackupStatus): string {
+  if (!status.personal_sheet_id) return t(locale, "privateNotBackedUp");
+  const key = status.includes_private_area
+    ? "privateBackedUp"
+    : "privateBackedUpNext";
+  const sheet = shortSheetId(status.personal_sheet_id);
+  return t(locale, key).replace("{sheet}", sheet);
+}
+
+/** Whose private area is in the backup. */
+export const privatePartText = (locale: Locale, preview: BackupPreview) =>
+  preview.has_private_part
+    ? t(locale, "backupHasPrivatePart").replace(
+        "{person}",
+        preview.saved_by_member,
+      )
+    : t(locale, "backupNoPrivatePart");

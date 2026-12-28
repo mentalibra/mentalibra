@@ -368,9 +368,16 @@ impl PairingInteractors {
         let on_answer = move |approval: JoinApproval| {
             let current = pending.read_joining_device();
             // An answer to an earlier attempt concerns nobody any more.
-            if current.is_some_and(|device| device.public_keys == asked_as) {
-                on_join_answer(receive_join_approval(&pending, &approval, &asked_as));
+            if current.is_none_or(|device| device.public_keys != asked_as) {
+                return false;
             }
+            let answer = receive_join_approval(&pending, &approval, &asked_as);
+            let is_taken = matches!(
+                (&approval, &answer),
+                (JoinApproval::Rejected, _) | (_, JoinAnswer::Approved(_))
+            );
+            on_join_answer(answer);
+            is_taken
         };
         let nonce = SecretProvider::draw_comparison_nonce();
         let (offer, commitment) = (call.offer, call.commitment);
@@ -1626,7 +1633,7 @@ mod tests {
         laptop.ask(&code, "Laptop");
         let request = JoinRequestFactory::create(&own, &offer);
         let held = call.send_request(&request, nonce).unwrap();
-        let _hang_up = held.await_answer(drop);
+        let _hang_up = held.await_answer(|_| true);
         let id = next(&host.requests).request_id;
         let outcome = host.page.confirm_join(id, &laptop.number()).unwrap();
         assert_eq!(outcome, ConfirmOutcome::WrongNumber(2));
@@ -1808,6 +1815,18 @@ mod tests {
         };
         assert_eq!(added.devices, host.page.show_devices());
         assert_eq!(host.page.show_devices().len(), 2);
+    }
+
+    /// The approval arrives, but the device cannot use it.
+    #[test]
+    fn a_device_that_does_not_take_the_approval_is_in_but_unheard() {
+        let (host, guest) = pages();
+        let code = host.page.invite_own_device().invitation_code;
+        guest.ask(&code, "Laptop");
+        let pending = guest.page.pending_join_approval();
+        let outcome = confirm_with(&host, &guest, || pending.hold_offer(made_up_offer()));
+        assert!(matches!(outcome, ConfirmOutcome::Unheard(_)), "{outcome:?}");
+        assert!(matches!(next(&guest.answers), JoinAnswer::Rejected(_)));
     }
 
     #[test]

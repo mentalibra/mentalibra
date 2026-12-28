@@ -42,6 +42,11 @@
 //!              name, url, person:<id>, is_reminding, was_empty. Of a removed
 //!              one only removed_at is left, for good
 //!
+//! private area
+//!   personal_sheet
+//!              public part of the sheet that opens the private part of the
+//!              backups of this person (112 bytes)
+//!
 //! family area
 //!   busy:<id>:<field>
 //!              member_id, time (JSON), excluded:<day>
@@ -132,6 +137,8 @@ pub(crate) const MOVED_AT: &str = "moved_at";
 
 pub(crate) const PLACE: &str = "place";
 pub(crate) const BUSY_ID: &str = "busy_id";
+/// The sheet of one person, only in their private area.
+pub(crate) const PERSONAL_SHEET: &str = "personal_sheet";
 /// Whether the others may know that I am busy, only in the private area.
 pub(crate) const VISIBILITY: &str = "visibility";
 /// Starts the field of a day on which an event does not take place.

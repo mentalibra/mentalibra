@@ -1,6 +1,6 @@
 <script lang="ts">
   import { pickLocale, t } from "#lib/i18n.ts";
-  import { momentText, type BackupPreview } from "./backup.ts";
+  import { momentText, privatePartText, type BackupPreview } from "./backup.ts";
 
   let { preview }: { preview: BackupPreview } = $props();
 
@@ -21,6 +21,7 @@
   <p role="alert">{t(locale, "backupDisputed")}</p>
 {/if}
 <p>{t(locale, "backupMayBeOutdated")}</p>
+<p>{privatePartText(locale, preview)}</p>
 <p>{t(locale, "backupNotIncluded")}</p>
 
 <style>

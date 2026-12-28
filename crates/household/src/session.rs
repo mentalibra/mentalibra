@@ -6,7 +6,7 @@ use std::{
 };
 
 use mentalibra_core::{
-    device_log::{DeviceLog, HouseholdAccess, RemovalDecisions},
+    device_log::{DeviceLog, HouseholdAccess, LogSheet, RemovalDecisions},
     household::{AreaDocument, AreaId},
 };
 use mentalibra_store::keys::{AreaKey, KeyedArea, Keyring, PinAttemptRecord};
@@ -97,10 +97,27 @@ impl fmt::Debug for Session {
     }
 }
 
+/// Which sheet the file of the private area names.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PersonalSheet {
+    /// The area was not open since the app started.
+    #[default]
+    Unknown,
+    Missing,
+    Named(LogSheet),
+}
+
+impl From<Option<LogSheet>> for PersonalSheet {
+    fn from(sheet: Option<LogSheet>) -> Self {
+        sheet.map_or(Self::Missing, Self::Named)
+    }
+}
+
 #[derive(Debug, Default)]
 struct SessionState {
     household: State,
     known_devices: Option<KnownDevices>,
+    personal_sheet: PersonalSheet,
     open_vault: Option<KeyedArea>,
     lock_generation: u64,
     vault_access_blocked: bool,
@@ -353,6 +370,17 @@ impl Session {
             open.area_keys.retain(|key| is_kept(key.area_id));
             open.documents.retain(|document| is_kept(document.area_id));
         }
+    }
+
+    /// Notes which personal sheet the file of the private area names from now
+    /// on. The caller waited for saving.
+    pub fn note_personal_sheet(&self, sheet: PersonalSheet) {
+        self.state().personal_sheet = sheet;
+    }
+
+    /// The personal sheet noted last, also while the area is locked.
+    pub fn read_personal_sheet(&self) -> PersonalSheet {
+        self.state().personal_sheet
     }
 
     /// Whether the area is in memory, locked or open.

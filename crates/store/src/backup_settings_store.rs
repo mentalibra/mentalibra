@@ -10,7 +10,9 @@ use crate::{
 };
 
 /// First byte of the encoded settings. Raise it when the layout changes.
-const FORMAT: u8 = 1;
+const FORMAT: u8 = 2;
+/// It ends before the three values about the private area.
+const FORMAT_WITHOUT_PRIVATE_AREA: u8 = 1;
 
 /// Keeps [`BackupSettings`] encrypted with the device's master key. Clones
 /// change the same settings one after another.
@@ -41,6 +43,9 @@ impl BackupSettingsStore {
             former_sheets: Vec::new(),
             written_files: Vec::new(),
             notice_dismissed_at: None,
+            personal_key: None,
+            last_personal_sheet: None,
+            last_private_file: None,
         })
     }
 
@@ -62,7 +67,13 @@ impl BackupSettingsStore {
     fn read(&self) -> Option<BackupSettings> {
         let blob = self.files.read_backups_file()?;
         let bytes = self.protector.unprotect_bytes(&blob).ok()?;
-        match postcard::take_from_bytes(bytes.strip_prefix(&[FORMAT])?) {
+        let bytes = match bytes.split_first()? {
+            (&FORMAT, bytes) => bytes.to_vec(),
+            // None of the three is there yet.
+            (&FORMAT_WITHOUT_PRIVATE_AREA, bytes) => [bytes, &[0, 0, 0]].concat(),
+            _ => return None,
+        };
+        match postcard::take_from_bytes(&bytes) {
             Ok((settings, [])) => Some(settings),
             _ => None,
         }
@@ -158,5 +169,23 @@ mod tests {
             .unwrap();
         store.files.write_backups_file(&blob).unwrap();
         assert_ne!(store.load_settings().label, saved.label, "too long");
+    }
+
+    /// Before the private area was backed up, three values were missing at the
+    /// end.
+    #[test]
+    fn earlier_settings_go_on() {
+        let (folder, keystore) = (tempdir().unwrap(), memory_keystore());
+        let store = store(&folder, &keystore);
+        let saved = store
+            .change_settings(|settings| settings.notice_dismissed_at = Some(NOW))
+            .unwrap();
+        let mut bytes = postcard::to_extend(&saved, vec![1]).unwrap();
+        bytes.truncate(bytes.len() - 3);
+        let blob = KeyringProtector::new(keystore)
+            .protect_bytes(&bytes)
+            .unwrap();
+        store.files.write_backups_file(&blob).unwrap();
+        assert_eq!(store.load_settings(), saved);
     }
 }

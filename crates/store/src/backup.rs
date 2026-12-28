@@ -4,14 +4,14 @@ use std::fmt;
 
 use mentalibra_core::{
     device_log::{DeviceAccess, LogSheet, Signature},
-    household::{AreaDocument, AreaId, DeviceId, MemberId, SheetId, Timestamp},
+    household::{AreaDocument, AreaId, DeviceId, MemberId, SheetId, Timestamp, WrappedKey},
 };
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::{
     aead::NONCE_LENGTH,
-    keys::{DeviceSecrets, Secret},
+    keys::{DeviceSecrets, EncryptedArea, Secret},
 };
 
 /// Tells one backup from every other one.
@@ -98,11 +98,32 @@ impl fmt::Debug for FamilyBackup {
     }
 }
 
+/// The key of a private area, for whoever holds the personal sheet. A device
+/// keeps it, so that it can back up the area while that is locked.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SealedPersonalKey {
+    pub sheet: LogSheet,
+    pub wrapped_key: WrappedKey,
+}
+
+/// The private part. The area in it is still encrypted, as it lies on the disk.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrivateBackup {
+    /// The same as in the family part of the same file.
+    pub backup_id: BackupId,
+    /// Whose private area it is.
+    pub member_id: MemberId,
+    pub personal_key: SealedPersonalKey,
+    pub area: EncryptedArea,
+}
+
 /// Everything that goes into a backup, together with who signs it.
 #[derive(Debug, Clone)]
 pub struct BackupContent {
     pub sheet: LogSheet,
     pub family: FamilyBackup,
+    /// Only with a personal sheet.
+    pub private: Option<PrivateBackup>,
     pub device_secrets: DeviceSecrets,
 }
 
@@ -135,6 +156,13 @@ pub struct OpenedFamily {
     pub backup_id: BackupId,
     pub saved_at: Timestamp,
     pub saved_by: BackupAuthor,
+    pub document: AreaDocument,
+}
+
+/// A private part that passed every check.
+#[derive(Debug, Clone)]
+pub struct OpenedPrivate {
+    pub member_id: MemberId,
     pub document: AreaDocument,
 }
 
@@ -184,7 +212,7 @@ pub struct BackupFolder {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BackupRecord {
     pub saved_at: Timestamp,
-    /// See `AreaFingerprint`.
+    /// See `AreaFingerprint`. Of both parts.
     pub fingerprint: [u8; 32],
     pub sheet_id: SheetId,
 }
@@ -227,6 +255,12 @@ pub struct BackupSettings {
     pub written_files: Vec<WrittenFile>,
     /// When "Today" was last told not to remind of a missing backup.
     pub notice_dismissed_at: Option<Timestamp>,
+    /// Without it the private area is not backed up.
+    pub personal_key: Option<SealedPersonalKey>,
+    /// Which personal sheet opens the last backup, if it has a private part.
+    pub last_personal_sheet: Option<SheetId>,
+    /// Digest of the last file with a private part. Later ones may have none.
+    pub last_private_file: Option<[u8; 32]>,
 }
 
 #[cfg(test)]

@@ -185,10 +185,12 @@ impl Interactors {
         with_context(|| self.synced.reminders.plan_reminders());
     }
 
-    /// Removes what an earlier run left behind, once the private area is open.
+    /// Removes what an earlier run left behind, once the private area is open,
+    /// and gets that area ready for the backups.
     pub fn tidy_up(&self) {
         self.calendar.tidy_up();
         self.tasks.tidy_up();
+        self.synced.backup.refresh_personal_key();
     }
 
     /// After unlocking there is more to sync than before.

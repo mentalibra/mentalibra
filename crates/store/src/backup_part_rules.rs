@@ -8,9 +8,9 @@ use mentalibra_core::{
     household_document_mapper::HouseholdDocumentMapper,
 };
 
-use crate::backup::{BackupAuthor, FamilyBackup};
+use crate::backup::{BackupAuthor, FamilyBackup, OpenedFamily, PrivateBackup};
 
-/// Checks the family part of a backup.
+/// Checks the parts of a backup.
 #[derive(Debug)]
 pub struct BackupPartRules;
 
@@ -47,5 +47,22 @@ impl BackupPartRules {
         let household = HouseholdDocumentMapper::read_household(&documents);
         let [document] = documents;
         (area_id == family.area_id && !household.members.is_empty()).then_some(document)
+    }
+
+    /// The document, if it is the private area the backup names, of the person
+    /// whose device made both parts at the same moment. An area that calls
+    /// itself the family area would take the place of that one.
+    pub fn check_private(
+        private: &PrivateBackup,
+        family: &OpenedFamily,
+        document: AreaDocument,
+    ) -> Option<AreaDocument> {
+        let owner = HouseholdDocumentMapper::find_private_owner(&document);
+        let is_same_file = private.backup_id == family.backup_id
+            && private.member_id == family.saved_by.device.member_id;
+        let is_same_area =
+            document.area_id == private.area.area_id && owner == Some(private.member_id);
+        let is_family_area = document.area_id == family.document.area_id;
+        (is_same_file && is_same_area && !is_family_area).then_some(document)
     }
 }

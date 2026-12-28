@@ -7,6 +7,7 @@ use mentalibra_core::{
     household::SheetId, local_time::LocalTime,
 };
 use mentalibra_store::{
+    area_store::AreaStore,
     backup::{
         BackupFailure, BackupFolder, BackupProblem, BackupRecord, BackupSettings, WrittenFile,
     },
@@ -22,6 +23,7 @@ use crate::{
     backup_files::BackupFiles,
     backup_rules::{BackupRules, BackupTrigger},
     household_devices::HouseholdDevices,
+    personal_backup_key::PersonalBackupKey,
     session::Session,
 };
 
@@ -30,13 +32,31 @@ use crate::{
 pub struct HouseholdBackup {
     session: Session,
     settings: BackupSettingsStore,
+    personal_key: PersonalBackupKey,
+    areas: AreaStore,
     area_changes: AreaChanges,
     running: Arc<Mutex<()>>,
 }
 
+/// What to remember of a backup.
+#[derive(Debug)]
+struct SavedBackup {
+    record: BackupRecord,
+    /// `None` if it has no private part.
+    personal_sheet: Option<SheetId>,
+    written_files: Vec<WrittenFile>,
+}
+
 impl HouseholdBackup {
-    pub fn new(session: Session, settings: BackupSettingsStore, area_changes: AreaChanges) -> Self {
+    pub fn new(
+        session: Session,
+        settings: BackupSettingsStore,
+        areas: AreaStore,
+        area_changes: AreaChanges,
+    ) -> Self {
         Self {
+            personal_key: PersonalBackupKey::new(session.clone(), settings.clone()),
+            areas,
             session,
             settings,
             area_changes,
@@ -53,6 +73,7 @@ impl HouseholdBackup {
         local_time: &LocalTime,
     ) -> Result<bool, BackupProblem> {
         let _running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
+        self.personal_key.refresh();
         let settings = self.settings.load_settings();
         let Some(folder) = &settings.folder else {
             return Ok(false);
@@ -63,13 +84,22 @@ impl HouseholdBackup {
         let saved = self.save(&settings, folder, trigger, local_time);
         match &saved {
             Ok(None) => return Ok(false),
-            Ok(Some((record, written_files))) => {
+            Ok(Some(saved)) => {
                 self.remember(folder, |settings| {
-                    settings.former_sheets =
-                        BackupRules::find_former_sheets(settings, record.sheet_id, record.saved_at);
-                    settings.last_backup = Some(record.clone());
+                    settings.former_sheets = BackupRules::find_former_sheets(
+                        settings,
+                        saved.record.sheet_id,
+                        local_time.now,
+                    );
+                    settings.last_backup = Some(saved.record.clone());
+                    settings.last_personal_sheet = saved.personal_sheet;
+                    // The new file is the last one in the list.
+                    if saved.personal_sheet.is_some() {
+                        let newest = saved.written_files.last();
+                        settings.last_private_file = newest.map(|file| file.digest);
+                    }
                     settings.last_failure = None;
-                    settings.written_files.clone_from(written_files);
+                    settings.written_files.clone_from(&saved.written_files);
                 });
                 self.tell_the_others(local_time);
             }
@@ -90,15 +120,21 @@ impl HouseholdBackup {
         folder: &BackupFolder,
         trigger: BackupTrigger,
         local_time: &LocalTime,
-    ) -> Result<Option<(BackupRecord, Vec<WrittenFile>)>, BackupProblem> {
+    ) -> Result<Option<SavedBackup>, BackupProblem> {
         let now = local_time.now;
-        // Both from the same moment. What takes long comes afterwards, so that
+        // All from the same moment, or an entry on its way from one area to the
+        // other could be missing in both. What takes long comes afterwards, so that
         // nobody waits for it.
         let saving = self.session.wait_for_saving();
         let Some(household) = self.session.read_syncable_household() else {
             return Ok(None);
         };
         let known = self.session.read_known_devices();
+        let private_id = household.keyring.personal_key_wrapped.area_id;
+        let private = self
+            .personal_key
+            .read()
+            .and_then(|key| Some((key, self.areas.load_encrypted(private_id)?)));
         drop(saving);
         let own_id = household.keyring.device_id;
         let Some(own_device) = HouseholdDevices::find_active(&known.access, own_id) else {
@@ -112,19 +148,31 @@ impl HouseholdBackup {
         let anchor = known.log.household_anchor;
         let sheet = BackupRules::find_usable_sheet(&known.access, anchor, family)
             .ok_or(BackupProblem::NoSheet)?;
+        let private = BackupRules::find_private_part(&household.keyring, private);
+        let personal_sheet = private.as_ref().map(|(key, _)| key.sheet.sheet_id);
+        let fingerprint = AreaFingerprint::calculate(family);
         let record = BackupRecord {
             saved_at: now,
-            fingerprint: AreaFingerprint::calculate(family),
+            fingerprint: private.as_ref().map_or(fingerprint, |(_, file)| {
+                AreaFingerprint::include_file(&fingerprint, &file.nonce)
+            }),
             sheet_id: sheet.0.sheet_id,
         };
-        let is_due =
-            BackupRules::is_due(settings, &record.fingerprint, record.sheet_id, trigger, now);
+        let is_due = BackupRules::is_due(
+            settings,
+            &record.fingerprint,
+            record.sheet_id,
+            personal_sheet,
+            trigger,
+            now,
+        );
         if !is_due {
             return Ok(None);
         }
         let backup_id = SecretProvider::draw_backup_id();
-        let content =
-            BackupContentFactory::create(household, &known, own_device, sheet, backup_id, now);
+        let content = BackupContentFactory::create(
+            household, &known, own_device, sheet, private, backup_id, now,
+        );
         let sealed = BackupEnvelope::seal(&content).map_err(|problem| match problem {
             SealProblem::UnusableSheet => BackupProblem::NoSheet,
             SealProblem::WouldNotOpen => BackupProblem::WouldNotOpen,
@@ -139,7 +187,11 @@ impl HouseholdBackup {
             &bytes,
             local_time,
         )?;
-        Ok(Some((record, written_files)))
+        Ok(Some(SavedBackup {
+            record,
+            personal_sheet,
+            written_files,
+        }))
     }
 
     fn find_sheet_id(&self) -> Option<SheetId> {

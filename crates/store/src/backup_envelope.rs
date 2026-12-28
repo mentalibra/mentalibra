@@ -1,4 +1,4 @@
-//! A backup, sealed so that only the recovery sheet opens it.
+//! A backup, sealed so that only the sheets on paper open it.
 
 use mentalibra_core::{
     area_codec::AreaCodec,
@@ -10,7 +10,7 @@ use mentalibra_core::{
 use crate::{
     backup::{
         BackupAuthor, BackupContent, BackupPartKind, FamilyBackup, OpenProblem, OpenedFamily,
-        SealedBackup, SealedPart,
+        OpenedPrivate, SealedBackup, SealedPart, SealedPersonalKey, SignedPart,
     },
     backup_codec::BackupCodec,
     backup_part_rules::BackupPartRules,
@@ -55,33 +55,81 @@ impl BackupEnvelope {
     /// come from a device of the household to which the sheet belongs. What
     /// takes long to read comes last, once all of that is certain.
     pub fn open(part: &SealedPart, code: &RecoveryCode) -> Result<OpenedFamily, OpenProblem> {
-        if part.header.kind != BackupPartKind::Family {
-            return Err(OpenProblem::Damaged);
-        }
-        let key = KeyWrapper::unwrap_backup_key(code, &part.header)
-            .map_err(|_| OpenProblem::OtherSheet)?;
-        let bytes = Encryptor::decrypt_part(&key, part).ok_or(OpenProblem::Damaged)?;
-        open_signed(&bytes, code).ok_or(OpenProblem::Damaged)
+        let signed = decrypt_part(part, BackupPartKind::Family, code)?;
+        read_family(&signed, code).ok_or(OpenProblem::Damaged)
+    }
+
+    /// Opens the private part. `family` comes from the same file: its checks say
+    /// that the device belonged to the household, and to whom.
+    pub fn open_private(
+        part: &SealedPart,
+        code: &RecoveryCode,
+        family: &OpenedFamily,
+    ) -> Result<OpenedPrivate, OpenProblem> {
+        let signed = decrypt_part(part, BackupPartKind::Private, code)?;
+        read_private(&signed, code, family).ok_or(OpenProblem::Damaged)
     }
 }
 
 fn seal_unchecked(content: &BackupContent) -> Result<SealedBackup, SealProblem> {
-    let kind = BackupPartKind::Family;
-    let mut bytes = BackupCodec::encode_family(&content.family);
-    let bytes = std::mem::take(&mut *bytes);
-    let signed = MessageSigner::sign_part(kind, bytes, &content.device_secrets.endpoint);
-    let key = SecretProvider::draw_backup_key();
-    let header = KeyWrapper::wrap_backup_key(&key, kind, &content.sheet)
-        .ok_or(SealProblem::UnusableSheet)?;
-    let family = Encryptor::encrypt_part(&key, header, &BackupCodec::encode_signed(&signed));
+    let secret = &content.device_secrets.endpoint;
+    let seal_part = |kind, bytes, sheet| {
+        let signed = MessageSigner::sign_part(kind, bytes, secret);
+        let key = SecretProvider::draw_backup_key();
+        let header =
+            KeyWrapper::wrap_backup_key(&key, kind, sheet).ok_or(SealProblem::UnusableSheet)?;
+        let bytes = BackupCodec::encode_signed(&signed);
+        Ok(Encryptor::encrypt_part(&key, header, &bytes))
+    };
+    let mut family = BackupCodec::encode_family(&content.family);
+    let family = std::mem::take(&mut *family);
+    let private = content.private.as_ref().map(|private| {
+        let bytes = BackupCodec::encode_private(private);
+        seal_part(BackupPartKind::Private, bytes, &private.personal_key.sheet)
+    });
     Ok(SealedBackup {
-        family,
-        private: None,
+        family: seal_part(BackupPartKind::Family, family, &content.sheet)?,
+        private: private.transpose()?,
     })
 }
 
-fn open_signed(bytes: &[u8], code: &RecoveryCode) -> Option<OpenedFamily> {
-    let signed = BackupCodec::decode_signed(bytes)?;
+fn decrypt_part(
+    part: &SealedPart,
+    kind: BackupPartKind,
+    code: &RecoveryCode,
+) -> Result<SignedPart, OpenProblem> {
+    if part.header.kind != kind {
+        return Err(OpenProblem::Damaged);
+    }
+    let key =
+        KeyWrapper::unwrap_backup_key(code, &part.header).map_err(|_| OpenProblem::OtherSheet)?;
+    Encryptor::decrypt_part(&key, part)
+        .and_then(|bytes| BackupCodec::decode_signed(&bytes))
+        .ok_or(OpenProblem::Damaged)
+}
+
+fn read_private(
+    signed: &SignedPart,
+    code: &RecoveryCode,
+    family: &OpenedFamily,
+) -> Option<OpenedPrivate> {
+    let endpoint = &family.saved_by.device.public_keys.endpoint;
+    if !MessageSigner::verify_part(BackupPartKind::Private, signed, endpoint) {
+        return None;
+    }
+    let private = BackupCodec::decode_private(&signed.bytes)?;
+    let SealedPersonalKey { sheet, wrapped_key } = &private.personal_key;
+    let key = KeyWrapper::unwrap_with_recovery_code(code, sheet, wrapped_key).ok()?;
+    let bytes = Encryptor::decrypt_area(&key, &private.area).ok()?;
+    let document = AreaCodec::decode_area(&bytes).ok()?;
+    let document = BackupPartRules::check_private(&private, family, document)?;
+    Some(OpenedPrivate {
+        member_id: private.member_id,
+        document,
+    })
+}
+
+fn read_family(signed: &SignedPart, code: &RecoveryCode) -> Option<OpenedFamily> {
     let family = BackupCodec::decode_family(&signed.bytes)?;
     let (household_anchor, entries) = DeviceLogCodec::decode_log(&family.device_log)?;
     if KeyWrapper::seal_household(code, household_anchor) != family.household_seal {
@@ -89,7 +137,7 @@ fn open_signed(bytes: &[u8], code: &RecoveryCode) -> Option<OpenedFamily> {
     }
     let saved_by = find_author(&family, household_anchor, entries)?;
     let endpoint = &saved_by.device.public_keys.endpoint;
-    MessageSigner::verify_part(BackupPartKind::Family, &signed, endpoint)
+    MessageSigner::verify_part(BackupPartKind::Family, signed, endpoint)
         .then(|| read_content(&family, saved_by))?
 }
 
@@ -125,7 +173,11 @@ pub(crate) mod test_data {
     };
 
     use super::*;
-    use crate::{household_store::test_data::founding_documents, keys::NewHouseholdKeys};
+    use crate::{
+        backup::{BackupId, PrivateBackup},
+        household_store::test_data::founding_documents,
+        keys::NewHouseholdKeys,
+    };
 
     pub fn recovery_code() -> RecoveryCode {
         let digits = SecretProvider::draw_recovery_digits();
@@ -144,6 +196,24 @@ pub(crate) mod test_data {
         pub documents: Vec<AreaDocument>,
         pub code: RecoveryCode,
         pub sheet: LogSheet,
+    }
+
+    pub const BACKUP_ID: BackupId = BackupId([7; 16]);
+
+    /// The private area, with a sheet that has this code.
+    pub fn private_backup(household: &TestHousehold, code: &RecoveryCode) -> PrivateBackup {
+        let mut area = household.documents[1].clone();
+        let sheet = KeyWrapper::create_sheet(code);
+        let key = &household.keys.personal_key;
+        PrivateBackup {
+            backup_id: BACKUP_ID,
+            member_id: household.keys.ids.member_id,
+            personal_key: SealedPersonalKey {
+                sheet,
+                wrapped_key: KeyWrapper::wrap_for_recovery_sheet(key, &sheet).unwrap(),
+            },
+            area: Encryptor::encrypt_area(key, &AreaCodec::encode_area(&mut area)),
+        }
     }
 
     impl TestHousehold {
@@ -180,7 +250,7 @@ pub(crate) mod test_data {
             BackupContent {
                 sheet: self.sheet,
                 family: FamilyBackup {
-                    backup_id: SecretProvider::draw_backup_id(),
+                    backup_id: BACKUP_ID,
                     saved_at: Timestamp { unix_millis: 5 },
                     device_id: self.keys.ids.device_id,
                     member_id: self.keys.ids.member_id,
@@ -190,6 +260,7 @@ pub(crate) mod test_data {
                     decisions: DeviceLogCodec::encode_decisions(&RemovalDecisions::default()),
                     household_seal: KeyWrapper::seal_household(&self.code, anchor),
                 },
+                private: None,
                 device_secrets: self.keys.device_secrets.clone(),
             }
         }
@@ -201,13 +272,16 @@ mod tests {
     use mentalibra_core::{
         device_log::{JoinOffer, LogChange, LogEntry, Ownership, RemovalDecisions},
         device_log_merge::DeviceLogMerge,
-        household::{AreaId, DeviceId, MemberId, Timestamp},
+        household::{Area, AreaDocument, AreaId, DeviceId, MemberId, Timestamp},
         household_document_mapper::HouseholdDocumentMapper,
         log_identifiers::LogIdentifiers,
     };
 
     use super::{test_data::*, *};
-    use crate::keys::DeviceSecrets;
+    use crate::{
+        backup::{BackupId, PrivateBackup},
+        keys::{AreaKey, DeviceSecrets},
+    };
 
     fn seal_and_open(
         household: &TestHousehold,
@@ -528,5 +602,199 @@ mod tests {
             BackupEnvelope::seal(&content),
             Err(SealProblem::UnusableSheet)
         );
+    }
+
+    fn open_private(
+        household: &TestHousehold,
+        code: &RecoveryCode,
+        private: PrivateBackup,
+    ) -> Result<OpenedPrivate, OpenProblem> {
+        let mut content = household.content();
+        content.private = Some(private);
+        let sealed = BackupEnvelope::seal(&content).unwrap();
+        let family = BackupEnvelope::open(&sealed.family, &household.code).unwrap();
+        BackupEnvelope::open_private(&sealed.private.unwrap(), code, &family)
+    }
+
+    #[test]
+    fn the_personal_sheet_opens_the_private_part() {
+        let (household, code) = (TestHousehold::new(), recovery_code());
+        let private = private_backup(&household, &code);
+        let opened = open_private(&household, &code, private).unwrap();
+        assert_eq!(opened.member_id, household.keys.ids.member_id);
+        assert_eq!(opened.document.area_id, household.documents[1].area_id);
+        let owner = HouseholdDocumentMapper::find_private_owner(&opened.document);
+        assert_eq!(owner, Some(opened.member_id));
+    }
+
+    #[test]
+    fn neither_sheet_opens_the_part_of_the_other() {
+        let (household, code) = (TestHousehold::new(), recovery_code());
+        let mut content = household.content();
+        content.private = Some(private_backup(&household, &code));
+        let sealed = BackupEnvelope::seal(&content).unwrap();
+        let family = BackupEnvelope::open(&sealed.family, &household.code).unwrap();
+        let private = sealed.private.unwrap();
+        let open_private = |part: &SealedPart, code| {
+            BackupEnvelope::open_private(part, code, &family).unwrap_err()
+        };
+        assert_eq!(
+            open_private(&private, &household.code),
+            OpenProblem::OtherSheet
+        );
+        let opened = BackupEnvelope::open(&sealed.family, &code);
+        assert_eq!(opened.unwrap_err(), OpenProblem::OtherSheet);
+        // Somebody exchanged the parts.
+        assert_eq!(
+            open_private(&sealed.family, &household.code),
+            OpenProblem::Damaged
+        );
+        let opened = BackupEnvelope::open(&private, &code);
+        assert_eq!(opened.unwrap_err(), OpenProblem::Damaged);
+        let mut renamed = private;
+        renamed.header.kind = BackupPartKind::Family;
+        let opened = BackupEnvelope::open(&renamed, &code);
+        assert_eq!(opened.unwrap_err(), OpenProblem::OtherSheet);
+    }
+
+    /// The tablet of another person belongs to the household, too.
+    #[test]
+    fn only_the_device_of_the_family_part_makes_the_private_part() {
+        let (mut household, code) = (TestHousehold::new(), recovery_code());
+        let tablet = add_device(&mut household);
+        let mut content = household.content();
+        content.private = Some(private_backup(&household, &code));
+        let by_phone = BackupEnvelope::seal(&content).unwrap();
+        save_as(&mut content, &tablet);
+        let by_tablet = BackupEnvelope::seal(&content).unwrap();
+        let family = BackupEnvelope::open(&by_phone.family, &household.code).unwrap();
+        let open =
+            |part: Option<SealedPart>| BackupEnvelope::open_private(&part.unwrap(), &code, &family);
+        assert_eq!(
+            open(by_tablet.private).unwrap_err(),
+            OpenProblem::Damaged,
+            "another device"
+        );
+        open(by_phone.private).unwrap();
+    }
+
+    type PrivateChange = Box<dyn Fn(&mut PrivateBackup)>;
+
+    #[test]
+    fn a_private_part_that_does_not_belong_together_is_damaged() {
+        let (household, code) = (TestHousehold::new(), recovery_code());
+        let own_key = household.keys.personal_key.clone();
+        let key = own_key.clone();
+        let encrypt = move |document: &AreaDocument| {
+            let bytes = AreaCodec::encode_area(&mut document.clone());
+            Encryptor::encrypt_area(&key, &bytes)
+        };
+        let family = encrypt(&household.documents[0]);
+        let foreign = encrypt(&TestHousehold::new().documents[1]);
+        // An area that calls itself `inside` in a file that says `outside`.
+        let personal_key = household.keys.personal_key.clone();
+        let member_id = household.keys.ids.member_id;
+        let rename = move |outside, inside| -> PrivateChange {
+            let area = Area {
+                area_id: inside,
+                member_id,
+            };
+            let now = Timestamp { unix_millis: 1 };
+            let mut document = HouseholdDocumentMapper::write_private_document(&area, now);
+            let key = AreaKey {
+                area_id: outside,
+                ..personal_key.clone()
+            };
+            let area = Encryptor::encrypt_area(&key, &AreaCodec::encode_area(&mut document));
+            Box::new(move |p| {
+                let wrapped = KeyWrapper::wrap_for_recovery_sheet(&key, &p.personal_key.sheet);
+                p.personal_key.wrapped_key = wrapped.unwrap();
+                p.area = area.clone();
+            })
+        };
+        let new_id = AreaId::from_bytes([9; 16]);
+        let family_id = household.documents[0].area_id;
+        let mut consistent = private_backup(&household, &code);
+        rename(new_id, new_id)(&mut consistent);
+        open_private(&household, &code, consistent).unwrap();
+        let other_key = SecretProvider::draw_personal_key();
+        let rewrapped = private_backup(&household, &recovery_code()).personal_key;
+        let changes: [(&str, PrivateChange); 10] = [
+            (
+                "another file",
+                Box::new(|p| p.backup_id = BackupId([8; 16])),
+            ),
+            (
+                "member",
+                Box::new(|p| p.member_id = MemberId::from_bytes([1; 16])),
+            ),
+            ("family area", Box::new(move |p| p.area = family.clone())),
+            ("foreign area", Box::new(move |p| p.area = foreign.clone())),
+            ("two names", rename(new_id, AreaId::from_bytes([8; 16]))),
+            ("in place of the family area", rename(family_id, family_id)),
+            (
+                "content",
+                Box::new(move |p| p.area = Encryptor::encrypt_area(&own_key, &[1; 9])),
+            ),
+            (
+                "other key",
+                Box::new(move |p| {
+                    let sheet = &p.personal_key.sheet;
+                    let wrapped = KeyWrapper::wrap_for_recovery_sheet(&other_key, sheet);
+                    p.personal_key.wrapped_key = wrapped.unwrap();
+                }),
+            ),
+            (
+                "key for another sheet",
+                Box::new(move |p| p.personal_key.wrapped_key = rewrapped.wrapped_key.clone()),
+            ),
+            ("version", Box::new(|p| p.area.key_version += 1)),
+        ];
+        for (name, change) in changes {
+            let mut private = private_backup(&household, &code);
+            change(&mut private);
+            let opened = open_private(&household, &code, private);
+            assert_eq!(opened.unwrap_err(), OpenProblem::Damaged, "{name}");
+        }
+    }
+
+    #[test]
+    fn every_change_to_the_private_part_is_noticed() {
+        let (household, code) = (TestHousehold::new(), recovery_code());
+        let mut content = household.content();
+        content.private = Some(private_backup(&household, &code));
+        let sealed = BackupEnvelope::seal(&content).unwrap();
+        let family = BackupEnvelope::open(&sealed.family, &household.code).unwrap();
+        let start = BackupCodec::encode(&sealed).unwrap().len();
+        let private = sealed.private.as_ref().unwrap();
+        let header = BackupCodec::encode_header(&private.header).len();
+        let start = start - header - private.nonce.len() - 2 - private.ciphertext.len();
+        let bytes = BackupCodec::encode(&sealed).unwrap();
+        let encrypted = start + header + private.nonce.len();
+        let places = (start..encrypted).chain((encrypted..bytes.len()).step_by(41));
+        for place in places {
+            let mut altered = bytes.clone();
+            altered[place] ^= 1;
+            let opened = BackupCodec::decode(&altered)
+                .ok()
+                .and_then(|backup| backup.private)
+                .and_then(|part| BackupEnvelope::open_private(&part, &code, &family).ok());
+            assert!(opened.is_none(), "{place}");
+        }
+    }
+
+    #[test]
+    fn a_file_tells_nothing_about_the_private_area() {
+        let (household, code) = (TestHousehold::new(), recovery_code());
+        let mut content = household.content();
+        let private = private_backup(&household, &code);
+        let sheet = private.personal_key.sheet;
+        let area_id = private.area.area_id.to_bytes();
+        content.private = Some(private);
+        let bytes = BackupCodec::encode(&BackupEnvelope::seal(&content).unwrap()).unwrap();
+        let hidden: [&[u8]; 3] = [&area_id, &sheet.sealing_public_key, &sheet.proof_public_key];
+        for hidden in hidden {
+            assert!(!bytes.windows(hidden.len()).any(|part| part == hidden));
+        }
     }
 }
