@@ -42,6 +42,9 @@ impl EventUpdate {
             EventVisibility::BusyOnly => event.busy_id.or(Some(busy_id)),
             EventVisibility::Shared | EventVisibility::Private => None,
         };
+        if before.busy_reason != after.busy_reason {
+            event.busy_reason = after.busy_reason;
+        }
         Ok(EventEntry {
             event,
             visibility: after.visibility,
@@ -85,7 +88,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        event::test_data::*,
+        event::{BusyReason, test_data::*},
         event_draft::{EventDraft, EventRhythmDraft},
         household::{MemberId, Timestamp},
         task::Rhythm,
@@ -109,6 +112,7 @@ mod tests {
             rhythm: None,
             person_ids: persons(&[3]),
             visibility,
+            busy_reason: BusyReason::BusyOnly,
         }
     }
 
@@ -146,6 +150,7 @@ mod tests {
             place: Some("Park".into()),
             time: whole_days(DAY, DAY),
             person_ids: persons(&[4]),
+            busy_reason: BusyReason::Title,
             ..draft(BUSY)
         };
         let expected = Event {
@@ -154,6 +159,7 @@ mod tests {
             time: whole_days(DAY, DAY),
             recurrence: None,
             person_ids: persons(&[3, 4]),
+            busy_reason: BusyReason::Title,
             ..full_event()
         };
         assert_eq!(apply(shown, after).event, expected);

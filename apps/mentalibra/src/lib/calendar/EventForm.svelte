@@ -9,6 +9,7 @@
   import { firstDate, isPossibleEvery, rhythmText } from "#lib/tasks/rhythm.ts";
   import RhythmFields from "#lib/tasks/RhythmFields.svelte";
   import { fieldTime, typedTime, type PersonName } from "#lib/tasks/tasks.ts";
+  import BusyReasonSelect from "./BusyReasonSelect.svelte";
   import {
     createEvent,
     editEvent,
@@ -73,6 +74,7 @@
   let lastDate = $state(before.rhythm?.last_date ?? "");
   let personIds = $state(before.person_ids);
   let visibility = $state(before.visibility);
+  let busyReason = $state.raw(before.busy_reason);
   let problem = $state<EventProblem | null>(null);
   let failure = $state<
     "taskNotSaved" | "eventOutdated" | "eventTimeMissing" | null
@@ -103,6 +105,7 @@
       },
       person_ids: personIds,
       visibility,
+      busy_reason: busyReason,
     };
   });
   const isTitleProblem = $derived(problem?.startsWith("Title"));
@@ -270,6 +273,9 @@
       </label>
     {/each}
   </fieldset>
+  {#if visibility === "BusyOnly"}
+    <BusyReasonSelect bind:value={busyReason} />
+  {/if}
   {#if visibility === "BusyOnly" && rhythm && showsTimeZone}
     <p class="hint">
       {t(locale, "eventRevealsTimeZone").replace("{place}", () =>

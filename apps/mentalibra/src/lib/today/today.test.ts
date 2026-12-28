@@ -25,7 +25,10 @@ const busy: CalendarRow = {
   start: null,
   end: null,
   is_notice: false,
-  subject: { kind: "Busy", value: { name: "Robin", is_me: false } },
+  subject: {
+    kind: "Busy",
+    value: { name: "Robin", is_me: false, label: null },
+  },
 };
 
 const empty: TodaySummary = {

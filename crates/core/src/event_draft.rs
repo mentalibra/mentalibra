@@ -6,7 +6,7 @@ use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    event::{Event, EventTime},
+    event::{BusyReason, Event, EventTime},
     household::MemberId,
     task_draft::RhythmDraft,
 };
@@ -31,6 +31,8 @@ pub struct EventDraft {
     pub rhythm: Option<EventRhythmDraft>,
     pub person_ids: BTreeSet<MemberId>,
     pub visibility: EventVisibility,
+    /// `BusyOnly` unless the others see that I am busy.
+    pub busy_reason: BusyReason,
 }
 
 /// How an event comes back.

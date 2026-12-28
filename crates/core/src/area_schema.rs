@@ -141,6 +141,10 @@ pub(crate) const BUSY_ID: &str = "busy_id";
 pub(crate) const PERSONAL_SHEET: &str = "personal_sheet";
 /// Whether the others may know that I am busy, only in the private area.
 pub(crate) const VISIBILITY: &str = "visibility";
+/// What the others may know of why I am busy, only in the private area.
+pub(crate) const BUSY_REASON: &str = "busy_reason";
+/// Why a member is busy, at the block.
+pub(crate) const LABEL: &str = "label";
 /// Starts the field of a day on which an event does not take place.
 pub(crate) const EXCLUDED: &str = "excluded:";
 /// Starts the field of a block that an event does not have any more.

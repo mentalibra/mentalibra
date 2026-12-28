@@ -105,7 +105,7 @@ mod tests {
 
     use jiff::civil::{Date, date, time};
     use mentalibra_core::{
-        event::EventTime,
+        event::{BusyReason, EventTime},
         event_draft::EventVisibility,
         household::{MemberId, Timestamp},
         private_times::PrivateTimes,
@@ -220,6 +220,7 @@ mod tests {
                 rhythm: None,
                 person_ids: Vec::new(),
                 visibility: who,
+                busy_reason: BusyReason::BusyOnly,
             };
             self.calendar.create_event(input).unwrap();
         }

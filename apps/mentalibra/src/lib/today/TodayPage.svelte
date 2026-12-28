@@ -180,8 +180,7 @@
     {@const event = row.subject.value}
     <EventView {event} hours={hoursOf(locale, row, event.time)} />
   {:else}
-    {@const { name, is_me } = row.subject.value}
-    <BusyView {row} {name} isMe={is_me} />
+    <BusyView {row} busy={row.subject.value} />
   {/if}
 {/snippet}
 

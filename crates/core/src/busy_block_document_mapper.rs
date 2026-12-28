@@ -2,13 +2,15 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use automerge::ScalarValue;
+use automerge::{ROOT, ScalarValue};
 use jiff::civil::Date;
 
 use crate::{
     area_schema as schema,
+    busy_reason_codec::BusyReasonCodec,
+    document_fields::values,
     entry_fields::{EntryFields, Fields},
-    event::{BusyBlock, BusyTime},
+    event::{BusyBlock, BusyLabel, BusyTime},
     event_time_codec::EventTimeCodec,
     household::{AreaDocument, BusyId, MemberId},
 };
@@ -31,6 +33,12 @@ impl BusyBlockDocumentMapper {
                 changes.push((field, Some(value)));
             }
         }
+        if read_label(&area, block.busy_id) != block.label {
+            // Emptied, never removed: a title written elsewhere at the same
+            // time would win against a removal.
+            let label = BusyReasonCodec::encode_label(block.label.as_ref());
+            changes.push((schema::LABEL.into(), Some(label.into())));
+        }
         EntryFields::write(&mut area.document, &prefix, changes);
         area
     }
@@ -41,10 +49,8 @@ impl BusyBlockDocumentMapper {
             .iter()
             .filter_map(|id| {
                 let busy_id = BusyId::parse(id)?;
-                decode(
-                    busy_id,
-                    &EntryFields::read(&area.document, &schema::busy_prefix(busy_id)),
-                )
+                let fields = EntryFields::read(&area.document, &schema::busy_prefix(busy_id));
+                decode(busy_id, &fields, read_label(area, busy_id))
             })
             .collect()
     }
@@ -54,6 +60,16 @@ impl BusyBlockDocumentMapper {
         EntryFields::remove(&mut area.document, &schema::busy_prefix(busy_id));
         area
     }
+}
+
+/// Nothing if two own devices wrote different ones at the same time: one of
+/// them may have wanted to tell less.
+fn read_label(area: &AreaDocument, busy_id: BusyId) -> Option<BusyLabel> {
+    let key = format!("{}{}", schema::busy_prefix(busy_id), schema::LABEL);
+    values(&area.document, &ROOT, &key)
+        .map(|(value, _)| BusyReasonCodec::decode_label(value.as_str()?))
+        .reduce(|one, other| one.filter(|one| Some(one) == other.as_ref()))
+        .flatten()
 }
 
 fn encode(block: &BusyBlock) -> BTreeMap<String, ScalarValue> {
@@ -74,7 +90,7 @@ fn encode(block: &BusyBlock) -> BTreeMap<String, ScalarValue> {
     fields
 }
 
-fn decode(busy_id: BusyId, fields: &Fields) -> Option<BusyBlock> {
+fn decode(busy_id: BusyId, fields: &Fields, label: Option<BusyLabel>) -> Option<BusyBlock> {
     let text = |field: &str| fields.get(field)?.as_str();
     let days = excluded_fields(fields);
     let excluded_days: BTreeSet<Date> = days
@@ -85,6 +101,7 @@ fn decode(busy_id: BusyId, fields: &Fields) -> Option<BusyBlock> {
         busy_id,
         member_id: MemberId::parse(text(schema::MEMBER_ID)?)?,
         time: EventTimeCodec::decode_busy(text(schema::TIME)?, excluded_days)?,
+        label,
     })
 }
 
@@ -99,7 +116,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        event::test_data::*,
+        event::{BusyCategory, test_data::*},
         household::{AreaId, Timestamp},
     };
 
@@ -115,6 +132,7 @@ mod tests {
             busy_id: BusyId::from_bytes([9; 16]),
             member_id: MemberId::from_bytes([1; 16]),
             time,
+            label: None,
         }
     }
 
@@ -147,6 +165,84 @@ mod tests {
         assert_eq!(BusyBlockDocumentMapper::list(&area).len(), 1);
         let area = BusyBlockDocumentMapper::remove(area, BusyId::from_bytes([9; 16]));
         assert_eq!(area.document.keys(ROOT).count(), 0);
+    }
+
+    fn labelled(label: Option<BusyLabel>) -> BusyBlock {
+        BusyBlock {
+            label,
+            ..weekly(&[])
+        }
+    }
+
+    fn title(text: &str) -> Option<BusyLabel> {
+        Some(BusyLabel::Text(text.into()))
+    }
+
+    #[test]
+    fn a_label_comes_back_after_every_change() {
+        let doctor = Some(BusyLabel::Category(BusyCategory::Doctor));
+        let mut area = area();
+        for label in [title("Judo"), doctor, None, title("Judo"), title("Chess")] {
+            let block = labelled(label);
+            area = BusyBlockDocumentMapper::write(area, &block);
+            assert_eq!(BusyBlockDocumentMapper::list(&area), [block]);
+        }
+    }
+
+    /// Two own devices change the block without knowing of each other.
+    #[test]
+    fn a_label_that_is_in_doubt_is_not_shown() {
+        let merge = |labels: [Option<BusyLabel>; 2]| {
+            let mut one = BusyBlockDocumentMapper::write(area(), &labelled(title("Judo")));
+            one.document.commit();
+            let other = AreaDocument {
+                document: one.document.fork(),
+                ..one
+            };
+            let [first, second] = labels.map(labelled);
+            let mut one = BusyBlockDocumentMapper::write(one, &first);
+            let mut other = BusyBlockDocumentMapper::write(other, &second);
+            one.document.merge(&mut other.document).unwrap();
+            let label = BusyBlockDocumentMapper::list(&one).remove(0).label;
+            // Whoever decides again is heard.
+            let one = BusyBlockDocumentMapper::write(one, &labelled(title("Chess")));
+            assert_eq!(
+                BusyBlockDocumentMapper::list(&one),
+                [labelled(title("Chess"))]
+            );
+            label
+        };
+        for labels in [
+            [None, title("Secret")],
+            [title("Secret"), None],
+            [title("Secret"), title("Other")],
+        ] {
+            assert_eq!(merge(labels), None);
+        }
+        assert_eq!(merge([title("Go"), title("Go")]), title("Go"));
+    }
+
+    #[test]
+    fn a_label_of_a_newer_app_is_left_alone() {
+        let prefix = schema::busy_prefix(weekly(&[]).busy_id);
+        for (stored, label) in [
+            (
+                "category:music",
+                Some(BusyLabel::Category(BusyCategory::Unknown)),
+            ),
+            ("place:Gym", None),
+        ] {
+            let mut area = BusyBlockDocumentMapper::write(area(), &weekly(&[]));
+            let newer = [(schema::LABEL.to_owned(), Some(stored.into()))];
+            EntryFields::write(&mut area.document, &prefix, newer);
+            assert_eq!(
+                BusyBlockDocumentMapper::list(&area),
+                [labelled(label.clone())]
+            );
+            let area = BusyBlockDocumentMapper::write(area, &labelled(label));
+            let fields = EntryFields::read(&area.document, &prefix);
+            assert_eq!(fields[schema::LABEL].as_str(), Some(stored));
+        }
     }
 
     #[test]

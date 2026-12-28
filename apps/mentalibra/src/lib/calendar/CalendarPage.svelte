@@ -336,8 +336,7 @@
                       {/if}
                     </EventView>
                   {:else}
-                    {@const { name, is_me } = row.subject.value}
-                    <BusyView {row} {name} isMe={is_me} />
+                    <BusyView {row} busy={row.subject.value} />
                   {/if}
                 </li>
               {:else}

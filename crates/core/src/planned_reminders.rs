@@ -339,7 +339,10 @@ mod tests {
     fn a_private_event_and_a_block_say_nothing() {
         let hours = Some((clock(16, 0), clock(17, 0)));
         let mut busy = event("Busy", TODAY, hours);
-        busy.subject = CalendarSubject::Busy(PARTNER);
+        busy.subject = CalendarSubject::Busy {
+            member_id: PARTNER,
+            label: None,
+        };
         let private = with_event(event("Private", TODAY, hours), |entry| {
             entry.visibility = EventVisibility::BusyOnly;
         });

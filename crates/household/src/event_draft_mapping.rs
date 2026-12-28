@@ -1,8 +1,8 @@
 //! Turns what a page sends about an event into a draft, and back.
 
 use mentalibra_core::{
-    event::{EventRecurrence, EventRule},
-    event_draft::{EventDraft, EventEntry, EventRhythmDraft},
+    event::{BusyReason, EventRecurrence, EventRule},
+    event_draft::{EventDraft, EventEntry, EventRhythmDraft, EventVisibility},
     household::MemberId,
 };
 
@@ -26,6 +26,11 @@ impl From<EventInput> for EventDraft {
                 }),
             person_ids: person_ids.filter_map(|id| MemberId::parse(id)).collect(),
             visibility: input.visibility,
+            busy_reason: if input.visibility == EventVisibility::BusyOnly {
+                input.busy_reason
+            } else {
+                BusyReason::BusyOnly
+            },
         }
     }
 }
@@ -41,6 +46,7 @@ impl From<&EventEntry> for EventInput {
             rhythm: event.recurrence.as_ref().and_then(rhythm_in),
             person_ids: event.person_ids.iter().map(ToString::to_string).collect(),
             visibility: entry.visibility,
+            busy_reason: event.busy_reason,
         }
     }
 }

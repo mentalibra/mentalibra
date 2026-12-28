@@ -7,7 +7,7 @@ use jiff::{
     civil::{Date, Weekday},
 };
 use mentalibra_core::{
-    event::{CalendarEntry, CalendarSubject, DateRange, EventOccurrence, EventSource},
+    event::{BusyLabel, CalendarEntry, CalendarSubject, DateRange, EventOccurrence, EventSource},
     event_draft::{EventEntry, EventVisibility},
     event_rules::EventRules,
     feed::Feed,
@@ -68,7 +68,7 @@ impl CalendarOverview {
                         Some((event.created_at, event.event_id)),
                     )
                 }
-                CalendarSubject::Busy(member_id) => (member_id.to_string(), None),
+                CalendarSubject::Busy { member_id, .. } => (member_id.to_string(), None),
             };
             (created.is_none(), title, created)
         });
@@ -121,7 +121,9 @@ fn list_rows(date: Date, entries: &[CalendarEntry], names: CalendarNames<'_>) ->
                 CalendarSubject::Event(occurrence) => {
                     CalendarRowSubject::Event(Box::new(create_summary(occurrence, names)))
                 }
-                CalendarSubject::Busy(member_id) => create_busy(*member_id, names.persons),
+                CalendarSubject::Busy { member_id, label } => {
+                    create_busy(*member_id, label.clone(), names.persons)
+                }
             },
         })
         .collect();
@@ -130,11 +132,16 @@ fn list_rows(date: Date, entries: &[CalendarEntry], names: CalendarNames<'_>) ->
     rows
 }
 
-fn create_busy(member_id: MemberId, persons: &[PersonName]) -> CalendarRowSubject {
+fn create_busy(
+    member_id: MemberId,
+    label: Option<BusyLabel>,
+    persons: &[PersonName],
+) -> CalendarRowSubject {
     let person = find_person(member_id, persons);
     CalendarRowSubject::Busy {
         name: person.map(|person| person.name.clone()),
         is_me: person.is_some_and(|person| person.is_me),
+        label,
     }
 }
 
@@ -182,7 +189,7 @@ mod tests {
 
     use jiff::civil::{Time, date, time};
     use mentalibra_core::{
-        event::{CalendarHours, Event, EventSource, EventTime},
+        event::{BusyReason, CalendarHours, Event, EventSource, EventTime},
         household::{EventId, Timestamp},
     };
 
@@ -238,6 +245,7 @@ mod tests {
                 excluded_days: BTreeSet::new(),
                 person_ids: BTreeSet::from([member(3), member(8)]),
                 busy_id: None,
+                busy_reason: BusyReason::BusyOnly,
                 created_at: Timestamp { unix_millis: 1 },
                 trashed_at: trashed_at.map(|unix_millis| Timestamp { unix_millis }),
             },
@@ -302,7 +310,9 @@ mod tests {
                     |time: Option<Time>| time.map_or("-".into(), |time| time.hour().to_string());
                 let title = match row.subject {
                     CalendarRowSubject::Event(event) => event.draft.title,
-                    CalendarRowSubject::Busy { name, is_me } => format!("{name:?} {is_me}"),
+                    CalendarRowSubject::Busy { name, is_me, label } => {
+                        format!("{name:?} {is_me} {label:?}")
+                    }
                 };
                 format!("{title} {} {}", hour(row.start), hour(row.end))
             })
@@ -336,18 +346,21 @@ mod tests {
     }
 
     #[test]
-    fn a_block_names_the_person_and_nothing_else() {
+    fn a_block_names_the_person_and_only_the_reason_they_tell() {
         let busy = |number| CalendarEntry {
-            subject: CalendarSubject::Busy(member(number)),
+            subject: CalendarSubject::Busy {
+                member_id: member(number),
+                label: (number == 4).then(|| BusyLabel::Text("Teeth".into())),
+            },
             ..entry("", DAY, DAY, Some([8, 9]))
         };
         let event = entry("Judo", DAY, DAY, Some([8, 9]));
         let shown = list(vec![busy(4), busy(3), busy(7), event], days(DAY, DAY));
         let expected = [
             "Judo 8 9",
-            "Some(\"Alex\") true 8 9",
-            "Some(\"Robin\") false 8 9",
-            "None false 8 9",
+            "Some(\"Alex\") true None 8 9",
+            "Some(\"Robin\") false Some(Text(\"Teeth\")) 8 9",
+            "None false None 8 9",
         ];
         assert_eq!(shown, [expected]);
     }

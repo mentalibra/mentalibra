@@ -40,6 +40,7 @@ mod tests {
                 first_day: DAY,
                 last_day: DAY,
             },
+            label: None,
         };
         let event = |busy_id| EventEntry {
             event: crate::event::Event {

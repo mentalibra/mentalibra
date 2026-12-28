@@ -1,13 +1,17 @@
 import { describe, expect, it } from "vitest";
 import {
+  busyReasons,
+  busyText,
   dayToBegin,
   hoursText,
   hoursThere,
   moveEnd,
   newEvent,
   periodName,
+  reasonText,
   turnPage,
   noticesOf,
+  type BusyLabel,
   type CalendarDay,
   type CalendarRow,
   type EventTime,
@@ -137,5 +141,49 @@ describe("noticesOf", () => {
   it("names only what is not worth a row", () => {
     const rows = [row("Holidays", true), row("Doctor", false), row("", true)];
     expect(noticesOf("en", rows)).toEqual(["Holidays", "untitled"]);
+  });
+});
+
+describe("busyText", () => {
+  const doctor: BusyLabel = { kind: "Category", value: "Doctor" };
+  const title: BusyLabel = { kind: "Text", value: "$& Teeth" };
+  const text = (
+    label: BusyLabel | null,
+    name: string | null = "Robin",
+    is_me = false,
+  ) => busyText("en", { name, is_me, label });
+
+  it("names the person and only the reason they tell", () => {
+    expect(text(null)).toBe("Robin is busy");
+    expect(text(doctor)).toBe("Robin: Doctor");
+    expect(text(title)).toBe("Robin: $& Teeth");
+    expect(text(null, null)).toBe("Somebody is busy");
+    expect(text(doctor, "Alex", true)).toBe("You: Doctor");
+    expect(text(null, "Alex", true)).toBe("You are busy");
+  });
+
+  it("shows a reason of a newer app as busy", () => {
+    const unknown: BusyLabel = { kind: "Category", value: "Unknown" };
+    expect(text(unknown)).toBe("Robin is busy");
+  });
+});
+
+describe("reasonText", () => {
+  it("says what the others see, and nothing unless it is chosen", () => {
+    const texts = busyReasons.map((reason) =>
+      reasonText("en", reason, "Teeth"),
+    );
+    expect(texts).toEqual([
+      "busy",
+      "Work",
+      "Doctor",
+      "Sport",
+      "Travelling",
+      "Meeting up",
+      "Teeth",
+    ]);
+    expect(newEvent("2027-01-05", 9, "UTC").busy_reason).toEqual(
+      busyReasons[0],
+    );
   });
 });

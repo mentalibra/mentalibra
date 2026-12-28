@@ -48,8 +48,8 @@ impl EventRules {
     /// What is left to do about an edit, or what is in the way. `current` is
     /// what the form would show now.
     ///
-    /// Like with a task, whoever changes the time or lets others see more
-    /// must have seen what it is by now.
+    /// Like with a task, whoever changes the time or what others see must have
+    /// seen what it is by now.
     pub fn check_edit(
         entry: &EventEntry,
         edit: &EventEdit,
@@ -64,8 +64,9 @@ impl EventRules {
         // A rhythm may begin later than it was typed.
         let wanted = EventScheduleFactory::create(&after.time, after.rhythm.as_ref())
             .map_err(EventEditProblem::Invalid)?;
-        let is_moved = before.visibility != after.visibility;
-        if is_moved && entry.visibility == after.visibility {
+        let shown = |draft: &EventDraft| (draft.visibility, draft.busy_reason);
+        let is_moved = shown(before) != shown(after);
+        if is_moved && shown(current) == shown(after) {
             // The first try got that far. Whatever changed since then counts.
             let wanted = EventDraft {
                 time: wanted.0,
@@ -80,7 +81,7 @@ impl EventRules {
         let is_expected = if is_moved && after.visibility != EventVisibility::Private {
             current == before
         } else {
-            entry.visibility == before.visibility
+            shown(current) == shown(before)
         };
         let is_same_time = (&current.time, &current.rhythm) == (&before.time, &before.rhythm);
         let has_new_time = (&before.time, &before.rhythm) != (&after.time, &after.rhythm);
@@ -179,7 +180,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        event::{Event, EventRecurrence, test_data::*},
+        event::{BusyCategory, BusyReason, Event, EventRecurrence, test_data::*},
         feed::test_data::FEED_ID,
         household::Timestamp,
         task_draft::RhythmDraft,
@@ -197,6 +198,7 @@ mod tests {
             rhythm: None,
             person_ids: BTreeSet::new(),
             visibility,
+            busy_reason: BusyReason::BusyOnly,
         }
     }
 
@@ -318,6 +320,34 @@ mod tests {
             ..draft(is_in)
         };
         EventRules::check_edit(&entry(is_in), &edit, &current)
+    }
+
+    #[test]
+    fn another_reason_counts_only_if_the_form_showed_everything() {
+        const NONE: BusyReason = BusyReason::BusyOnly;
+        const DOCTOR: BusyReason = BusyReason::Category(BusyCategory::Doctor);
+        const TITLE: BusyReason = BusyReason::Title;
+        let with = |busy_reason, title: &str| EventDraft {
+            title: title.into(),
+            busy_reason,
+            ..draft(BUSY)
+        };
+        let check = |before, after, current, title| {
+            let edit = EventEdit {
+                before: with(before, "Gymnastics"),
+                after: with(after, "Gymnastics"),
+            };
+            EventRules::check_edit(&entry(BUSY), &edit, &with(current, title))
+        };
+        for (before, after) in [(NONE, TITLE), (DOCTOR, TITLE), (TITLE, NONE)] {
+            assert_eq!(check(before, after, before, "Gymnastics"), APPLY);
+            assert_eq!(check(before, after, before, "Doctor"), OUTDATED);
+            assert_eq!(check(before, after, after, "Gymnastics"), DONE);
+            assert_eq!(check(before, after, after, "Doctor"), OUTDATED);
+        }
+        // Whoever types a new title believes that nobody sees it.
+        assert_eq!(check(NONE, NONE, TITLE, "Gymnastics"), OUTDATED);
+        assert_eq!(check(NONE, NONE, NONE, "Doctor"), APPLY);
     }
 
     #[test]

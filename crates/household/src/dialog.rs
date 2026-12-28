@@ -2,7 +2,7 @@
 
 use jiff::civil::{Date, Time};
 use mentalibra_core::{
-    event::EventTime,
+    event::{BusyLabel, BusyReason, EventTime},
     event_draft::EventVisibility,
     household::{CodeLine, Timestamp},
     list::{ListKind, Urgency},
@@ -212,6 +212,8 @@ pub struct EventInput {
     /// Hexadecimal.
     pub person_ids: Vec<String>,
     pub visibility: EventVisibility,
+    /// Counts only if the others see that I am busy.
+    pub busy_reason: BusyReason,
 }
 
 /// How an event comes back, as it was typed.
@@ -296,11 +298,13 @@ pub struct CalendarRow {
 #[serde(tag = "kind", content = "value")]
 pub enum CalendarRowSubject {
     Event(Box<EventSummary>),
-    /// Somebody is busy, and nobody says why.
+    /// Somebody is busy.
     Busy {
         /// Missing if the person does not belong to the household any more.
         name: Option<String>,
         is_me: bool,
+        /// Missing if nobody says why.
+        label: Option<BusyLabel>,
     },
 }
 

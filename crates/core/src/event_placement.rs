@@ -267,7 +267,7 @@ fn find_blocks(private: &AreaDocument, event_id: EventId) -> BTreeSet<BusyId> {
 fn is_only_private(field: &str) -> bool {
     let marks = [schema::MOVED_FROM, schema::MOVED_TO];
     marks.contains(&field)
-        || [schema::BUSY_ID, schema::VISIBILITY].contains(&field)
+        || [schema::BUSY_ID, schema::VISIBILITY, schema::BUSY_REASON].contains(&field)
         || field.starts_with(schema::FORMER_BUSY)
 }
 
@@ -595,11 +595,17 @@ mod tests {
         // Another member wants my blocks to be removed or my event to vanish.
         put(&mut start.family, schema::MOVED_TO, "1@00");
         put(&mut start.family, schema::BUSY_ID, block_id(9).to_string());
+        put(&mut start.family, schema::BUSY_REASON, "title");
         let former = format!("{}{}", schema::FORMER_BUSY, block_id(9));
         put(&mut start.family, &former, true);
         let moved = place(&start, &entry(Private, 0));
         assert_eq!(field(&moved.private, "color"), Some("green".into()));
-        for name in [schema::MOVED_TO, schema::BUSY_ID, &former] {
+        for name in [
+            schema::MOVED_TO,
+            schema::BUSY_ID,
+            schema::BUSY_REASON,
+            &former,
+        ] {
             assert_eq!(field(&moved.private, name), None);
         }
         let back = place(&moved, &entry(Shared, 0));

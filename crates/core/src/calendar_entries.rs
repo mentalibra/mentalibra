@@ -44,7 +44,7 @@ impl CalendarEntries {
         let events = OccurrenceTimes::list_events(entries, wider).into_iter();
         let events = events.map(|occurrence| convert_event(occurrence, time_zone));
         let blocks = OccurrenceTimes::list_busy_blocks(blocks, wider).into_iter();
-        let blocks = blocks.map(|occurrence| convert_busy_block(&occurrence, time_zone));
+        let blocks = blocks.map(|occurrence| convert_busy_block(occurrence, time_zone));
         events
             .chain(blocks)
             .filter(|entry| entry.first_day <= days.last_day && days.first_day <= entry.last_day)
@@ -61,9 +61,14 @@ fn convert_event(occurrence: EventOccurrence, time_zone: &str) -> CalendarEntry 
     )
 }
 
-fn convert_busy_block(occurrence: &BusyOccurrence, time_zone: &str) -> CalendarEntry {
-    let subject = CalendarSubject::Busy(occurrence.member_id);
-    match &occurrence.time {
+fn convert_busy_block(occurrence: BusyOccurrence, time_zone: &str) -> CalendarEntry {
+    let BusyOccurrence {
+        member_id,
+        time,
+        label,
+    } = occurrence;
+    let subject = CalendarSubject::Busy { member_id, label };
+    match &time {
         SingleBusyTime::Event(time) => create_entry(subject, time, time_zone),
         SingleBusyTime::Span { from, until } => {
             // Only a time after the year 9999 cannot be converted.

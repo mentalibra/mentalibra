@@ -13,6 +13,31 @@ export const eventVisibilities = ["Shared", "BusyOnly", "Private"] as const;
 
 export type EventVisibility = (typeof eventVisibilities)[number];
 
+/** Unknown was written by a newer app. */
+export type BusyCategory =
+  "Work" | "Doctor" | "Sport" | "Travel" | "Meeting" | "Unknown";
+
+/** What the others may know of why I am busy. */
+export type BusyReason =
+  | { kind: "BusyOnly" }
+  | { kind: "Category"; value: BusyCategory }
+  | { kind: "Title" };
+
+/** In the order the form shows them. */
+export const busyReasons: BusyReason[] = [
+  { kind: "BusyOnly" },
+  { kind: "Category", value: "Work" },
+  { kind: "Category", value: "Doctor" },
+  { kind: "Category", value: "Sport" },
+  { kind: "Category", value: "Travel" },
+  { kind: "Category", value: "Meeting" },
+  { kind: "Title" },
+];
+
+/** Why somebody is busy, as the others see it. */
+export type BusyLabel =
+  { kind: "Category"; value: BusyCategory } | { kind: "Text"; value: string };
+
 /** Dates are like 2027-01-05, times like 15:00:00. */
 export type EventTime =
   | { kind: "AllDay"; first_day: string; last_day: string }
@@ -32,6 +57,8 @@ export type EventInput = {
   rhythm: { rhythm: Rhythm; last_date: string | null } | null;
   person_ids: string[];
   visibility: EventVisibility;
+  /** Counts only if the others see that I am busy. */
+  busy_reason: BusyReason;
 };
 
 export type EventKey = { event_id: string; is_private: boolean };
@@ -58,7 +85,15 @@ export type CalendarRow = {
   is_notice: boolean;
   subject:
     | { kind: "Event"; value: EventSummary }
-    | { kind: "Busy"; value: { name: string | null; is_me: boolean } };
+    | { kind: "Busy"; value: BusySummary };
+};
+
+export type BusySummary = {
+  /** Missing if the person does not belong to the household any more. */
+  name: string | null;
+  is_me: boolean;
+  /** Missing if nobody says why. */
+  label: BusyLabel | null;
 };
 
 export type CalendarDay = { date: string; rows: CalendarRow[] };
@@ -106,6 +141,48 @@ export const visibilityLabels: Record<
   BusyOnly: ["eventBusyOnly", "eventBusyOnlyHint"],
   Private: ["eventPrivate", "eventPrivateHint"],
 };
+
+const categoryNames: Record<BusyCategory, MessageKey> = {
+  Work: "busyWork",
+  Doctor: "busyDoctor",
+  Sport: "busySport",
+  Travel: "busyTravel",
+  Meeting: "busyMeeting",
+  Unknown: "busyShort",
+};
+
+/** Like "busy", "Doctor" or the title. */
+export function labelText(locale: Locale, label: BusyLabel | null): string {
+  if (label?.kind === "Text") return label.value;
+  return t(locale, label ? categoryNames[label.value] : "busyShort");
+}
+
+/** What the others see of an event with this reason. */
+export function reasonText(
+  locale: Locale,
+  reason: BusyReason,
+  title: string,
+): string {
+  if (reason.kind === "BusyOnly") return labelText(locale, null);
+  return labelText(
+    locale,
+    reason.kind === "Title" ? { kind: "Text", value: title } : reason,
+  );
+}
+
+/** Like "Robin is busy" or "Robin: Doctor". */
+export function busyText(
+  locale: Locale,
+  { name, is_me, label }: BusySummary,
+): string {
+  const person = name ?? t(locale, "somebody");
+  if (label && !(label.kind === "Category" && label.value === "Unknown")) {
+    return `${is_me ? t(locale, "you") : person}: ${labelText(locale, label)}`;
+  }
+  return is_me
+    ? t(locale, "busyMe")
+    : t(locale, "busyPerson").replace("{name}", () => person);
+}
 
 /** Without a date it is today. */
 export const showCalendar = (view: CalendarView, date: string | null) =>
@@ -271,6 +348,7 @@ export const newEvent = (
     rhythm: null,
     person_ids: [],
     visibility: "Shared",
+    busy_reason: { kind: "BusyOnly" },
   };
 };
 

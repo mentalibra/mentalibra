@@ -230,6 +230,7 @@ mod tests {
                 first_day: events::DAY,
                 last_day: events::DAY,
             },
+            label: None,
         }
     }
 
