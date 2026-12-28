@@ -75,6 +75,7 @@ pub mod android {
             let channel = match content.channel {
                 NotificationChannel::Reminders => "reminders",
                 NotificationChannel::MorningSummary => "morning_summary",
+                NotificationChannel::Routines => "routines",
                 NotificationChannel::Updates => "updates",
             };
             let is_shown = BRIDGE.call(|env, class, context| {
@@ -261,7 +262,9 @@ mod desktop {
             };
             let sound = match content.channel {
                 NotificationChannel::Reminders => Some(Sound::Reminder),
-                NotificationChannel::MorningSummary | NotificationChannel::Updates => None,
+                NotificationChannel::MorningSummary
+                | NotificationChannel::Routines
+                | NotificationChannel::Updates => None,
             };
             let shown = Toast::new(app_id)
                 .title(&content.title)

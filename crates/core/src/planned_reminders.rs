@@ -14,6 +14,7 @@ use crate::{
     local_time::LocalTime,
     quiet_hours::QuietHours,
     reminder::{PrivateTime, ReminderItemKind, ReminderKey, ReminderSources, ReminderSubject},
+    routine::PlannedRoutine,
     task::DueTime,
     task_occurrence::TaskOccurrence,
     time_zone_conversion::TimeZoneConversion,
@@ -57,11 +58,43 @@ impl PlannedReminders {
             .chain(private_times.filter_map(|time| clock.plan_private(time)))
             .collect()
     }
+
+    /// When to begin with my routines. The quiet hours do not move them: the
+    /// household chose the time itself.
+    pub fn list_routine_starts(sources: &ReminderSources) -> Vec<PlannedReminder> {
+        if !sources.preferences.is_push_on {
+            return Vec::new();
+        }
+        let routines = sources.routines.iter();
+        routines.filter_map(plan_routine_start).collect()
+    }
 }
 
 /// Something in the calendar counts at least this long, even if it ends when
 /// it begins: an alarm may ring late.
 const SHORTEST_MILLIS: i64 = 15 * 60_000;
+
+/// After the first step should have begun, it soon is too late for a reminder.
+const LATEST_START: i64 = 15 * 60_000;
+
+fn plan_routine_start(planned: &PlannedRoutine) -> Option<PlannedReminder> {
+    let PlannedRoutine { routine, steps, .. } = planned;
+    let first = steps.first()?;
+    let lead = i64::from(routine.lead_minutes) * 60_000;
+    let after_begin = |millis: i64| Timestamp {
+        unix_millis: first.begins.unix_millis.saturating_add(millis),
+    };
+    Some(PlannedReminder {
+        key: ReminderKey {
+            begins: first.begins,
+            subject: ReminderSubject::RoutineStart(routine.routine_id.to_bytes()),
+        },
+        at: after_begin(-lead),
+        kind: ReminderItemKind::RoutineStart,
+        title: Some(first.step.title.clone()),
+        ends: Some(after_begin(LATEST_START)),
+    })
+}
 
 /// Whether the family still has to do this at a certain time. Private tasks
 /// are known by their times only.

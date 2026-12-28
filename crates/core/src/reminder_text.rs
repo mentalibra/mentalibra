@@ -5,9 +5,10 @@ use std::{fmt::Display, sync::LazyLock};
 use serde::Deserialize;
 
 use crate::{
-    household::Timestamp,
+    household::RoutineId,
     reminder::{
         NotificationChannel, NotificationContent, ReminderBundle, ReminderItem, ReminderItemKind,
+        ReminderKey, ReminderSubject,
     },
 };
 
@@ -42,6 +43,10 @@ struct Texts {
     private_tomorrow_at: String,
     private_still_open: String,
     reminder_count: String,
+    routines: String,
+    routine_starts_in: String,
+    routine_starts_in_one: String,
+    routine_starts_now: String,
     summary_title: String,
     one_event: String,
     event_count: String,
@@ -65,14 +70,16 @@ impl ReminderText {
     /// `language` is the one of the system, for example `de-DE`.
     pub fn compose(bundle: ReminderBundle, language: &str) -> NotificationContent {
         let texts = choose_texts(language);
+        let tag = create_tag(&bundle);
         let (title, lines) = match bundle.channel {
             NotificationChannel::Reminders => texts.describe_reminders(&bundle.items),
+            NotificationChannel::Routines => (texts.describe_start(&bundle.items), Vec::new()),
             // Nothing about the app itself goes through here.
             NotificationChannel::MorningSummary | NotificationChannel::Updates => {
                 texts.describe_day(&bundle.items)
             }
         };
-        texts.create_content(bundle.channel, Some(bundle.at), title, lines)
+        texts.create_content(bundle.channel, tag, title, lines)
     }
 
     /// Shows that reminders arrive.
@@ -80,7 +87,27 @@ impl ReminderText {
         let texts = choose_texts(language);
         let (title, line) = (&texts.test_reminder, &texts.test_reminder_text);
         let channel = NotificationChannel::Reminders;
-        texts.create_content(channel, None, title.clone(), vec![line.clone()])
+        texts.create_content(channel, "test".into(), title.clone(), vec![line.clone()])
+    }
+}
+
+/// The same reminders always have the same one, and two routines that begin at
+/// the same time do not.
+fn create_tag(bundle: &ReminderBundle) -> String {
+    let at = bundle.at.unix_millis;
+    match (bundle.channel, bundle.keys.first()) {
+        (NotificationChannel::Reminders, _) => format!("reminders:{at}"),
+        (
+            NotificationChannel::Routines,
+            Some(ReminderKey {
+                begins,
+                subject: ReminderSubject::RoutineStart(routine_id),
+            }),
+        ) => {
+            let routine_id = RoutineId::from_bytes(*routine_id);
+            format!("routine:{routine_id}:{}", begins.unix_millis)
+        }
+        _ => format!("summary:{at}"),
     }
 }
 
@@ -96,21 +123,19 @@ impl Texts {
     fn create_content(
         &'static self,
         channel: NotificationChannel,
-        at: Option<Timestamp>,
+        tag: String,
         title: String,
         lines: Vec<String>,
     ) -> NotificationContent {
-        let (name, channel_name) = match channel {
-            NotificationChannel::Reminders => ("reminders", &self.reminders),
+        let channel_name = match channel {
+            NotificationChannel::Reminders => &self.reminders,
+            NotificationChannel::Routines => &self.routines,
             NotificationChannel::MorningSummary | NotificationChannel::Updates => {
-                ("summary", &self.morning_summary)
+                &self.morning_summary
             }
         };
         NotificationContent {
-            tag: match at {
-                Some(at) => format!("{name}:{}", at.unix_millis),
-                None => "test".into(),
-            },
+            tag,
             channel,
             channel_name,
             lock_screen_text: &self.reminder_on_lock_screen,
@@ -152,6 +177,19 @@ impl Texts {
         };
         // Last, so that nothing in a title is taken for a gap.
         fill(&text, "{title}", clean(item.title.as_deref()))
+    }
+
+    /// Says how long there still is, not at what time: that is what counts.
+    fn describe_start(&self, items: &[ReminderItem]) -> String {
+        let Some(item) = items.first() else {
+            return String::new();
+        };
+        let template = match item.minutes_left.unwrap_or_default() {
+            ..=0 => self.routine_starts_now.clone(),
+            1 => self.routine_starts_in_one.clone(),
+            minutes => fill(&self.routine_starts_in, "{minutes}", minutes),
+        };
+        fill(&template, "{title}", clean(item.title.as_deref()))
     }
 
     fn describe_day(&self, items: &[ReminderItem]) -> (String, Vec<String>) {
@@ -228,7 +266,10 @@ fn clean(title: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::reminder::test_data::{TODAY, clock, moment};
+    use crate::{
+        household::Timestamp,
+        reminder::test_data::{TODAY, clock, moment},
+    };
 
     const EVENT: ReminderItemKind = ReminderItemKind::Event;
     const TASK: ReminderItemKind = ReminderItemKind::Task;
@@ -240,6 +281,7 @@ mod tests {
             title: title.map(Into::into),
             time: hour.map(|hour| clock(hour, 5)),
             is_tomorrow: false,
+            minutes_left: None,
         }
     }
 
@@ -410,5 +452,60 @@ mod tests {
         assert_eq!(content.tag, "test");
         assert_eq!(content.title, "Test reminder");
         assert_eq!(content.lines, ["Reminders arrive on this device."]);
+    }
+
+    fn start(minutes_left: i64) -> ReminderItem {
+        ReminderItem {
+            minutes_left: Some(minutes_left),
+            ..item(ReminderItemKind::RoutineStart, Some("Cook"), Some(17))
+        }
+    }
+
+    #[test]
+    fn a_routine_says_how_long_there_still_is() {
+        for (minutes, english, german) in [
+            (15, "In 15 minutes: Cook", "In 15 Minuten: Cook"),
+            (1, "In 1 minute: Cook", "In 1 Minute: Cook"),
+            (0, "Now: Cook", "Jetzt: Cook"),
+        ] {
+            let say = |language| {
+                compose(
+                    NotificationChannel::Routines,
+                    vec![start(minutes)],
+                    language,
+                )
+            };
+            assert_eq!(say("en"), (english.into(), Vec::new()));
+            assert_eq!(say("de"), (german.into(), Vec::new()));
+        }
+    }
+
+    #[test]
+    fn only_routines_that_begin_together_are_two_notifications() {
+        let tag = |channel, key: Option<ReminderKey>| {
+            let bundle = ReminderBundle {
+                at: Timestamp { unix_millis: 5 },
+                channel,
+                items: vec![start(5)],
+                keys: key.into_iter().collect(),
+            };
+            ReminderText::compose(bundle, "en").tag
+        };
+        let key = |number: u8, unix_millis| ReminderKey {
+            begins: Timestamp { unix_millis },
+            subject: ReminderSubject::RoutineStart([number; 16]),
+        };
+        let routine =
+            |number, begins| tag(NotificationChannel::Routines, Some(key(number, begins)));
+        assert_eq!(routine(1, 9), format!("routine:{}:9", "01".repeat(16)));
+        assert_ne!(routine(1, 9), routine(2, 9));
+        assert_ne!(routine(1, 9), routine(1, 10));
+        assert_eq!(tag(NotificationChannel::Reminders, None), "reminders:5");
+        assert_eq!(tag(NotificationChannel::MorningSummary, None), "summary:5");
+        let content = ReminderText::compose_test("en");
+        assert_eq!(
+            (content.tag.as_str(), content.channel_name),
+            ("test", "Reminders")
+        );
     }
 }
