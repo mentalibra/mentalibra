@@ -21,9 +21,25 @@ impl SheetLayout {
     ) -> RecoverySheet {
         RecoverySheet {
             household_name: household.name.clone(),
+            person_name: None,
             sheet_id: sheet.sheet_id.to_string(),
             created_at,
             lines: code.lines.clone(),
+        }
+    }
+
+    /// The sheet of one person. Their name keeps it apart from the one of the
+    /// household.
+    pub fn compose_personal(
+        household: &Household,
+        person_name: &str,
+        code: &RecoveryCode,
+        sheet: &LogSheet,
+        created_at: Timestamp,
+    ) -> RecoverySheet {
+        RecoverySheet {
+            person_name: Some(person_name.to_owned()),
+            ..Self::compose(household, code, sheet, created_at)
         }
     }
 }

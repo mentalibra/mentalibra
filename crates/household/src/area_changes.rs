@@ -3,6 +3,7 @@
 use mentalibra_core::{
     area_merge::AreaMerge,
     household::{AreaDocument, AreaId, DeviceId, StoreProblem},
+    household_document_mapper::HouseholdDocumentMapper,
     received_area_rules::ReceivedAreaRules,
 };
 use mentalibra_store::{
@@ -219,6 +220,7 @@ impl AreaChanges {
                 .expect("a copy of the same area always merges")
                 .document
         })?;
+        self.note_personal_sheet(&merged);
         Some(self.areas.save_area(&mut KeyedArea {
             document: merged,
             key,
@@ -244,6 +246,7 @@ impl AreaChanges {
     /// A write can fail after the file was replaced. Then the open area gets
     /// what is saved, so that both do not drift apart.
     fn save(&self, document: AreaDocument, key: AreaKey) -> Result<AreaDocument, SaveError> {
+        self.note_personal_sheet(&document);
         let mut area = KeyedArea { document, key };
         match self.areas.save_area(&mut area) {
             Ok(()) => Ok(area.document),
@@ -251,6 +254,16 @@ impl AreaChanges {
                 self.reload(&area.key);
                 Err(error)
             }
+        }
+    }
+
+    /// Before writing: from then on, the file may name this sheet, and no
+    /// backup of it may be made for the one before. The family area is written by
+    /// everybody, so a sheet named there says nothing.
+    fn note_personal_sheet(&self, area: &AreaDocument) {
+        if HouseholdDocumentMapper::find_private_owner(area).is_some() {
+            let sheet = HouseholdDocumentMapper::read_personal_sheet(area);
+            self.session.note_personal_sheet(sheet.into());
         }
     }
 

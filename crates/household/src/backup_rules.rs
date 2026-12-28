@@ -12,7 +12,9 @@ use mentalibra_core::{
     time_zone_conversion::TimeZoneConversion,
 };
 use mentalibra_store::{
-    backup::{BackupSettings, FormerSheet, WrittenFile},
+    backup::{BackupSettings, FormerSheet, SealedPersonalKey, WrittenFile},
+    backup_codec::MAX_FILE_BYTES,
+    keys::{EncryptedArea, Keyring},
     message_signer::MessageSigner,
 };
 
@@ -34,6 +36,9 @@ const PAUSE_AFTER_FAILURE: i64 = HOUR;
 /// Without a backup for this long, "Today" says so.
 const OVERDUE_AFTER: i64 = 14 * DAY;
 const PAUSE_AFTER_NOTICE: i64 = 7 * DAY;
+
+/// Half of what a file may hold is always there for the family area.
+const MAX_PRIVATE_BYTES: usize = MAX_FILE_BYTES / 2;
 
 const KEPT_ALWAYS: usize = 3;
 const KEPT_DAYS: usize = 7;
@@ -64,11 +69,14 @@ pub struct BackupFileInfo {
 pub struct BackupRules;
 
 impl BackupRules {
-    /// Whether to make a backup now with this content.
+    /// Whether to make a backup now with this content. A new sheet of either
+    /// kind is a reason, but not that the private area cannot be included right
+    /// now: only opening it helps.
     pub fn is_due(
         settings: &BackupSettings,
         fingerprint: &[u8; 32],
         sheet_id: SheetId,
+        personal_sheet: Option<SheetId>,
         trigger: BackupTrigger,
         now: Timestamp,
     ) -> bool {
@@ -82,13 +90,17 @@ impl BackupRules {
         if has_just_failed {
             return false;
         }
+        let has_new_personal_sheet =
+            personal_sheet.is_some() && personal_sheet != settings.last_personal_sheet;
         settings.last_backup.as_ref().is_none_or(|last| {
             let pause = if last.fingerprint == *fingerprint {
                 LONGEST_PAUSE
             } else {
                 PAUSE_AFTER_BACKUP
             };
-            last.sheet_id != sheet_id || !is_within(last.saved_at, pause, now)
+            last.sheet_id != sheet_id
+                || has_new_personal_sheet
+                || !is_within(last.saved_at, pause, now)
         })
     }
 
@@ -115,6 +127,22 @@ impl BackupRules {
             .map(|signed| (sheet, signed.seal))
     }
 
+    /// The file of the private area with the key for the personal sheet. `None`
+    /// if the sheet would not open it: then the area has to be opened once, so
+    /// that this device can wrap the key again. `None` too if it is so large that
+    /// what the household shares might not fit any more.
+    pub fn find_private_part(
+        keyring: &Keyring,
+        kept: Option<(SealedPersonalKey, EncryptedArea)>,
+    ) -> Option<(SealedPersonalKey, EncryptedArea)> {
+        let own = &keyring.personal_key_wrapped;
+        let (personal_key, file) = kept.filter(|(_, file)| file.area_id == own.area_id)?;
+        let key = &personal_key.wrapped_key;
+        let is_fitting = key.area_id == file.area_id && key.version == file.key_version;
+        let is_small = file.ciphertext.len() <= MAX_PRIVATE_BYTES;
+        (is_fitting && is_small).then_some((personal_key, file))
+    }
+
     /// The sheets this device made backups for earlier, once there is one for
     /// `sheet_id`.
     pub fn find_former_sheets(
@@ -138,13 +166,15 @@ impl BackupRules {
     /// The last three always stay. Beyond them there is one for each of the
     /// last seven days and the last three months with a backup. For every
     /// former sheet only the last file stays, and only for a while: whoever has
-    /// that sheet can open it. A file that is not whole takes the place of no
+    /// that sheet can open it. The last file with a private part stays, too, as
+    /// long as the recovery sheet for it counts. A file that is not whole takes the place of no
     /// other one. It is left alone, like everything whose sheet is unknown.
     pub fn find_outdated_files(
         files: Vec<BackupFileInfo>,
         label: &str,
         sheet_id: SheetId,
         former_sheets: &[FormerSheet],
+        last_private_file: Option<[u8; 32]>,
         local_time: &LocalTime,
     ) -> Vec<String> {
         let now = TimeZoneConversion::read_clock_face(local_time);
@@ -156,10 +186,11 @@ impl BackupRules {
         let mut dated: Vec<_> = files
             .into_iter()
             .filter_map(|(name, file)| {
-                let id = file.written?.sheet_id;
-                let former = find_former(id);
-                let is_known = id == sheet_id || former.is_some();
-                is_known.then_some((name.saved_at, former, file.file_name))
+                let written = file.written?;
+                let former = find_former(written.sheet_id);
+                let is_known = written.sheet_id == sheet_id || former.is_some();
+                let is_last_private = last_private_file == Some(written.digest);
+                is_known.then_some((name.saved_at, former, is_last_private, file.file_name))
             })
             .collect();
         // Newest first. What claims to be from the future was written while
@@ -169,7 +200,9 @@ impl BackupRules {
         let mut seen = BTreeSet::new();
         let (mut days, mut months) = (BTreeSet::new(), BTreeSet::new());
         let mut outdated = Vec::new();
-        for (position, (saved_at, former, file_name)) in dated.into_iter().enumerate() {
+        for (position, (saved_at, former, is_last_private, file_name)) in
+            dated.into_iter().enumerate()
+        {
             let date = saved_at.date();
             let is_kept = if let Some(former) = former {
                 seen.insert(former.sheet_id) && is_recent(former, local_time.now)
@@ -177,7 +210,7 @@ impl BackupRules {
                 let is_new_day = days.insert(date) && days.len() <= KEPT_DAYS;
                 let is_new_month =
                     months.insert(date.first_of_month()) && months.len() <= KEPT_MONTHS;
-                is_new_day || is_new_month
+                is_new_day || is_new_month || is_last_private
             };
             if position >= KEPT_ALWAYS && !is_kept {
                 outdated.push(file_name);
@@ -203,6 +236,8 @@ impl BackupRules {
         local_time: &LocalTime,
     ) -> BackupStatus {
         let now = local_time.now;
+        let personal_key = settings.personal_key.as_ref();
+        let personal_sheet = personal_key.map(|key| key.sheet.sheet_id);
         let last_saved_at = settings.last_backup.as_ref().map(|last| last.saved_at);
         // The day after tomorrow only exists for a clock that was wrong.
         let latest = local_time.today.saturating_add(1.day());
@@ -232,6 +267,10 @@ impl BackupRules {
             household_saved_on,
             is_notice_due: is_overdue && !is_dismissed,
             problem: settings.last_failure.map(|failure| failure.problem),
+            personal_sheet_id: personal_sheet.map(|sheet_id| sheet_id.to_string()),
+            includes_private_area: settings.last_backup.is_some()
+                && settings.last_personal_sheet.is_some()
+                && settings.last_personal_sheet == personal_sheet,
         }
     }
 }
@@ -253,7 +292,10 @@ fn is_recent(former: &FormerSheet, now: Timestamp) -> bool {
 #[cfg(test)]
 mod tests {
     use jiff::civil::{Date, date};
-    use mentalibra_core::area_merge::AreaMerge;
+    use mentalibra_core::{
+        area_merge::AreaMerge,
+        household::{AreaId, WrappedKey},
+    };
     use mentalibra_store::{
         backup::{BackupFailure, BackupFolder, BackupProblem, BackupRecord},
         keys::DeviceSecrets,
@@ -290,6 +332,9 @@ mod tests {
             former_sheets: Vec::new(),
             written_files: Vec::new(),
             notice_dismissed_at: None,
+            personal_key: None,
+            last_personal_sheet: None,
+            last_private_file: None,
         }
     }
 
@@ -305,8 +350,113 @@ mod tests {
     }
 
     fn is_due(settings: &BackupSettings, content: u8, sheet: u8, now: i64) -> bool {
-        let trigger = BackupTrigger::Scheduled;
-        BackupRules::is_due(settings, &[content; 32], sheet_id(sheet), trigger, at(now))
+        is_private_due(settings, (content, sheet, None), now)
+    }
+
+    /// The content, the recovery sheet and the personal sheet.
+    fn is_private_due(
+        settings: &BackupSettings,
+        (content, sheet, personal): (u8, u8, Option<u8>),
+        now: i64,
+    ) -> bool {
+        BackupRules::is_due(
+            settings,
+            &[content; 32],
+            sheet_id(sheet),
+            personal.map(sheet_id),
+            BackupTrigger::Scheduled,
+            at(now),
+        )
+    }
+
+    #[test]
+    fn a_new_personal_sheet_is_backed_up_at_once() {
+        let mut settings = after_backup(DAY);
+        let is_due = |settings: &_, personal| is_private_due(settings, (1, 1, personal), DAY);
+        assert!(is_due(&settings, Some(5)), "the first one");
+        settings.last_personal_sheet = Some(sheet_id(5));
+        assert!(!is_due(&settings, Some(5)));
+        assert!(is_due(&settings, Some(6)));
+        assert!(!is_due(&settings, None), "it would not open the area");
+    }
+
+    fn personal_key(area: u8, version: u32) -> SealedPersonalKey {
+        SealedPersonalKey {
+            sheet: valid_sheet(5, DeviceId::from_bytes([1; 16])).sheet,
+            wrapped_key: WrappedKey {
+                area_id: AreaId::from_bytes([area; 16]),
+                version,
+                ephemeral_public: [1; 32],
+                nonce: [2; 24],
+                ciphertext: Vec::new(),
+            },
+        }
+    }
+
+    #[test]
+    fn the_private_part_needs_a_key_that_fits() {
+        let session = Session::default();
+        TestDevice::new()
+            .launch_app(&session)
+            .create_household(&draft(), PIN)
+            .unwrap();
+        let mut keyring = session.read_locked_keyring();
+        keyring.personal_key_wrapped.area_id = AreaId::from_bytes([7; 16]);
+        let file = |area, key_version| EncryptedArea {
+            format: 1,
+            area_id: AreaId::from_bytes([area; 16]),
+            key_version,
+            nonce: [3; 24],
+            ciphertext: Vec::new(),
+        };
+        let find = |key: Option<SealedPersonalKey>, file| {
+            BackupRules::find_private_part(&keyring, key.zip(file))
+        };
+        let (key, own) = (personal_key(7, 2), file(7, 2));
+        let found = find(Some(key.clone()), Some(own.clone()));
+        assert_eq!(found, Some((key.clone(), own.clone())));
+        let sized = |length| EncryptedArea {
+            ciphertext: vec![0; length],
+            ..own.clone()
+        };
+        assert_eq!(MAX_PRIVATE_BYTES, 32 * 1024 * 1024);
+        assert!(find(Some(key.clone()), Some(sized(MAX_PRIVATE_BYTES))).is_some());
+        for (name, key, file) in [
+            (
+                "too large",
+                Some(key.clone()),
+                Some(sized(MAX_PRIVATE_BYTES + 1)),
+            ),
+            ("no sheet", None, Some(own.clone())),
+            ("no file", Some(key.clone()), None),
+            ("older key", Some(personal_key(7, 1)), Some(own.clone())),
+            ("other key", Some(personal_key(8, 2)), Some(own)),
+            ("other file", Some(key.clone()), Some(file(8, 2))),
+            ("other area", Some(personal_key(8, 2)), Some(file(8, 2))),
+        ] {
+            assert_eq!(find(key, file), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn the_status_tells_whether_the_private_area_is_backed_up() {
+        let show = |settings: &BackupSettings| {
+            let status = status(settings, None, date(2027, 1, 20));
+            (status.personal_sheet_id, status.includes_private_area)
+        };
+        assert_eq!(show(&settings()), (None, false));
+        let personal_key = personal_key(7, 1);
+        let id = personal_key.sheet.sheet_id;
+        let mut settings = after_backup(0);
+        settings.personal_key = Some(personal_key);
+        assert_eq!(show(&settings), (Some(id.to_string()), false));
+        settings.last_personal_sheet = Some(sheet_id(6));
+        let expected = (Some(id.to_string()), false);
+        assert_eq!(show(&settings), expected, "only the former sheet opens it");
+        settings.last_personal_sheet = Some(id);
+        assert_eq!(show(&settings), (Some(id.to_string()), true));
+        settings.last_backup = None;
+        assert!(!show(&settings).1, "another folder");
     }
 
     #[test]
@@ -333,6 +483,7 @@ mod tests {
             &settings,
             &[1; 32],
             sheet_id(1),
+            None,
             trigger,
             now
         ));
@@ -395,7 +546,7 @@ mod tests {
         let files_now = files.to_vec();
         let today = noon(today);
         let outdated =
-            BackupRules::find_outdated_files(files_now, LABEL, sheet_id(1), &former, &today);
+            BackupRules::find_outdated_files(files_now, LABEL, sheet_id(1), &former, None, &today);
         let is_kept = |file: &&BackupFileInfo| !outdated.contains(&file.file_name);
         let mut kept: Vec<_> = files
             .iter()
@@ -441,8 +592,14 @@ mod tests {
                 }
             })
             .collect();
-        let outdated =
-            BackupRules::find_outdated_files(names.clone(), LABEL, sheet_id(1), &[], &noon(day));
+        let outdated = BackupRules::find_outdated_files(
+            names.clone(),
+            LABEL,
+            sheet_id(1),
+            &[],
+            None,
+            &noon(day),
+        );
         assert_eq!(
             outdated,
             [names[3].file_name.clone(), names[4].file_name.clone()]
@@ -559,8 +716,44 @@ mod tests {
             files.push(other_name(name));
         }
         let outdated =
-            BackupRules::find_outdated_files(files, LABEL, sheet_id(1), &[], &noon(today));
+            BackupRules::find_outdated_files(files, LABEL, sheet_id(1), &[], None, &noon(today));
         assert_eq!(outdated, [abandoned], "a week with backups stays");
+    }
+
+    /// Later files of the same day would push it out.
+    #[test]
+    fn the_last_file_with_a_private_part_stays() {
+        let day = date(2027, 1, 20);
+        let files: Vec<_> = (1..=6u8)
+            .map(|hour| BackupFileInfo {
+                written: Some(WrittenFile {
+                    digest: [hour; 32],
+                    sheet_id: sheet_id(1),
+                }),
+                file_name: BackupFileNameCodec::encode(LABEL, day.at(hour.cast_signed(), 0, 0, 0)),
+            })
+            .collect();
+        let find = |private, former: &[FormerSheet], sheet| {
+            let files = files.clone();
+            let outdated = BackupRules::find_outdated_files(
+                files,
+                LABEL,
+                sheet_id(sheet),
+                former,
+                private,
+                &noon(day),
+            );
+            outdated.len()
+        };
+        assert_eq!(find(None, &[], 1), 3);
+        assert_eq!(find(Some([2; 32]), &[], 1), 2);
+        assert_eq!(find(Some([9; 32]), &[], 1), 3, "gone already");
+        let former = FormerSheet {
+            sheet_id: sheet_id(1),
+            replaced_at: at(0),
+        };
+        let after_a_new_sheet = find(Some([2; 32]), &[former], 2);
+        assert_eq!(after_a_new_sheet, 3, "nobody may open it any more");
     }
 
     fn access() -> (HouseholdAccess, DeviceId) {
@@ -654,6 +847,8 @@ mod tests {
                 household_saved_on: Some(date(2027, 1, 7)),
                 is_notice_due: false,
                 problem: Some(BackupProblem::FolderGone),
+                personal_sheet_id: None,
+                includes_private_area: false,
             }
         );
     }

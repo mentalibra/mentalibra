@@ -47,6 +47,7 @@ impl BackupFiles {
             label,
             sheet_id,
             former_sheets,
+            settings.last_private_file,
             local_time,
         );
         for file in files {

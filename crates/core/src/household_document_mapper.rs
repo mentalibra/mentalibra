@@ -233,6 +233,10 @@ impl HouseholdDocumentMapper {
         area
     }
 
+    pub fn has_personal_sheet(area: &AreaDocument, sheet: &LogSheet) -> bool {
+        Self::read_personal_sheet(area).as_ref() == Some(sheet)
+    }
+
     pub fn read_personal_sheet(area: &AreaDocument) -> Option<LogSheet> {
         let value = scalar(&area.document, &ROOT, schema::PERSONAL_SHEET)?;
         let value = value.into_bytes().ok()?;
@@ -851,7 +855,19 @@ mod tests {
             proof_public_key: [number + 2; 32],
             sealing_public_key: [number + 3; 32],
         };
+        assert!(!HouseholdDocumentMapper::has_personal_sheet(
+            &area,
+            &sheet(1)
+        ));
         let area = HouseholdDocumentMapper::write_personal_sheet(area, &sheet(1));
+        assert!(HouseholdDocumentMapper::has_personal_sheet(
+            &area,
+            &sheet(1)
+        ));
+        assert!(!HouseholdDocumentMapper::has_personal_sheet(
+            &area,
+            &sheet(5)
+        ));
         assert_eq!(read(&area), Some(sheet(1)));
         let mut area = HouseholdDocumentMapper::write_personal_sheet(area, &sheet(5));
         assert_eq!(read(&area), Some(sheet(5)), "the newer one counts");
