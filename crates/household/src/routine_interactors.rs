@@ -423,7 +423,13 @@ mod tests {
     }
 
     #[test]
-    fn the_other_version_of_the_steps_can_be_chosen() {
+    fn either_version_of_the_steps_can_be_chosen() {
+        for takes_other in [true, false] {
+            choose_version(takes_other);
+        }
+    }
+
+    fn choose_version(takes_other: bool) {
         let fixture = founded();
         fixture.create(fixture.input("Evening"));
         let family = fixture.session.read_open_household().into_family_area();
@@ -448,13 +454,18 @@ mod tests {
         let minutes = |steps: &[StepInput]| steps[0].minutes;
         let (counting, other) = (minutes(&row.draft.steps), minutes(&row.other_steps));
         assert_eq!(counting + other, 110);
+        let (steps, expected) = if takes_other {
+            (row.other_steps.clone(), other)
+        } else {
+            (row.draft.steps.clone(), counting)
+        };
         let chosen = RoutineInput {
-            steps: row.other_steps.clone(),
+            steps,
             ..row.draft.clone()
         };
         assert_eq!(fixture.edit(&row, chosen), SAVED);
         let row = fixture.rows(RoutineFilter::Active).remove(0);
-        assert_eq!(minutes(&row.draft.steps), other);
+        assert_eq!(minutes(&row.draft.steps), expected);
         assert!(row.other_steps.is_empty());
     }
 }
