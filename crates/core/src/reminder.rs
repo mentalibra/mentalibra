@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     event::CalendarEntry,
     household::{FeedId, MemberId, Timestamp},
-    routine::PlannedRoutine,
+    run::RoutineDay,
     task_occurrence::TaskOccurrence,
 };
 
@@ -76,6 +76,8 @@ pub enum ReminderSubject {
     /// The first step of a routine. New ones only ever come last: the numbers
     /// are stored.
     RoutineStart([u8; 16]),
+    /// The end of a break in a routine.
+    BreakEnd([u8; 16]),
 }
 
 /// When something private takes place, and nothing about what it is.
@@ -99,7 +101,7 @@ pub struct ReminderSources {
     pub occurrences: Vec<TaskOccurrence>,
     pub entries: Vec<CalendarEntry>,
     /// Those I carry out.
-    pub routines: Vec<PlannedRoutine>,
+    pub routines: Vec<RoutineDay>,
     /// The feeds that remind like events of our own.
     pub reminding_feeds: BTreeSet<FeedId>,
     pub preferences: ReminderPreferences,
@@ -140,6 +142,8 @@ pub enum ReminderItemKind {
     UnassignedTask,
     /// The first step of a routine, always on its own.
     RoutineStart,
+    /// The step after a break, always on its own.
+    BreakEnd,
 }
 
 /// People can set these apart in the settings of their phone.

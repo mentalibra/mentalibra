@@ -56,6 +56,11 @@
 //!                lead_minutes, holds_back, paused_until, created_at,
 //!                trashed_at }
 //!                The steps are always replaced as a whole
+//!   run:<routine id>:<day>:<field>
+//!              What happened with a routine on one day.
+//!              step:<id> (JSON: when it began, under which plan),
+//!              extra:<step id>:<minutes> (under which plan), plan (JSON),
+//!              finished (JSON), skipped
 //!   busy:<id>:<field>
 //!              member_id, time (JSON), excluded:<day>
 //!   reminders:<member id>
@@ -77,13 +82,16 @@
 //!   schema, area_id, kind
 //!              Every own device writes them itself, all the same
 //!
-//! Events, blocks and jobs have no map of their own: each field is a value at the
+//! Events, blocks, runs and jobs have no map of their own: each field is a value at the
 //! root. So several devices can create the same one at the same time, and
 //! what one deleted can come back.
 //! ```
 
-use crate::household::{
-    BusyId, DeviceId, EventId, FeedId, ItemId, JobId, ListId, MemberId, RoutineId, TaskId,
+use crate::{
+    household::{
+        BusyId, DeviceId, EventId, FeedId, ItemId, JobId, ListId, MemberId, RoutineId, TaskId,
+    },
+    run::RunKey,
 };
 
 /// Version of this layout. Raise it only for changes older apps cannot read.
@@ -200,6 +208,8 @@ pub(crate) const LIST_ITEM: &str = "list_item:";
 pub(crate) const TASK: &str = "task:";
 /// Starts the key of a routine.
 pub(crate) const ROUTINE: &str = "routine:";
+/// Starts the keys of what happened with a routine.
+pub(crate) const RUN: &str = "run:";
 /// Starts the key of a cared-for person.
 pub(crate) const PERSON: &str = "person:";
 /// Starts the key of the reminder preferences of a member.
@@ -221,6 +231,12 @@ pub(crate) fn task_key(task_id: TaskId) -> String {
 /// Where the routine is, at the root of the family area.
 pub(crate) fn routine_key(routine_id: RoutineId) -> String {
     format!("{ROUTINE}{routine_id}")
+}
+
+/// What the keys of a run begin with, at the root of the family area.
+pub(crate) fn run_prefix(run_key: RunKey) -> String {
+    let RunKey { routine_id, day } = run_key;
+    format!("{RUN}{routine_id}:{day}:")
 }
 
 /// Where the list is, at the root of its area.

@@ -17,6 +17,7 @@ use mentalibra_household::{
     recovery_notice_interactors::RecoveryNoticeInteractors,
     restore_interactors::RestoreInteractors,
     routine_interactors::RoutineInteractors,
+    run_interactors::RunInteractors,
     settings_interactors::SettingsInteractors,
     setup_interactors::{SetupInteractors, StartOutcome},
     sync_queue::SyncTrigger,
@@ -50,6 +51,7 @@ pub struct Interactors {
     pub feeds: FeedInteractors,
     pub lists: ListInteractors,
     pub routines: RoutineInteractors,
+    pub runs: RunInteractors,
     pub tasks: TaskInteractors,
     pub today: TodayInteractors,
     pub settings: SettingsInteractors,
@@ -126,6 +128,12 @@ impl Interactors {
                 household.notices.clone(),
             ),
             routines: RoutineInteractors::new(
+                &folder,
+                household.session.clone(),
+                household.sync_queue.clone(),
+                household.notices.clone(),
+            ),
+            runs: RunInteractors::new(
                 &folder,
                 household.session.clone(),
                 household.sync_queue.clone(),

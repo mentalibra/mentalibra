@@ -24,6 +24,8 @@
     type SyncNotice,
   } from "#lib/household/sync.ts";
   import { privateArea } from "#lib/household/private-area.svelte.ts";
+  import RunPage from "#lib/routines/RunPage.svelte";
+  import { goalText, type RunSummary } from "#lib/routines/runs.ts";
   import DoneButton from "#lib/tasks/DoneButton.svelte";
   import TaskRowView from "#lib/tasks/TaskRowView.svelte";
   import {
@@ -57,6 +59,8 @@
   };
 
   let today = $state<TodaySummary | null>(null);
+  /** The routine that is accompanied. */
+  let opened = $state.raw<RunSummary | null>(null);
   let failed = $state(false);
   /** What was completed here since the page opened or the day began. */
   let completed = $state(nothingCompleted());
@@ -184,121 +188,147 @@
   {/if}
 {/snippet}
 
-<PageFrame title={t(locale, greetingKey(new Date()))}>
-  <p>{household.household_name}: {household.member_names.join(", ")}</p>
-  <UpdateNotice />
-  <AutostartOffer />
-  <BackupNotice {household} onopen={onbackup} />
-  {#if unanswered.length > 0}
-    <section>
-      <h2>{t(locale, "disputeTitle")}</h2>
-      <p>{t(locale, "disputeIntro")}</p>
-      {#key unanswered.map((removal) => removal.entry_id).join()}
-        <DisputedRemovalView
-          removals={unanswered}
-          ondecided={(decided) => (disputed = decided)}
-        />
-      {/key}
-    </section>
-  {/if}
-  {#if hasNotices && notices}
-    <section role="status">
-      {#each notices.sheet_joins as joined (joined.device_id)}
-        <p>
-          {t(locale, "sheetJoinNotice")}
-          {joined.device_name} ({joined.member_name})
-        </p>
-      {/each}
-      {#each notices.dropped_devices as device (device.device_id)}
-        <p>
-          {describeDevice(locale, device)}
-          {t(locale, "droppedNotice")}
-        </p>
-      {/each}
-      {#if notices.sheet_replaced}
-        <p>{t(locale, "sheetReplaced")}</p>
-      {/if}
-      <button class="quiet" onclick={() => notices && dismiss(notices)}>
-        {t(locale, "noticesRead")}
-      </button>
-    </section>
-  {/if}
-  {#each syncNotices as notice, index (index)}
-    <p role="status">{syncNoticeText(locale, notice)}</p>
-  {/each}
-  {#if sheetAdvised}
-    <p role="status">{t(locale, "newSheetAdvised")}</p>
-  {/if}
-  {#if failed}
-    <p role="alert">{t(locale, "todayNotShown")}</p>
-    <button onclick={load}>{t(locale, "tryAgain")}</button>
-  {/if}
-  {#if problem}
-    <p role="alert">{t(locale, problem)}</p>
-  {/if}
-  {#if visible}
-    {#if visible.isEmpty}
-      <p>{t(locale, "nothingToday")}</p>
+{#if opened}
+  <RunPage
+    {household}
+    begin={opened}
+    onclose={() => {
+      opened = null;
+      void load();
+    }}
+  />
+{:else}
+  <PageFrame title={t(locale, greetingKey(new Date()))}>
+    <p>{household.household_name}: {household.member_names.join(", ")}</p>
+    <UpdateNotice />
+    <AutostartOffer />
+    <BackupNotice {household} onopen={onbackup} />
+    {#if unanswered.length > 0}
+      <section>
+        <h2>{t(locale, "disputeTitle")}</h2>
+        <p>{t(locale, "disputeIntro")}</p>
+        {#key unanswered.map((removal) => removal.entry_id).join()}
+          <DisputedRemovalView
+            removals={unanswered}
+            ondecided={(decided) => (disputed = decided)}
+          />
+        {/key}
+      </section>
     {/if}
-    {#if visible.events.length > 0}
-      <h2>{t(locale, "eventsToday")}</h2>
-      <ul class="events">
-        {#each visible.events as row, index (index)}
-          <li>{@render calendarRow(row)}</li>
+    {#if hasNotices && notices}
+      <section role="status">
+        {#each notices.sheet_joins as joined (joined.device_id)}
+          <p>
+            {t(locale, "sheetJoinNotice")}
+            {joined.device_name} ({joined.member_name})
+          </p>
         {/each}
-      </ul>
+        {#each notices.dropped_devices as device (device.device_id)}
+          <p>
+            {describeDevice(locale, device)}
+            {t(locale, "droppedNotice")}
+          </p>
+        {/each}
+        {#if notices.sheet_replaced}
+          <p>{t(locale, "sheetReplaced")}</p>
+        {/if}
+        <button class="quiet" onclick={() => notices && dismiss(notices)}>
+          {t(locale, "noticesRead")}
+        </button>
+      </section>
     {/if}
-    {#each visible.sections as { section, rows } (section)}
-      <h2>{t(locale, sectionLabels[section])}</h2>
-      <ul>
-        {#each rows as row, index (rowKey(row))}
-          {@const isDone = completed[section].some(
-            (done) => rowKey(done.row) === rowKey(row),
-          )}
-          <TaskRowView {row} crossedOut={isDone}>
-            {#snippet before()}
-              <DoneButton
-                title={row.title}
-                {isDone}
-                onclick={() =>
-                  isDone ? reopen(section, row) : complete(section, row, index)}
-              />
-            {/snippet}
-            {#if isDone}
-              <button class="quiet" onclick={() => reopen(section, row)}>
-                {t(locale, "undo")}
-              </button>
-            {:else if section === "unassigned"}
-              <button
-                class="quiet"
-                aria-label={t(locale, "takeOnTask").replace(
-                  "{title}",
-                  () => row.title,
-                )}
-                onclick={() => takeOn(row)}
-              >
-                {t(locale, "takeOn")}
-              </button>
-            {/if}
-          </TaskRowView>
-        {/each}
-      </ul>
+    {#each syncNotices as notice, index (index)}
+      <p role="status">{syncNoticeText(locale, notice)}</p>
     {/each}
-    {#if visible.tomorrow}
-      <h2>{t(locale, "tomorrow")}</h2>
-      {@render calendarRow(visible.tomorrow)}
+    {#if sheetAdvised}
+      <p role="status">{t(locale, "newSheetAdvised")}</p>
     {/if}
-  {/if}
-  {#if !privateArea.open}
-    <p class="locked">
-      <svg viewBox="0 0 24 24" aria-hidden="true">
-        <rect x="5" y="11" width="14" height="9" rx="2" />
-        <path d="M8 11V8a4 4 0 0 1 8 0v3" />
-      </svg>
-      {t(locale, "privateTasksLocked")}
-    </p>
-  {/if}
-</PageFrame>
+    {#if failed}
+      <p role="alert">{t(locale, "todayNotShown")}</p>
+      <button onclick={load}>{t(locale, "tryAgain")}</button>
+    {/if}
+    {#if problem}
+      <p role="alert">{t(locale, problem)}</p>
+    {/if}
+    {#if visible}
+      {#if visible.isEmpty}
+        <p>{t(locale, "nothingToday")}</p>
+      {/if}
+      {#if today && today.routines.length > 0}
+        <h2>{t(locale, "routinesToday")}</h2>
+        <ul class="routines">
+          {#each today.routines as run (run.key.routine_id + run.key.day)}
+            <li>
+              <button onclick={() => (opened = run)}>
+                <strong>{run.title}</strong>
+                <span>{goalText(locale, run)}</span>
+              </button>
+            </li>
+          {/each}
+        </ul>
+      {/if}
+      {#if visible.events.length > 0}
+        <h2>{t(locale, "eventsToday")}</h2>
+        <ul class="events">
+          {#each visible.events as row, index (index)}
+            <li>{@render calendarRow(row)}</li>
+          {/each}
+        </ul>
+      {/if}
+      {#each visible.sections as { section, rows } (section)}
+        <h2>{t(locale, sectionLabels[section])}</h2>
+        <ul>
+          {#each rows as row, index (rowKey(row))}
+            {@const isDone = completed[section].some(
+              (done) => rowKey(done.row) === rowKey(row),
+            )}
+            <TaskRowView {row} crossedOut={isDone}>
+              {#snippet before()}
+                <DoneButton
+                  title={row.title}
+                  {isDone}
+                  onclick={() =>
+                    isDone
+                      ? reopen(section, row)
+                      : complete(section, row, index)}
+                />
+              {/snippet}
+              {#if isDone}
+                <button class="quiet" onclick={() => reopen(section, row)}>
+                  {t(locale, "undo")}
+                </button>
+              {:else if section === "unassigned"}
+                <button
+                  class="quiet"
+                  aria-label={t(locale, "takeOnTask").replace(
+                    "{title}",
+                    () => row.title,
+                  )}
+                  onclick={() => takeOn(row)}
+                >
+                  {t(locale, "takeOn")}
+                </button>
+              {/if}
+            </TaskRowView>
+          {/each}
+        </ul>
+      {/each}
+      {#if visible.tomorrow}
+        <h2>{t(locale, "tomorrow")}</h2>
+        {@render calendarRow(visible.tomorrow)}
+      {/if}
+    {/if}
+    {#if !privateArea.open}
+      <p class="locked">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="5" y="11" width="14" height="9" rx="2" />
+          <path d="M8 11V8a4 4 0 0 1 8 0v3" />
+        </svg>
+        {t(locale, "privateTasksLocked")}
+      </p>
+    {/if}
+  </PageFrame>
+{/if}
 
 <style>
   h2 {
@@ -314,6 +344,23 @@
 
   .events li {
     border-bottom: 1px solid var(--line);
+  }
+
+  .routines button {
+    width: 100%;
+    margin: 0.5rem 0 0;
+    padding: 0.75rem;
+    color: inherit;
+    text-align: start;
+    overflow-wrap: anywhere;
+    background: var(--raised);
+    border: 1px solid var(--line);
+    border-left: 4px solid var(--accent);
+  }
+
+  .routines span {
+    display: block;
+    font-weight: 400;
   }
 
   .locked {

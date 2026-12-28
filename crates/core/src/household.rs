@@ -90,6 +90,11 @@ id_type!(
     StepId
 );
 id_type!(
+    /// Identifies the plan of a run. It is calculated from its content, so that
+    /// two devices give the same plan the same one.
+    PlanId
+);
+id_type!(
     /// Identifies work in the background.
     JobId
 );

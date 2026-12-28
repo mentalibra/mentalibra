@@ -42,11 +42,11 @@ impl ReminderSchedule {
         }
         let schedule = Schedule::new(sources, local_time);
         // Whatever is due already is shown now.
-        let starts = schedule.starts.iter();
-        let starts = starts.map(|start| start.at.max(local_time.now)).min();
+        let nudges = schedule.nudges.iter();
+        let nudges = nudges.map(|nudge| nudge.at.max(local_time.now)).min();
         if schedule.has_missed() {
             let others = schedule.find_quiet_end().unwrap_or(local_time.now);
-            return Some(starts.map_or(others, |start| start.min(others)));
+            return Some(nudges.map_or(others, |nudge| nudge.min(others)));
         }
         // Nothing of it was missed, so all of it is still to come.
         let upcoming = schedule.planned.iter().map(|planned| planned.at);
@@ -55,7 +55,7 @@ impl ReminderSchedule {
         upcoming
             .chain(schedule.next_summary)
             .chain(tomorrow)
-            .chain(starts)
+            .chain(nudges)
             .chain([add(local_time.now, LONGEST_WAIT)])
             .min()
     }
@@ -67,14 +67,14 @@ impl ReminderSchedule {
             return Vec::new();
         }
         let schedule = Schedule::new(sources, local_time);
-        let starts = schedule.starts.iter();
-        let starts = starts.filter(|start| start.at <= local_time.now);
+        let nudges = schedule.nudges.iter();
+        let nudges = nudges.filter(|nudge| nudge.at <= local_time.now);
         let mut bundles = schedule.list_due_together();
-        bundles.extend(starts.map(|start| ReminderBundle {
-            at: start.at,
+        bundles.extend(nudges.map(|nudge| ReminderBundle {
+            at: nudge.at,
             channel: NotificationChannel::Routines,
-            items: vec![schedule.create_item(start)],
-            keys: vec![start.key],
+            items: vec![schedule.create_item(nudge)],
+            keys: vec![nudge.key],
         }));
         bundles
     }
@@ -90,9 +90,9 @@ struct Schedule<'a> {
     sources: &'a ReminderSources,
     local_time: &'a LocalTime,
     planned: Vec<PlannedReminder>,
-    /// Routines that are about to begin. They neither wait for anything nor
-    /// come along with something else.
-    starts: Vec<PlannedReminder>,
+    /// Of my routines. They neither wait for anything nor come along with
+    /// something else.
+    nudges: Vec<PlannedReminder>,
     /// When the summary of today should have come.
     missed_summary: Option<Timestamp>,
     /// When it is going to come.
@@ -113,7 +113,7 @@ impl<'a> Schedule<'a> {
             sources,
             local_time,
             planned: list_new(PlannedReminders::list(sources, local_time)),
-            starts: list_new(PlannedReminders::list_routine_starts(sources)),
+            nudges: list_new(PlannedReminders::list_nudges(sources)),
             missed_summary: summary.filter(is_missed),
             next_summary: summary.filter(|at| !is_missed(at)),
         }
@@ -277,9 +277,13 @@ mod tests {
 
     use super::*;
     use crate::{
-        household::{RoutineId, TaskId},
+        household::{RoutineId, StepId, TaskId},
         reminder::test_data::*,
         routine::{PlannedRoutine, PlannedStep, Routine, test_data::evening},
+        run::{RoutineDay, RoutineRun, test_data::planned},
+        run_plan_factory::RunPlanFactory,
+        run_schedule::RunSchedule,
+        run_update::RunUpdate,
     };
 
     fn next(sources: &ReminderSources, now: &LocalTime) -> Option<Timestamp> {
@@ -775,28 +779,41 @@ mod tests {
     }
 
     /// Reminds of its first step, "Cook", a quarter of an hour before.
-    fn routine(number: u8, day: Date, hour: i8, minute: i8) -> PlannedRoutine {
-        let routine = Routine {
+    fn routine(number: u8, day: Date, hour: i8, minute: i8) -> RoutineDay {
+        let mut routine = Routine {
             routine_id: RoutineId::from_bytes([number; 16]),
             ..evening()
         };
+        routine.steps.truncate(2);
         let begins = moment(day, hour, minute);
         let steps = [begins, add(begins, 30 * MINUTE)];
         let steps = steps.into_iter().zip(routine.steps.clone());
-        PlannedRoutine {
+        let steps = steps.map(|(begins, step)| PlannedStep {
+            step,
+            begins,
+            ends: add(begins, 30 * MINUTE),
+        });
+        let planned = PlannedRoutine {
             day,
-            steps: steps
-                .map(|(begins, step)| PlannedStep {
-                    step,
-                    begins,
-                    ends: add(begins, 30 * MINUTE),
-                })
-                .collect(),
+            steps: steps.collect(),
             routine,
+        };
+        RoutineDay {
+            progress: RunSchedule::build(&run_of(&planned), begins),
+            planned,
         }
     }
 
-    fn with_routines(sources: ReminderSources, routines: &[PlannedRoutine]) -> ReminderSources {
+    fn run_of(planned: &PlannedRoutine) -> RoutineRun {
+        let mut plan = RunPlanFactory::create(&planned.routine, planned.day).unwrap();
+        plan.goal = planned.steps.last().unwrap().ends;
+        RoutineRun {
+            plan,
+            ..self::planned()
+        }
+    }
+
+    fn with_routines(sources: ReminderSources, routines: &[RoutineDay]) -> ReminderSources {
         ReminderSources {
             routines: routines.to_vec(),
             ..sources
@@ -941,5 +958,96 @@ mod tests {
         sources.preferences.morning_summary_at = None;
         assert!(due(&sources, &now).is_empty());
         assert_eq!(next(&sources, &now), None);
+    }
+
+    /// The evening of the design, in the middle of the break.
+    fn at_the_break(change: impl FnOnce(RoutineRun) -> RoutineRun) -> ReminderSources {
+        let mut day = routine(1, TODAY, 17, 20);
+        day.planned.routine.steps = evening().steps;
+        let mut run = run_of(&day.planned);
+        run.plan.goal = moment(TODAY, 20, 0);
+        for (number, minute) in [(1, 0), (3, 30)] {
+            let step_id = StepId::from_bytes([number; 16]);
+            run = RunUpdate::start_step(run, step_id, moment(TODAY, 18, minute)).unwrap();
+        }
+        day.progress = RunSchedule::build(&change(run), moment(TODAY, 18, 40));
+        with_routines(nothing(), &[day])
+    }
+
+    fn after_break(at: Timestamp) -> Vec<ReminderBundle> {
+        vec![ReminderBundle {
+            at,
+            channel: START,
+            items: vec![ReminderItem {
+                kind: ReminderItemKind::BreakEnd,
+                title: Some("Teeth and pyjamas".into()),
+                time: Some(TimeZoneConversion::to_datetime(at, ZONE).unwrap().time()),
+                is_tomorrow: false,
+                minutes_left: None,
+            }],
+            keys: vec![ReminderKey {
+                begins: at,
+                subject: ReminderSubject::BreakEnd([1; 16]),
+            }],
+        }]
+    }
+
+    #[test]
+    fn after_a_break_the_next_step_is_named() {
+        let sources = at_the_break(|run| run);
+        let ends = moment(TODAY, 19, 0);
+        assert_eq!(next(&sources, &local(TODAY, 18, 40)), Some(ends));
+        let bundles = |sources, hour, minute| {
+            ReminderSchedule::list_due(sources, &local(TODAY, hour, minute))
+        };
+        assert!(bundles(&sources, 18, 59).is_empty());
+        assert_eq!(bundles(&sources, 19, 0), after_break(ends));
+        assert_eq!(bundles(&sources, 19, 14).len(), 1);
+        assert!(bundles(&sources, 19, 15).is_empty());
+        let break_id = StepId::from_bytes([3; 16]);
+        let longer = at_the_break(|run| RunUpdate::extend_step(run, break_id, 30).unwrap());
+        assert!(bundles(&longer, 19, 0).is_empty());
+        let ends = moment(TODAY, 19, 30);
+        assert_eq!(bundles(&longer, 19, 30), after_break(ends));
+    }
+
+    #[test]
+    fn only_a_break_says_that_it_is_over() {
+        let now = local(TODAY, 19, 0);
+        let go_on = |number: u8| {
+            move |run| {
+                let step_id = StepId::from_bytes([number; 16]);
+                RunUpdate::start_step(run, step_id, moment(TODAY, 18, 50)).unwrap()
+            }
+        };
+        let finish = |run| RunUpdate::finish(run, moment(TODAY, 18, 50)).unwrap();
+        for sources in [
+            at_the_break(go_on(4)),
+            at_the_break(finish),
+            at_the_break(|mut run| {
+                // Nothing comes after it.
+                run.plan.steps.truncate(3);
+                run
+            }),
+        ] {
+            assert!(due(&sources, &now).is_empty());
+        }
+    }
+
+    #[test]
+    fn whoever_began_early_or_does_not_want_to_is_not_nudged() {
+        let now = local(TODAY, 17, 10);
+        let nudged = |change: fn(RoutineRun) -> RoutineRun| {
+            let mut day = routine(1, TODAY, 17, 20);
+            day.progress = RunSchedule::build(&change(run_of(&day.planned)), now.now);
+            due(&with_routines(nothing(), &[day]), &now).len()
+        };
+        assert_eq!(nudged(|run| run), 1);
+        assert_eq!(nudged(RunUpdate::skip), 0);
+        let begin = |run| {
+            let step_id = StepId::from_bytes([1; 16]);
+            RunUpdate::start_step(run, step_id, moment(TODAY, 17, 5)).unwrap()
+        };
+        assert_eq!(nudged(begin), 0);
     }
 }

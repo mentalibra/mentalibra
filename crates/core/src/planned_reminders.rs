@@ -15,6 +15,7 @@ use crate::{
     quiet_hours::QuietHours,
     reminder::{PrivateTime, ReminderItemKind, ReminderKey, ReminderSources, ReminderSubject},
     routine::PlannedRoutine,
+    run::{RoutineDay, RunState, RunStep, RunStepState},
     task::DueTime,
     task_occurrence::TaskOccurrence,
     time_zone_conversion::TimeZoneConversion,
@@ -59,14 +60,14 @@ impl PlannedReminders {
             .collect()
     }
 
-    /// When to begin with my routines. The quiet hours do not move them: the
-    /// household chose the time itself.
-    pub fn list_routine_starts(sources: &ReminderSources) -> Vec<PlannedReminder> {
+    /// When to begin with my routines and to go on after a break. The quiet
+    /// hours do not move that: the household chose the time itself.
+    pub fn list_nudges(sources: &ReminderSources) -> Vec<PlannedReminder> {
         if !sources.preferences.is_push_on {
             return Vec::new();
         }
         let routines = sources.routines.iter();
-        routines.filter_map(plan_routine_start).collect()
+        routines.filter_map(plan_nudge).collect()
     }
 }
 
@@ -74,26 +75,56 @@ impl PlannedReminders {
 /// it begins: an alarm may ring late.
 const SHORTEST_MILLIS: i64 = 15 * 60_000;
 
-/// After the first step should have begun, it soon is too late for a reminder.
-const LATEST_START: i64 = 15 * 60_000;
+/// After a step should have begun, it soon is too late for a reminder.
+const LATEST_NUDGE: i64 = 15 * 60_000;
+
+/// Whoever has begun or does not want to today needs no first one.
+fn plan_nudge(day: &RoutineDay) -> Option<PlannedReminder> {
+    let routine_id = day.planned.routine.routine_id.to_bytes();
+    match day.progress.state {
+        RunState::Planned => plan_routine_start(&day.planned),
+        RunState::Running => plan_break_end(&day.progress.steps, routine_id),
+        RunState::Finished | RunState::Skipped => None,
+    }
+}
+
+fn plan_break_end(steps: &[RunStep], routine_id: [u8; 16]) -> Option<PlannedReminder> {
+    let is_current = |step: &RunStep| step.state == RunStepState::Current;
+    let current = steps.iter().position(is_current)?;
+    let next = steps.get(current + 1)?;
+    let ends = steps[current].ends;
+    steps[current].step.is_break.then(|| PlannedReminder {
+        key: ReminderKey {
+            begins: ends,
+            subject: ReminderSubject::BreakEnd(routine_id),
+        },
+        at: ends,
+        kind: ReminderItemKind::BreakEnd,
+        title: Some(next.step.title.clone()),
+        ends: Some(add(ends, LATEST_NUDGE)),
+    })
+}
 
 fn plan_routine_start(planned: &PlannedRoutine) -> Option<PlannedReminder> {
     let PlannedRoutine { routine, steps, .. } = planned;
     let first = steps.first()?;
     let lead = i64::from(routine.lead_minutes) * 60_000;
-    let after_begin = |millis: i64| Timestamp {
-        unix_millis: first.begins.unix_millis.saturating_add(millis),
-    };
     Some(PlannedReminder {
         key: ReminderKey {
             begins: first.begins,
             subject: ReminderSubject::RoutineStart(routine.routine_id.to_bytes()),
         },
-        at: after_begin(-lead),
+        at: add(first.begins, -lead),
         kind: ReminderItemKind::RoutineStart,
         title: Some(first.step.title.clone()),
-        ends: Some(after_begin(LATEST_START)),
+        ends: Some(add(first.begins, LATEST_NUDGE)),
     })
+}
+
+fn add(at: Timestamp, millis: i64) -> Timestamp {
+    Timestamp {
+        unix_millis: at.unix_millis.saturating_add(millis),
+    }
 }
 
 /// Whether the family still has to do this at a certain time. Private tasks

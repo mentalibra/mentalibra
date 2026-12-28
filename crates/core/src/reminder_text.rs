@@ -8,7 +8,7 @@ use crate::{
     household::RoutineId,
     reminder::{
         NotificationChannel, NotificationContent, ReminderBundle, ReminderItem, ReminderItemKind,
-        ReminderKey, ReminderSubject,
+        ReminderSubject,
     },
 };
 
@@ -44,6 +44,7 @@ struct Texts {
     private_still_open: String,
     reminder_count: String,
     routines: String,
+    break_is_over: String,
     routine_starts_in: String,
     routine_starts_in_one: String,
     routine_starts_now: String,
@@ -73,7 +74,7 @@ impl ReminderText {
         let tag = create_tag(&bundle);
         let (title, lines) = match bundle.channel {
             NotificationChannel::Reminders => texts.describe_reminders(&bundle.items),
-            NotificationChannel::Routines => (texts.describe_start(&bundle.items), Vec::new()),
+            NotificationChannel::Routines => (texts.describe_nudge(&bundle.items), Vec::new()),
             // Nothing about the app itself goes through here.
             NotificationChannel::MorningSummary | NotificationChannel::Updates => {
                 texts.describe_day(&bundle.items)
@@ -95,18 +96,17 @@ impl ReminderText {
 /// the same time do not.
 fn create_tag(bundle: &ReminderBundle) -> String {
     let at = bundle.at.unix_millis;
-    match (bundle.channel, bundle.keys.first()) {
-        (NotificationChannel::Reminders, _) => format!("reminders:{at}"),
-        (
-            NotificationChannel::Routines,
-            Some(ReminderKey {
-                begins,
-                subject: ReminderSubject::RoutineStart(routine_id),
-            }),
-        ) => {
-            let routine_id = RoutineId::from_bytes(*routine_id);
-            format!("routine:{routine_id}:{}", begins.unix_millis)
-        }
+    let subject = bundle.keys.first().map(|key| (key.subject, key.begins));
+    if let Some((
+        ReminderSubject::RoutineStart(routine_id) | ReminderSubject::BreakEnd(routine_id),
+        begins,
+    )) = subject
+    {
+        let routine_id = RoutineId::from_bytes(routine_id);
+        return format!("routine:{routine_id}:{}", begins.unix_millis);
+    }
+    match bundle.channel {
+        NotificationChannel::Reminders => format!("reminders:{at}"),
         _ => format!("summary:{at}"),
     }
 }
@@ -180,11 +180,12 @@ impl Texts {
     }
 
     /// Says how long there still is, not at what time: that is what counts.
-    fn describe_start(&self, items: &[ReminderItem]) -> String {
+    fn describe_nudge(&self, items: &[ReminderItem]) -> String {
         let Some(item) = items.first() else {
             return String::new();
         };
         let template = match item.minutes_left.unwrap_or_default() {
+            _ if item.kind == ReminderItemKind::BreakEnd => self.break_is_over.clone(),
             ..=0 => self.routine_starts_now.clone(),
             1 => self.routine_starts_in_one.clone(),
             minutes => fill(&self.routine_starts_in, "{minutes}", minutes),
@@ -268,7 +269,10 @@ mod tests {
     use super::*;
     use crate::{
         household::Timestamp,
-        reminder::test_data::{TODAY, clock, moment},
+        reminder::{
+            ReminderKey,
+            test_data::{TODAY, clock, moment},
+        },
     };
 
     const EVENT: ReminderItemKind = ReminderItemKind::Event;
@@ -478,6 +482,26 @@ mod tests {
             assert_eq!(say("en"), (english.into(), Vec::new()));
             assert_eq!(say("de"), (german.into(), Vec::new()));
         }
+    }
+
+    #[test]
+    fn after_a_break_it_says_what_comes_next() {
+        let over = || item(ReminderItemKind::BreakEnd, Some("Teeth"), Some(19));
+        let say = |language| compose(NotificationChannel::Routines, vec![over()], language).0;
+        assert_eq!(say("en"), "The break is over. Next: Teeth");
+        assert_eq!(say("de"), "Die Pause ist vorbei. Weiter mit: Teeth");
+        let key = ReminderKey {
+            begins: Timestamp { unix_millis: 9 },
+            subject: ReminderSubject::BreakEnd([1; 16]),
+        };
+        let bundle = ReminderBundle {
+            at: Timestamp { unix_millis: 5 },
+            channel: NotificationChannel::Routines,
+            items: vec![over()],
+            keys: vec![key],
+        };
+        let tag = ReminderText::compose(bundle, "en").tag;
+        assert_eq!(tag, format!("routine:{}:9", "01".repeat(16)));
     }
 
     #[test]

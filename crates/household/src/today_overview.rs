@@ -6,6 +6,8 @@ use mentalibra_core::{
     event_rules::EventRules,
     feed::Feed,
     local_time::LocalTime,
+    run::RoutineDay,
+    run_rules::RunRules,
     scheduled_items::ScheduledItems,
 };
 
@@ -29,8 +31,8 @@ impl TodayOverview {
         let ScheduledItems {
             occurrences,
             entries,
+            routines,
             is_private_area_open,
-            ..
         } = items;
         let mine = TaskOverview::build(TaskFilter::Mine, occurrences.clone(), &persons, local_time);
         let all = TaskOverview::build(TaskFilter::All, occurrences, &persons, local_time);
@@ -43,6 +45,14 @@ impl TodayOverview {
         };
         TodaySummary {
             date: local_time.today,
+            routines: routines
+                .into_iter()
+                .filter(|day| RunRules::matters(&day.progress, local_time.now))
+                .map(|day| {
+                    let RoutineDay { planned, progress } = day;
+                    (&planned.routine, planned.day, progress, local_time).into()
+                })
+                .collect(),
             first_event_tomorrow: find_first_tomorrow(&entries, names, local_time),
             events: list_rows(entries, names, local_time),
             due_today,
@@ -246,6 +256,7 @@ mod tests {
         fixture.add_task("Some day", true, None, Visibility::Shared);
         fixture.add_task("Some day too", false, None, Visibility::Shared);
         let expected = TodaySummary {
+            routines: Vec::new(),
             date: TODAY,
             events: Vec::new(),
             due_today: Vec::new(),
