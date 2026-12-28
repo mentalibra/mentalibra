@@ -353,7 +353,7 @@ fn derive_proof_public_key(code: &RecoveryCode) -> [u8; 32] {
 }
 
 /// The key both sides compute, bound to the two public keys involved.
-fn derive_wrapping_key(
+pub(crate) fn derive_wrapping_key(
     context: &[u8],
     shared: &SharedSecret,
     ephemeral_public: &PublicKey,

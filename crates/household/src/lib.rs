@@ -98,6 +98,7 @@ pub mod reminder_alarm;
 pub mod reminder_interactors;
 pub mod restore_interactors;
 pub mod restored_household;
+pub mod sealed_inbox;
 pub mod session;
 pub mod settings_interactors;
 pub mod setup_interactors;
