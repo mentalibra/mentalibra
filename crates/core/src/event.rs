@@ -24,6 +24,8 @@ pub struct Event {
     pub recurrence: Option<EventRecurrence>,
     /// Days on which it does not take place although the rhythm says so.
     pub excluded_days: BTreeSet<Date>,
+    /// The day of a series it takes the place of, if it does.
+    pub series: Option<SeriesLink>,
     /// Whom it is about: members and cared-for persons.
     pub person_ids: BTreeSet<MemberId>,
     /// The block that tells the others I am busy. Only the event knows of
@@ -34,6 +36,13 @@ pub struct Event {
     pub created_at: Timestamp,
     /// Set while the event is in the trash.
     pub trashed_at: Option<Timestamp>,
+}
+
+/// A day of an event that comes back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SeriesLink {
+    pub event_id: EventId,
+    pub day: Date,
 }
 
 /// Where an event comes from. Only those of Mentalibra can be changed here.
@@ -264,6 +273,10 @@ pub(crate) mod test_data {
             time: afternoon(DAY),
             recurrence: Some(every_tuesday(Some(date(2027, 6, 29)))),
             excluded_days: BTreeSet::from([date(2027, 1, 12)]),
+            series: Some(SeriesLink {
+                event_id: EventId::from_bytes([0x5e; 16]),
+                day: date(2027, 1, 6),
+            }),
             person_ids: BTreeSet::from([MemberId::from_bytes([3; 16])]),
             busy_id: Some(BusyId::from_bytes([9; 16])),
             busy_reason: BusyReason::BusyOnly,
@@ -278,6 +291,7 @@ pub(crate) mod test_data {
             place: None,
             recurrence: None,
             excluded_days: BTreeSet::new(),
+            series: None,
             person_ids: BTreeSet::new(),
             busy_id: None,
             ..full_event()

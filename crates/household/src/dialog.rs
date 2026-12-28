@@ -244,6 +244,23 @@ pub struct EventEditInput {
     pub after: EventInput,
 }
 
+/// Names one day of an event that comes back.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct EventDayKey {
+    pub event: EventKey,
+    /// The day it starts, on the clock of its time zone.
+    pub day: Date,
+}
+
+/// What was changed about one day of an event that comes back.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct EventDayEditInput {
+    pub key: EventDayKey,
+    /// The draft the event came with, with the time of this day.
+    pub before: EventInput,
+    pub after: EventInput,
+}
+
 /// How many days the calendar shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CalendarView {

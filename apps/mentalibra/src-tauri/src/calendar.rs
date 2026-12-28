@@ -2,7 +2,10 @@
 
 use mentalibra_household::{
     calendar_interactors::CreateEventOutcome,
-    dialog::{CalendarPeriod, CalendarSummary, EventEditInput, EventInput, EventKey, EventSummary},
+    dialog::{
+        CalendarPeriod, CalendarSummary, EventDayEditInput, EventDayKey, EventEditInput,
+        EventInput, EventKey, EventSummary,
+    },
     household_events::{ChangeEventOutcome, EditEventOutcome},
 };
 use tauri::{AppHandle, State};
@@ -71,5 +74,44 @@ pub fn restore_event(
 ) -> Result<ChangeEventOutcome, String> {
     interactors
         .run(&app, |interactors| interactors.calendar.restore_event(&key))
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(async)]
+pub fn edit_event_day(
+    app: AppHandle,
+    interactors: State<'_, SharedInteractors>,
+    input: EventDayEditInput,
+) -> Result<EditEventOutcome, String> {
+    interactors
+        .run(&app, |interactors| {
+            interactors.calendar.edit_event_day(input)
+        })
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(async)]
+pub fn delete_event_day(
+    app: AppHandle,
+    interactors: State<'_, SharedInteractors>,
+    key: EventDayKey,
+) -> Result<EditEventOutcome, String> {
+    interactors
+        .run(&app, |interactors| {
+            interactors.calendar.delete_event_day(&key)
+        })
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(async)]
+pub fn restore_event_day(
+    app: AppHandle,
+    interactors: State<'_, SharedInteractors>,
+    key: EventDayKey,
+) -> Result<EditEventOutcome, String> {
+    interactors
+        .run(&app, |interactors| {
+            interactors.calendar.restore_event_day(&key)
+        })
         .map_err(|error| error.to_string())
 }

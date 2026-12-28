@@ -34,6 +34,7 @@ impl EventFactory {
                 time,
                 recurrence,
                 excluded_days: BTreeSet::new(),
+                series: None,
                 person_ids: draft.person_ids,
                 busy_id: is_busy.then_some(busy_id),
                 created_at: local_time.now,
@@ -94,6 +95,7 @@ mod tests {
             let expected = EventEntry {
                 event: Event {
                     excluded_days: BTreeSet::new(),
+                    series: None,
                     busy_id: is_busy.then_some(busy_id),
                     busy_reason: BusyReason::Title,
                     ..full_event()

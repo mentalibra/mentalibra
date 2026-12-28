@@ -69,6 +69,7 @@ fn create(
         time: content.time,
         recurrence: content.recurrence,
         excluded_days: content.excluded_days,
+        series: None,
         person_ids: person_ids.clone(),
         busy_id: None,
         busy_reason: BusyReason::BusyOnly,

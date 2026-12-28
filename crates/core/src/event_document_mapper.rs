@@ -11,7 +11,7 @@ use crate::{
     busy_reason_codec::BusyReasonCodec,
     document_fields::values,
     entry_fields::{EntryFields, Fields},
-    event::{BusyReason, Event, EventContent, EventRecurrence, EventSource, EventTime},
+    event::{BusyReason, Event, EventContent, EventRecurrence, EventSource, EventTime, SeriesLink},
     event_draft::{EventEntry, EventVisibility},
     event_time_codec::{EventTimeCodec, from_json, to_json},
     household::{AreaDocument, BusyId, EventId, FeedId, MemberId, Timestamp},
@@ -45,6 +45,12 @@ struct StoredServerVersion {
 }
 
 #[derive(Serialize, Deserialize)]
+struct StoredSeriesLink {
+    event_id: String,
+    day: Date,
+}
+
+#[derive(Serialize, Deserialize)]
 #[serde(tag = "kind")]
 enum StoredSource {
     Feed {
@@ -62,6 +68,14 @@ impl EventDocumentMapper {
         let prefix = schema::event_prefix(entry.event.event_id);
         let stored = EntryFields::read(&area.document, &prefix);
         let mut changes = find_changes(&stored, entry);
+        if entry.event.source == EventSource::Mentalibra {
+            let days = stored_excluded_days(&area, entry.event.event_id, &stored);
+            for day in days.symmetric_difference(&entry.event.excluded_days) {
+                let is_excluded = entry.event.excluded_days.contains(day);
+                let field = format!("{}{day}", schema::EXCLUDED);
+                changes.push((field, Some(edit(&is_excluded))));
+            }
+        }
         if stored_visibility(&area, entry.event.event_id) != Some(entry.visibility) {
             let visibility = match entry.visibility {
                 EventVisibility::Shared => None,
@@ -119,6 +133,9 @@ impl EventDocumentMapper {
         if entry.event.busy_id.is_some() {
             entry.event.busy_reason = stored_reason(area, event_id);
         }
+        if entry.event.source == EventSource::Mentalibra {
+            entry.event.excluded_days = stored_excluded_days(area, event_id, &fields);
+        }
         Some(entry)
     }
 }
@@ -156,6 +173,22 @@ fn stored_reason(area: &AreaDocument, event_id: EventId) -> BusyReason {
         .unwrap_or(BusyReason::BusyOnly)
 }
 
+/// Also those that one device brought back while another one excluded them:
+/// that one may have put an event of its own there.
+fn stored_excluded_days(area: &AreaDocument, event_id: EventId, fields: &Fields) -> BTreeSet<Date> {
+    let prefix = schema::event_prefix(event_id);
+    let is_excluded = |field: &String| {
+        values(&area.document, &ROOT, &format!("{prefix}{field}"))
+            .any(|(value, _)| edited_in(value.as_str().unwrap_or_default()) == Some(true))
+    };
+    let days = fields
+        .keys()
+        .filter(|field| field.starts_with(schema::EXCLUDED));
+    days.filter(|field| is_excluded(field))
+        .filter_map(|field| field[schema::EXCLUDED.len()..].parse().ok())
+        .collect()
+}
+
 fn decode(fields: &Fields, event_id: EventId, visibility: EventVisibility) -> Option<EventEntry> {
     let stored = fields.get(schema::SERVER_VERSION);
     if let Some((source, content)) = stored.and_then(decode_server_version) {
@@ -169,6 +202,7 @@ fn decode(fields: &Fields, event_id: EventId, visibility: EventVisibility) -> Op
                 time: content.time,
                 recurrence: content.recurrence,
                 excluded_days: content.excluded_days,
+                series: None,
                 person_ids: persons_in(fields),
                 busy_id: None,
                 busy_reason: BusyReason::BusyOnly,
@@ -188,7 +222,9 @@ fn decode(fields: &Fields, event_id: EventId, visibility: EventVisibility) -> Op
             place: edited(fields, schema::PLACE).flatten(),
             time,
             recurrence,
-            excluded_days: excluded_days_in(fields),
+            // Read with those of other devices.
+            excluded_days: BTreeSet::new(),
+            series: series_in(fields),
             person_ids: persons_in(fields),
             busy_id,
             busy_reason: BusyReason::BusyOnly,
@@ -253,8 +289,12 @@ fn find_edits(stored: &Fields, event: &Event) -> Vec<(String, Option<ScalarValue
         let at = event.trashed_at.map(|at| at.unix_millis);
         set(schema::TRASHED_AT.into(), edit(&at));
     }
-    for day in event.excluded_days.difference(&excluded_days_in(stored)) {
-        set(format!("{}{day}", schema::EXCLUDED), edit(&true));
+    if series_in(stored) != event.series {
+        let series = event.series.map(|SeriesLink { event_id, day }| {
+            let event_id = event_id.to_string();
+            to_json(&StoredSeriesLink { event_id, day }).into()
+        });
+        changes.push((schema::SERIES.into(), series));
     }
     changes
 }
@@ -306,12 +346,22 @@ fn text<'a>(fields: &'a Fields, field: &str) -> Option<&'a str> {
 }
 
 fn edited<T: DeserializeOwned>(fields: &Fields, field: &str) -> Option<T> {
-    let EditedValue { value } = from_json(text(fields, field)?)?;
+    edited_in(text(fields, field)?)
+}
+
+fn edited_in<T: DeserializeOwned>(text: &str) -> Option<T> {
+    let EditedValue { value } = from_json(text)?;
     Some(value)
 }
 
 fn time_in(fields: &Fields) -> Option<(EventTime, Option<EventRecurrence>)> {
     EventTimeCodec::decode(&edited::<String>(fields, schema::TIME)?)
+}
+
+fn series_in(fields: &Fields) -> Option<SeriesLink> {
+    let StoredSeriesLink { event_id, day } = from_json(text(fields, schema::SERIES)?)?;
+    let event_id = EventId::parse(&event_id)?;
+    Some(SeriesLink { event_id, day })
 }
 
 fn trashed_at_in(fields: &Fields) -> Option<Timestamp> {
@@ -326,14 +376,6 @@ fn created_at_in(fields: &Fields) -> Option<Timestamp> {
 
 fn busy_id_in(fields: &Fields) -> Option<BusyId> {
     BusyId::parse(text(fields, schema::BUSY_ID)?)
-}
-
-fn excluded_days_in(fields: &Fields) -> BTreeSet<Date> {
-    fields
-        .keys()
-        .filter(|field| edited(fields, field) == Some(true))
-        .filter_map(|field| field.strip_prefix(schema::EXCLUDED)?.parse().ok())
-        .collect()
 }
 
 fn persons_in(fields: &Fields) -> BTreeSet<MemberId> {
@@ -419,6 +461,7 @@ mod tests {
     fn from_feed() -> EventEntry {
         let event = Event {
             source: EventSource::Feed(FEED_ID),
+            series: None,
             busy_id: None,
             ..full_event()
         };
@@ -703,6 +746,71 @@ mod tests {
         EntryFields::write(&mut area.document, &prefix, gone);
         assert_eq!(list(&area)[0].visibility, EventVisibility::Private);
         let area = EventDocumentMapper::write(area, &full());
+        assert_eq!(list(&area), [full()]);
+    }
+
+    /// Two devices change the excluded days of the same event at once.
+    fn merge_excluded_days(before: &[Date], first: &[Date], second: &[Date]) -> BTreeSet<Date> {
+        let excluding = |days: &[Date]| {
+            let event = Event {
+                excluded_days: days.iter().copied().collect(),
+                ..full_event()
+            };
+            entry(event, EventVisibility::BusyOnly)
+        };
+        let mut one = EventDocumentMapper::write(area(), &excluding(before));
+        let other = AreaDocument {
+            document: one.document.fork(),
+            ..one
+        };
+        one = EventDocumentMapper::write(one, &excluding(first));
+        let mut other = EventDocumentMapper::write(other, &excluding(second));
+        one.document.merge(&mut other.document).unwrap();
+        list(&one).remove(0).event.excluded_days
+    }
+
+    #[test]
+    fn a_day_comes_back_only_if_no_other_device_excluded_it_meanwhile() {
+        let next = date(2027, 1, 12);
+        let both = BTreeSet::from([DAY, next]);
+        assert_eq!(merge_excluded_days(&[], &[DAY], &[next]), both);
+        assert_eq!(
+            merge_excluded_days(&[DAY, next], &[next], &[DAY]),
+            BTreeSet::new()
+        );
+        // One cancelled the day and undid it, the other put an event there.
+        let mut one = EventDocumentMapper::write(area(), &full());
+        let field = format!("{}{DAY}", schema::EXCLUDED);
+        for wins in [true, false] {
+            let mut other = AreaDocument {
+                document: one.document.fork(),
+                ..one
+            };
+            put(&mut one, &field, edit(&wins));
+            put(&mut other, &field, edit(&!wins));
+            one.document.merge(&mut other.document).unwrap();
+            assert!(list(&one)[0].event.excluded_days.contains(&DAY));
+        }
+        let mut included = list(&one).remove(0);
+        included.event.excluded_days.remove(&DAY);
+        one = EventDocumentMapper::write(one, &included);
+        assert_eq!(list(&one), [included]);
+    }
+
+    #[test]
+    fn a_series_that_a_newer_app_names_in_another_way_stays() {
+        let mut area = EventDocumentMapper::write(area(), &full());
+        put(
+            &mut area,
+            schema::SERIES,
+            r#"{"event_id":"x","day":"2027-01-06"}"#,
+        );
+        let unknown = list(&area).remove(0);
+        assert_eq!(unknown.event.series, None);
+        let heads = area.document.get_heads();
+        let mut area = EventDocumentMapper::write(area, &unknown);
+        assert_eq!(area.document.get_heads(), heads);
+        area = EventDocumentMapper::write(area, &full());
         assert_eq!(list(&area), [full()]);
     }
 }

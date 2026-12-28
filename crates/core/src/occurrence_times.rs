@@ -6,7 +6,7 @@ use jiff::{ToSpan, civil::Date};
 
 use crate::{
     event::{
-        BusyBlock, BusyOccurrence, BusyTime, DateRange, EventOccurrence, EventRecurrence,
+        BusyBlock, BusyOccurrence, BusyTime, DateRange, Event, EventOccurrence, EventRecurrence,
         EventRule, EventTime, SingleBusyTime,
     },
     event_draft::EventEntry,
@@ -41,6 +41,17 @@ impl OccurrenceTimes {
             }));
         }
         occurrences
+    }
+
+    /// When a series takes place on this day, also if the day is excluded.
+    pub fn find_on(event: &Event, day: Date) -> Option<EventTime> {
+        let days = DateRange {
+            first_day: day,
+            last_day: day,
+        };
+        let recurrence = event.recurrence.as_ref()?;
+        let times = list_times(&event.time, Some(recurrence), &BTreeSet::new(), days)?;
+        times.into_iter().find(|time| start_of(time) == day)
     }
 
     /// Leaves out blocks that end before they start. Only another device can
@@ -331,5 +342,18 @@ mod tests {
             last_day: DAY.yesterday().unwrap(),
         };
         assert_eq!(list_busy(backwards, january()), []);
+    }
+
+    #[test]
+    fn a_day_is_found_only_if_the_series_begins_on_it() {
+        let series = Event {
+            time: whole_days(DAY, date(2027, 1, 7)),
+            ..full_event()
+        };
+        let excluded = date(2027, 1, 12);
+        let expected = whole_days(excluded, date(2027, 1, 14));
+        assert_eq!(OccurrenceTimes::find_on(&series, excluded), Some(expected));
+        assert_eq!(OccurrenceTimes::find_on(&series, date(2027, 1, 13)), None);
+        assert_eq!(OccurrenceTimes::find_on(&plain_event(), DAY), None);
     }
 }

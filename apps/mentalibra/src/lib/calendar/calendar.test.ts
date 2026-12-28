@@ -2,18 +2,25 @@ import { describe, expect, it } from "vitest";
 import {
   busyReasons,
   busyText,
+  dayKeyOf,
   dayToBegin,
+  draftOfDay,
+  hasSingleDays,
   hoursText,
   hoursThere,
   moveEnd,
   newEvent,
   periodName,
   reasonText,
+  shiftDate,
+  startOf,
   turnPage,
   noticesOf,
   type BusyLabel,
   type CalendarDay,
   type CalendarRow,
+  type EventInput,
+  type EventSummary,
   type EventTime,
 } from "./calendar";
 
@@ -185,5 +192,61 @@ describe("reasonText", () => {
     expect(newEvent("2027-01-05", 9, "UTC").busy_reason).toEqual(
       busyReasons[0],
     );
+  });
+});
+
+describe("single days of an event that repeats", () => {
+  const first: EventTime = {
+    kind: "Timed",
+    start: "2027-03-23",
+    start_time: "23:00:00",
+    end: "2027-03-24",
+    end_time: "01:00:00",
+    time_zone: "Europe/Berlin",
+  };
+  const time = { ...first, start: "2027-03-30", end: "2027-03-31" };
+  const draft: EventInput = {
+    ...newEvent("2027-03-23", 23, "Europe/Berlin"),
+    title: "Choir",
+    time: first,
+    rhythm: {
+      rhythm: { every: 1, unit: "Weeks", weekdays: [2] },
+      last_date: null,
+    },
+  };
+  const event: EventSummary = {
+    key: { event_id: "1", is_private: false },
+    draft,
+    time,
+    is_recurring: true,
+    has_unknown_days: false,
+    can_edit: true,
+    person_names: [],
+    feed_name: null,
+  };
+
+  it("begins with everything of the series but its rhythm", () => {
+    expect(draftOfDay(event)).toEqual({ ...draft, time, rhythm: null });
+    expect(dayKeyOf(event)).toEqual({ event: event.key, day: "2027-03-30" });
+    const wholeDay: EventTime = {
+      kind: "AllDay",
+      first_day: "2027-03-30",
+      last_day: "2027-03-31",
+    };
+    expect(startOf(wholeDay)).toBe("2027-03-30");
+  });
+
+  it("can only be changed if this app knows them", () => {
+    expect(hasSingleDays(event)).toBe(true);
+    expect(hasSingleDays({ ...event, is_recurring: false })).toBe(false);
+    expect(hasSingleDays({ ...event, can_edit: false })).toBe(false);
+    expect(hasSingleDays({ ...event, has_unknown_days: true })).toBe(false);
+  });
+
+  it("moves the dates along, also over a clock change", () => {
+    const shift = (date: string) => shiftDate(date, "2027-03-23", "2027-03-30");
+    expect(shift("2027-03-24")).toBe("2027-03-31");
+    expect(shift("2027-03-31")).toBe("2027-04-07");
+    expect(shift("")).toBe("");
   });
 });

@@ -7,16 +7,21 @@
   import "#lib/lists/lists.css";
   import {
     calendarViews,
+    dayKeyOf,
     dayToBegin,
     deleteEvent,
+    deleteEventDay,
     formatDay,
+    hasSingleDays,
     hoursOf,
     newEvent,
     noticesOf,
     periodName,
     restoreEvent,
+    restoreEventDay,
     showCalendar,
     showDeletedEvents,
+    startOf,
     titleOf,
     turnPage,
     type CalendarDay,
@@ -24,13 +29,16 @@
     type CalendarSummary,
     type CalendarView,
     type ChangeEventOutcome,
+    type EditEventOutcome,
     type EventInput,
+    type EventScope,
     type EventSummary,
   } from "./calendar.ts";
   import BusyView from "./BusyView.svelte";
   import EventForm from "./EventForm.svelte";
   import EventView from "./EventView.svelte";
   import MonthView from "./MonthView.svelte";
+  import ScopeChoice from "./ScopeChoice.svelte";
 
   type Props = { household: HouseholdSummary };
 
@@ -48,7 +56,11 @@
   let creating = $state<EventInput | null>(null);
   let editing = $state<EventSummary | null>(null);
   /** What was just deleted, as long as it can be undone here. */
-  let deleted = $state<EventSummary | null>(null);
+  let deleted = $state<{ event: EventSummary; scope: EventScope } | null>(null);
+  /** What is to be deleted and under which date it was tapped, until it is
+   * clear whether that is one day or all. */
+  let deleting = $state.raw<{ event: EventSummary; date: string } | null>(null);
+  let scope = $state<EventScope>("OnlyThis");
   let problem = $state<MessageKey | null>(null);
 
   const title = $derived<MessageKey>(
@@ -94,13 +106,18 @@
   function open(wanted: { view?: CalendarView; date?: string | null }) {
     view = wanted.view ?? view;
     if (wanted.date !== undefined) date = wanted.date;
+    clear();
+  }
+
+  /** Whatever was said or asked before is over. */
+  function clear() {
     problem = null;
     deleted = null;
+    deleting = null;
   }
 
   async function openTrash() {
-    problem = null;
-    deleted = null;
+    clear();
     try {
       trash = await showDeletedEvents();
     } catch {
@@ -113,12 +130,14 @@
     problem = null;
   }
 
-  async function change(changing: Promise<ChangeEventOutcome>) {
-    deleted = null;
-    problem = null;
+  async function change(
+    changing: Promise<ChangeEventOutcome | EditEventOutcome>,
+  ) {
+    clear();
     try {
-      const outcome = await changing;
-      if (outcome === "Missing") problem = "eventMissing";
+      const answer = await changing;
+      const outcome = typeof answer === "string" ? answer : answer.kind;
+      if (outcome !== "Saved") problem = "eventMissing";
       await load();
       return outcome === "Saved";
     } catch {
@@ -127,8 +146,39 @@
     }
   }
 
-  async function remove(event: EventSummary) {
-    if (await change(deleteEvent(event.key))) deleted = event;
+  /** A series first asks which of its days. */
+  function askToRemove(event: EventSummary, date: string) {
+    if (!hasSingleDays(event)) {
+      void remove(event, "All");
+      return;
+    }
+    clear();
+    scope = "OnlyThis";
+    deleting = { event, date };
+  }
+
+  async function remove(event: EventSummary, scope: EventScope) {
+    const removing =
+      scope === "OnlyThis"
+        ? deleteEventDay(dayKeyOf(event))
+        : deleteEvent(event.key);
+    if (await change(removing)) deleted = { event, scope };
+  }
+
+  const bringBack = ({ event, scope }: NonNullable<typeof deleted>) =>
+    change(
+      scope === "OnlyThis"
+        ? restoreEventDay(dayKeyOf(event))
+        : restoreEvent(event.key),
+    );
+
+  function deletedText({ event, scope }: NonNullable<typeof deleted>) {
+    if (scope === "All") {
+      const isSeries = event.is_recurring;
+      return withTitle(isSeries ? "seriesDeleted" : "taskDeleted", event);
+    }
+    const day = formatDay(locale, startOf(event.time), { dateStyle: "medium" });
+    return withTitle("eventDayDeleted", event).replace("{day}", () => day);
   }
 
   function finish(isBlockMissing = false) {
@@ -139,22 +189,27 @@
   }
 
   function create(calendar: CalendarSummary) {
-    deleted = null;
-    problem = null;
+    clear();
     const hour = (new Date().getHours() + 1) % 24;
     creating = newEvent(dayToBegin(calendar), hour, calendar.time_zone);
   }
 
   /** The day the event is on, for the trash. */
-  function dayOf({ draft: { time } }: EventSummary): string {
-    const day = time.kind === "Timed" ? time.start : time.first_day;
-    return formatDay(locale, day, { dateStyle: "medium" });
-  }
+  const dayOf = ({ draft: { time } }: EventSummary) =>
+    formatDay(locale, startOf(time), { dateStyle: "medium" });
+
+  /** Also after a sync has read the calendar again. */
+  const isAskedAbout = ({ key, time }: EventSummary, date: string) =>
+    deleting?.date === date &&
+    deleting.event.key.event_id === key.event_id &&
+    startOf(deleting.event.time) === startOf(time);
 
   const isPast = ({ date }: CalendarDay) => !!shown && date < shown.today;
 
   $effect(() => {
-    if (!privateArea.open && editing?.key.is_private) editing = null;
+    if (privateArea.open) return;
+    if (editing?.key.is_private) editing = null;
+    if (deleting?.event.key.is_private) deleting = null;
   });
 
   // Undoing is offered for a while. After that the trash still has it.
@@ -195,16 +250,37 @@
   {/if}
 {/snippet}
 
-{#snippet deleteButton(event: EventSummary)}
+{#snippet deleteButton(event: EventSummary, date: string)}
   <button
     class="icon"
     aria-label={withTitle("deleteTask", event)}
-    onclick={() => remove(event)}
+    onclick={() => askToRemove(event, date)}
   >
     <svg viewBox="0 0 24 24" aria-hidden="true">
       <path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13M10 11v5M14 11v5" />
     </svg>
   </button>
+{/snippet}
+
+{#snippet scopeQuestion(event: EventSummary)}
+  <form
+    class="question"
+    onsubmit={(submitted) => {
+      submitted.preventDefault();
+      void remove(event, scope);
+    }}
+    {@attach (question) => question.scrollIntoView({ block: "nearest" })}
+  >
+    <ScopeChoice
+      question="scopeOfDelete"
+      day={startOf(event.time)}
+      bind:value={scope}
+    />
+    <button>{t(locale, "deleteChosen")}</button>
+    <button type="button" class="quiet" onclick={() => (deleting = null)}>
+      {t(locale, "cancel")}
+    </button>
+  </form>
 {/snippet}
 
 <PageFrame title={t(locale, title)}>
@@ -223,7 +299,7 @@
   {:else if editing && shown}
     <EventForm
       persons={shown.persons}
-      event={editing.key}
+      event={editing}
       draft={editing.draft}
       timeZone={shown.time_zone}
       onsaved={finish}
@@ -325,16 +401,18 @@
                       hours={hoursOf(locale, row, event.time)}
                       onedit={event.can_edit
                         ? () => {
-                            deleted = null;
-                            problem = null;
+                            clear();
                             editing = event;
                           }
                         : undefined}
                     >
                       {#if event.feed_name === null}
-                        {@render deleteButton(event)}
+                        {@render deleteButton(event, day.date)}
                       {/if}
                     </EventView>
+                    {#if isAskedAbout(event, day.date)}
+                      {@render scopeQuestion(event)}
+                    {/if}
                   {:else}
                     <BusyView {row} busy={row.subject.value} />
                   {/if}
@@ -355,13 +433,11 @@
     {@render lockedHint()}
     <button class="quiet" onclick={openTrash}>{t(locale, "eventTrash")}</button>
   {/if}
-  {#if deleted && (privateArea.open || !deleted.key.is_private)}
-    {@const event = deleted}
+  {#if deleted && (privateArea.open || !deleted.event.key.is_private)}
+    {@const last = deleted}
     <div class="undo" role="status">
-      <span>
-        {withTitle(event.is_recurring ? "seriesDeleted" : "taskDeleted", event)}
-      </span>
-      <button class="quiet" onclick={() => change(restoreEvent(event.key))}>
+      <span>{deletedText(last)}</span>
+      <button class="quiet" onclick={() => bringBack(last)}>
         {t(locale, "undo")}
       </button>
     </div>
@@ -369,6 +445,11 @@
 </PageFrame>
 
 <style>
+  .question {
+    padding-bottom: 1rem;
+    scroll-margin-bottom: 7rem;
+  }
+
   .period {
     display: flex;
     align-items: center;

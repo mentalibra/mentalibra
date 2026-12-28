@@ -10,17 +10,25 @@
   import RhythmFields from "#lib/tasks/RhythmFields.svelte";
   import { fieldTime, typedTime, type PersonName } from "#lib/tasks/tasks.ts";
   import BusyReasonSelect from "./BusyReasonSelect.svelte";
+  import ScopeChoice from "./ScopeChoice.svelte";
   import {
     createEvent,
+    draftOfDay,
     editEvent,
+    editEventDay,
     eventVisibilities,
+    dayKeyOf,
     formatDay,
+    hasSingleDays,
     moveEnd,
     placeOf,
+    shiftDate,
+    startOf,
     visibilityLabels,
     type EventInput,
-    type EventKey,
     type EventProblem,
+    type EventScope,
+    type EventSummary,
     type EventTime,
   } from "./calendar.ts";
 
@@ -29,7 +37,7 @@
     /** What the form begins with. */
     draft: EventInput;
     /** The event to change. Without it a new one is created. */
-    event?: EventKey;
+    event?: EventSummary;
     /** Of this device. */
     timeZone: string;
     onsaved: (isBlockMissing: boolean) => void;
@@ -52,9 +60,11 @@
   };
   // The form keeps what it began with, whatever a sync brings meanwhile.
   // svelte-ignore state_referenced_locally
-  const before = $state.snapshot(draft);
+  const whole = $state.snapshot(draft);
   // svelte-ignore state_referenced_locally
   const edited = $state.snapshot(event);
+  const day = edited && hasSingleDays(edited) ? draftOfDay(edited) : null;
+  const before = day ?? whole;
   const timed = before.time.kind === "Timed" ? before.time : null;
   const days =
     before.time.kind === "Timed"
@@ -63,6 +73,9 @@
   // svelte-ignore state_referenced_locally
   const zone = timed?.time_zone ?? timeZone;
 
+  /** Whoever changes only this day cannot change the past by accident. */
+  let scope = $state<EventScope>(day ? "OnlyThis" : "All");
+  const isSingleDay = $derived(scope === "OnlyThis");
   let title = $state(before.title);
   let place = $state(before.place ?? "");
   let isWholeDay = $state(!timed);
@@ -70,8 +83,8 @@
   let end = $state(days.end);
   let startTime = $state(fieldTime(timed?.start_time ?? "09:00"));
   let endTime = $state(fieldTime(timed?.end_time ?? "10:00"));
-  let rhythm = $state(before.rhythm?.rhythm ?? null);
-  let lastDate = $state(before.rhythm?.last_date ?? "");
+  let rhythm = $state(whole.rhythm?.rhythm ?? null);
+  let lastDate = $state(whole.rhythm?.last_date ?? "");
   let personIds = $state(before.person_ids);
   let visibility = $state(before.visibility);
   let busyReason = $state.raw(before.busy_reason);
@@ -99,13 +112,13 @@
       title,
       place: place || null,
       time,
-      rhythm: rhythm && {
-        rhythm: { ...rhythm, every },
-        last_date: lastDate || null,
-      },
+      rhythm:
+        rhythm && !isSingleDay
+          ? { rhythm: { ...rhythm, every }, last_date: lastDate || null }
+          : null,
       person_ids: personIds,
-      visibility,
-      busy_reason: busyReason,
+      visibility: isSingleDay ? before.visibility : visibility,
+      busy_reason: isSingleDay ? before.busy_reason : busyReason,
     };
   });
   const isTitleProblem = $derived(problem?.startsWith("Title"));
@@ -135,7 +148,17 @@
     if (!isWholeDay) endTime = fieldTime(moved.time);
   }
 
-  const written = () => JSON.stringify(input);
+  /** Whatever was typed stays, but the dates go along with the choice. */
+  function chooseScope(chosen: EventScope) {
+    if (chosen === scope) return;
+    const dates = [startOf(before.time), startOf(whole.time)] as const;
+    const [from, to] = chosen === "All" ? dates : [dates[1], dates[0]];
+    start = shiftDate(start, from, to);
+    end = shiftDate(end, from, to);
+    scope = chosen;
+  }
+
+  const written = () => JSON.stringify([scope, input]);
   const atFirst = written();
   const hasChanges = () => written() !== atFirst;
 
@@ -154,7 +177,9 @@
     try {
       const after = $state.snapshot(input);
       const outcome = edited
-        ? await editEvent(edited, before, after)
+        ? await (isSingleDay
+            ? editEventDay(dayKeyOf(edited), before, after)
+            : editEvent(edited.key, whole, after))
         : await createEvent(after);
       if (outcome.kind === "Invalid") problem = outcome.value;
       else if (outcome.kind === "PrivateAreaLocked") needsPin = true;
@@ -193,7 +218,14 @@
     if (failure === "eventTimeMissing") failure = null;
   }}
 >
-  {#if edited && before.rhythm}
+  {#if day}
+    <ScopeChoice
+      question="scopeOfEdit"
+      day={startOf(day.time)}
+      bind:value={() => scope, chooseScope}
+    />
+  {/if}
+  {#if edited && whole.rhythm && !isSingleDay}
     <p>{t(locale, "eventAllDaysChange")}</p>
   {/if}
   <Field
@@ -247,7 +279,7 @@
       {t(locale, "eventTimeZone").replace("{place}", () => placeOf(zone))}
     </p>
   {/if}
-  {#if start}
+  {#if start && !isSingleDay}
     <RhythmFields date={start} bind:value={rhythm} />
     {#if rhythm}
       <Field
@@ -260,31 +292,33 @@
       <p class="hint">{rhythmHint}</p>
     {/if}
   {/if}
-  <fieldset>
-    <legend>{t(locale, "eventVisibility")}</legend>
-    {#each eventVisibilities as name (name)}
-      {@const [label, hint] = visibilityLabels[name]}
-      <label class="choice">
-        <input type="radio" value={name} bind:group={visibility} />
-        <span>
-          {t(locale, label)}
-          <small>{t(locale, hint)}</small>
-        </span>
-      </label>
-    {/each}
-  </fieldset>
-  {#if visibility === "BusyOnly"}
-    <BusyReasonSelect bind:value={busyReason} />
-  {/if}
-  {#if visibility === "BusyOnly" && rhythm && showsTimeZone}
-    <p class="hint">
-      {t(locale, "eventRevealsTimeZone").replace("{place}", () =>
-        placeOf(zone),
-      )}
-    </p>
-  {/if}
-  {#if edited && before.visibility === "Shared" && visibility !== "Shared"}
-    <p class="hint">{t(locale, "eventWasShared")}</p>
+  {#if !isSingleDay}
+    <fieldset>
+      <legend>{t(locale, "eventVisibility")}</legend>
+      {#each eventVisibilities as name (name)}
+        {@const [label, hint] = visibilityLabels[name]}
+        <label class="choice">
+          <input type="radio" value={name} bind:group={visibility} />
+          <span>
+            {t(locale, label)}
+            <small>{t(locale, hint)}</small>
+          </span>
+        </label>
+      {/each}
+    </fieldset>
+    {#if visibility === "BusyOnly"}
+      <BusyReasonSelect bind:value={busyReason} />
+    {/if}
+    {#if visibility === "BusyOnly" && rhythm && showsTimeZone}
+      <p class="hint">
+        {t(locale, "eventRevealsTimeZone").replace("{place}", () =>
+          placeOf(zone),
+        )}
+      </p>
+    {/if}
+    {#if edited && before.visibility === "Shared" && visibility !== "Shared"}
+      <p class="hint">{t(locale, "eventWasShared")}</p>
+    {/if}
   {/if}
   <fieldset>
     <legend>{t(locale, "eventPersons")}</legend>
