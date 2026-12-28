@@ -1,4 +1,5 @@
 <script lang="ts">
+  import BackupNotice from "#lib/backup/BackupNotice.svelte";
   import BusyView from "#lib/calendar/BusyView.svelte";
   import { hoursOf, type CalendarRow } from "#lib/calendar/calendar.ts";
   import EventView from "#lib/calendar/EventView.svelte";
@@ -43,7 +44,9 @@
     type TodaySummary,
   } from "./today.ts";
 
-  let { household }: { household: HouseholdSummary } = $props();
+  type Props = { household: HouseholdSummary; onbackup: () => void };
+
+  let { household, onbackup }: Props = $props();
 
   const locale = pickLocale(navigator.language);
   const sectionLabels: Record<TaskSection, MessageKey> = {
@@ -184,6 +187,7 @@
 <PageFrame title={t(locale, greetingKey(new Date()))}>
   <p>{household.household_name}: {household.member_names.join(", ")}</p>
   <UpdateNotice />
+  <BackupNotice {household} onopen={onbackup} />
   {#if unanswered.length > 0}
     <section>
       <h2>{t(locale, "disputeTitle")}</h2>

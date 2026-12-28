@@ -5,6 +5,8 @@ use zeroize::Zeroizing;
 
 use crate::{
     aead,
+    backup::{BackupKey, PartHeader, SealedPart},
+    backup_codec::BackupCodec,
     keys::{AreaKey, EncryptedArea, MasterKey, ProtectedBlob},
 };
 
@@ -13,6 +15,7 @@ const FORMAT: u8 = 1;
 
 const KEYRING_CONTEXT: &[u8] = b"mentalibra keyring 1";
 const AREA_CONTEXT: &[u8] = b"mentalibra area 1";
+const PART_CONTEXT: &[u8] = b"mentalibra backup part 1";
 
 /// Encrypts and decrypts bytes.
 #[derive(Debug)]
@@ -66,6 +69,27 @@ impl Encryptor {
         aead::open(&key.secret, &header, &area.nonce, &area.ciphertext)
             .ok_or(StoreProblem::AreaDamaged(key.area_id))
     }
+
+    /// Encrypts one part of a backup and binds it to its header.
+    pub fn encrypt_part(key: &BackupKey, header: PartHeader, bytes: &[u8]) -> SealedPart {
+        let (nonce, ciphertext) = aead::seal(&key.0, &part_header(&header), bytes);
+        SealedPart {
+            header,
+            nonce,
+            ciphertext,
+        }
+    }
+
+    /// Opens what [`Encryptor::encrypt_part`] encrypted. `None` if anything
+    /// in it was altered.
+    pub fn decrypt_part(key: &BackupKey, part: &SealedPart) -> Option<Zeroizing<Vec<u8>>> {
+        let header = part_header(&part.header);
+        aead::open(&key.0, &header, &part.nonce, &part.ciphertext)
+    }
+}
+
+fn part_header(header: &PartHeader) -> Vec<u8> {
+    [PART_CONTEXT, &BackupCodec::encode_header(header)].concat()
 }
 
 fn keyring_header(format: u8) -> Vec<u8> {
@@ -86,7 +110,11 @@ fn area_header(format: u8, area_id: AreaId, key_version: u32) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{keys::Secret, secret_provider::draw_bytes};
+    use crate::{
+        backup::{BackupPartKind, test_data::header},
+        keys::Secret,
+        secret_provider::draw_bytes,
+    };
 
     const PLAINTEXT: &[u8] = b"made-up test content";
 
@@ -100,6 +128,16 @@ mod tests {
             version: 7,
             secret: Secret::new(draw_bytes()),
         }
+    }
+
+    #[test]
+    fn a_part_of_a_backup_is_bound_to_its_header() {
+        let key = BackupKey(Secret::new(draw_bytes()));
+        let mut part = Encryptor::encrypt_part(&key, header(BackupPartKind::Family), PLAINTEXT);
+        let opened = Encryptor::decrypt_part(&key, &part).unwrap();
+        assert_eq!(opened.as_slice(), PLAINTEXT);
+        part.header.salt[0] ^= 1;
+        assert!(Encryptor::decrypt_part(&key, &part).is_none());
     }
 
     #[test]

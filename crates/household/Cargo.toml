@@ -18,6 +18,7 @@ mentalibra-dav.workspace = true
 mentalibra-store.workspace = true
 mentalibra-sync.workspace = true
 serde.workspace = true
+sha2.workspace = true
 tracing = "0.1"
 qrcode = { version = "0.15", default-features = false }
 

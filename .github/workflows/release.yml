@@ -118,7 +118,7 @@ jobs:
   # The app updates itself. A version that cannot open the households of
   # earlier ones must not reach anybody (ADR 0021).
   earlier-household:
-    name: Open earlier households
+    name: Open earlier households and backups
     needs: prepare
     if: needs.prepare.outputs.skip == 'false'
     runs-on: ubuntu-latest
@@ -127,7 +127,7 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           cache-key: earlier-household
-      - run: cargo test --locked -p mentalibra-household --test earlier_household
+      - run: cargo test --locked -p mentalibra-household --test earlier_household --test earlier_backup
 
   windows:
     name: Windows installer

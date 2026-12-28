@@ -6,10 +6,11 @@ use automerge::{
 
 use crate::{
     area_schema as schema,
+    device_log::SignedSeal,
     document_fields::{child, delete, map_in, number, put, text, values},
     household::{
         Area, AreaDocument, AreaId, DeviceId, Household, HouseholdId, Member, MemberId,
-        RESTORED_PERSON_NAME, SignedKeyUpdate, Timestamp,
+        RESTORED_PERSON_NAME, SheetId, SignedKeyUpdate, Timestamp,
     },
 };
 
@@ -183,6 +184,49 @@ impl HouseholdDocumentMapper {
         let field = format!("{}{author}", schema::FAMILY_KEY_UPDATE_OF);
         let value = [update.signature.as_slice(), &update.bytes].concat();
         put(document, &ROOT, &field, value);
+        area
+    }
+
+    /// Writes the seal of a recovery sheet. There is one for each sheet, so
+    /// that two devices that replace the sheet at once keep both.
+    pub fn write_sheet_seal(
+        mut area: AreaDocument,
+        sheet_id: SheetId,
+        seal: &SignedSeal,
+    ) -> AreaDocument {
+        put(
+            &mut area.document,
+            &ROOT,
+            &seal_key(sheet_id),
+            [seal.signature.as_slice(), &seal.seal].concat(),
+        );
+        area
+    }
+
+    /// The seals of this sheet: more than one if several were written at the
+    /// same time. Nothing is checked yet.
+    pub fn read_sheet_seals(area: &AreaDocument, sheet_id: SheetId) -> Vec<SignedSeal> {
+        values(&area.document, &ROOT, &seal_key(sheet_id))
+            .filter_map(|(value, _)| {
+                let value = value.into_scalar().ok()?.into_bytes().ok()?;
+                let (signature, seal) = value.split_first_chunk()?;
+                Some(SignedSeal {
+                    seal: seal.try_into().ok()?,
+                    signature: *signature,
+                })
+            })
+            .collect()
+    }
+
+    /// Forgets which private areas the member has: nobody can open them again.
+    pub fn remove_areas(mut area: AreaDocument, member_id: MemberId) -> AreaDocument {
+        let document = &mut area.document;
+        let former = entries(document, schema::AREAS, area_in);
+        if let Some(areas) = child(document, &ROOT, schema::AREAS) {
+            for private in former.iter().filter(|one| one.member_id == member_id) {
+                delete(document, &areas, &private.area_id.to_string());
+            }
+        }
         area
     }
 
@@ -389,6 +433,10 @@ fn relays_in(document: &AutoCommit) -> Vec<String> {
     child(document, &ROOT, schema::RELAYS)
         .map(|relays| document.keys(&relays).collect())
         .unwrap_or_default()
+}
+
+fn seal_key(sheet_id: SheetId) -> String {
+    format!("{}{sheet_id}", schema::SHEET_SEAL)
 }
 
 fn create_area(area_id: AreaId, kind: &str) -> AreaDocument {
@@ -717,5 +765,49 @@ mod tests {
         assert_eq!(household.members.len(), 1);
         assert_eq!(household.device_names, []);
         assert_eq!(household.areas.len(), 1);
+    }
+
+    #[test]
+    fn every_sheet_has_its_own_seal() {
+        let [one, two] = [1, 2].map(|number| SheetId::from_bytes([number; 16]));
+        let area = founding_documents().remove(0);
+        let read = HouseholdDocumentMapper::read_sheet_seals;
+        assert_eq!(read(&area, one), []);
+        let seal = |number| SignedSeal {
+            seal: [number; 32],
+            signature: [number + 1; 64],
+        };
+        let area = HouseholdDocumentMapper::write_sheet_seal(area, one, &seal(7));
+        let mut area = HouseholdDocumentMapper::write_sheet_seal(area, two, &seal(8));
+        assert_eq!(read(&area, one), [seal(7)]);
+        assert_eq!(read(&area, two), [seal(8)]);
+
+        // Two devices at the same time.
+        let mut other = area.clone();
+        other.document = area.document.fork();
+        let area = HouseholdDocumentMapper::write_sheet_seal(area, one, &seal(9));
+        let other = HouseholdDocumentMapper::write_sheet_seal(other, one, &seal(10));
+        let mut area = crate::area_merge::AreaMerge::run(area, other)
+            .unwrap()
+            .document;
+        assert_eq!(read(&area, one).len(), 2);
+
+        let document = &mut area.document;
+        put(document, &ROOT, &seal_key(one), vec![7; 95]);
+        put(document, &ROOT, &seal_key(two), "no seal");
+        assert_eq!(read(&area, one), []);
+        assert_eq!(read(&area, two), []);
+    }
+
+    #[test]
+    fn only_the_areas_of_one_member_are_forgotten() {
+        let of_partner = Area {
+            area_id: AreaId::from_bytes([20; 16]),
+            member_id: MemberId::from_bytes([21; 16]),
+        };
+        let area = founding_documents().remove(0);
+        let area = HouseholdDocumentMapper::write_area(area, &of_partner);
+        let area = HouseholdDocumentMapper::remove_areas(area, ids().member_id);
+        assert_eq!(household_in(&area.document).unwrap().areas, [of_partner]);
     }
 }

@@ -58,6 +58,15 @@ impl SetupRules {
         }
     }
 
+    /// Everything wrong with what restoring a household needs.
+    pub fn check_restore_input(device_name: &str, pin: &str) -> Vec<InputProblem> {
+        let name_problem = device_name
+            .is_empty()
+            .then_some(InputProblem::DeviceNameMissing);
+        let pin_problem = Self::check_pin(pin).err();
+        name_problem.into_iter().chain(pin_problem).collect()
+    }
+
     /// Whether the app PIN is long enough.
     pub fn check_pin(pin: &str) -> Result<(), InputProblem> {
         if pin.chars().filter(char::is_ascii_digit).count() < MIN_PIN_DIGITS {

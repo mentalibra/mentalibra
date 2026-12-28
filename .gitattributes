@@ -7,4 +7,5 @@
 *.onnx binary
 # Byte by byte what an app has written or signed.
 crates/household/tests/earlier-households/** binary
+crates/household/tests/earlier-backups/** binary
 crates/update/tests/signed-release/** binary

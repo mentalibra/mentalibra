@@ -18,9 +18,11 @@ mod background_sync;
 mod background_updates;
 #[cfg(target_os = "android")]
 mod background_wake;
+mod backup;
 mod calendar;
 mod device_system;
 mod feeds;
+mod folder_dialog;
 mod household;
 mod interactors;
 mod lists;
@@ -89,6 +91,13 @@ pub fn run() {
             feeds::remove_feed,
             feeds::save_feed,
             feeds::show_feeds,
+            backup::back_up_now,
+            backup::choose_backup_folder,
+            backup::close_backup,
+            backup::dismiss_backup_notice,
+            backup::open_backup,
+            backup::restore_household,
+            backup::show_backup_status,
             household::add_cared_for_person,
             household::edit_cared_for_person,
             household::show_household,

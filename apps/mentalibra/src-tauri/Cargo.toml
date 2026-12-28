@@ -26,6 +26,7 @@ mentalibra-store.workspace = true
 mentalibra-sync.workspace = true
 mentalibra-update.workspace = true
 automerge = "0.12"
+base64 = "0.22"
 iroh = { version = "1.7", default-features = false, features = ["portmapper", "tls-ring-ml-kem"] }
 tokio = { version = "1.54", features = ["sync"] }
 mentalibra-ai.workspace = true
@@ -53,6 +54,8 @@ sys-locale = "0.3"
 # The version that the notification plugin of Tauri uses.
 tauri-winrt-notification = "0.8"
 windows-sys = { version = "0.61", features = ["Win32_System_Power"] }
+# Asks for the folder of the backups with the dialog of Windows.
+rfd = { version = "0.18", default-features = false }
 
 [features]
 spike-llm = ["dep:llama-cpp-2"]

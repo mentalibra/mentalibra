@@ -20,6 +20,7 @@
     ["private", "privateTitle"],
     ["vault", "vaultTitle"],
     ["newSheet", "newSheet"],
+    ["backup", "backupTitle"],
     ["feeds", "feedsTitle"],
     ["background", "backgroundTitle"],
     ...(canBeWoken ? wakeEntries : []),

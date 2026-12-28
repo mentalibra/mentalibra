@@ -17,7 +17,8 @@ export type FramedPageName =
   | "newSheet"
   | "feeds"
   | "background"
-  | "wake";
+  | "wake"
+  | "backup";
 
 /** From "today", back leaves the app. */
 const before: Record<FramedPageName, FramedPageName | null> = {
@@ -35,6 +36,7 @@ const before: Record<FramedPageName, FramedPageName | null> = {
   feeds: "more",
   background: "more",
   wake: "more",
+  backup: "more",
 };
 
 /**

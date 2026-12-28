@@ -7,6 +7,7 @@
 //! <folder>/decisions             format (1) nonce (24) ciphertext
 //! <folder>/reminders             format (1) nonce (24) ciphertext
 //! <folder>/wake                  format (1) nonce (24) ciphertext
+//! <folder>/backups               format (1) nonce (24) ciphertext
 //! <folder>/areas/<area id>.area  format (1) area id (16) key version (4)
 //!                                nonce (24) ciphertext
 //! <folder>/areas/<area id>.area.damaged, .damaged2, ...
@@ -132,6 +133,16 @@ impl HouseholdFileProvider {
     /// That file, or `None` if nothing was answered on this device yet.
     pub fn read_decisions_file(&self) -> Result<Option<ProtectedBlob>, StoreProblem> {
         self.read_blob("decisions")
+    }
+
+    /// Replaces the file of what this device remembers of its backups.
+    pub fn write_backups_file(&self, blob: &ProtectedBlob) -> io::Result<()> {
+        self.write_blob("backups", blob)
+    }
+
+    /// That file, if there is one and it can be parsed.
+    pub fn read_backups_file(&self) -> Option<ProtectedBlob> {
+        parse_blob(&fs::read(self.folder.join("backups")).ok()?)
     }
 
     /// Replaces the file of what this device knows about reminders.

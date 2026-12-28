@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onBackButtonPress } from "@tauri-apps/api/app";
   import FeedsPage from "#lib/accounts/FeedsPage.svelte";
+  import BackupPage from "#lib/backup/BackupPage.svelte";
   import CalendarPage from "#lib/calendar/CalendarPage.svelte";
   import AppFrame from "#lib/frame/AppFrame.svelte";
   import { hasNothingToLose, mayGoBack, mayLeave } from "#lib/frame/leaving.ts";
@@ -176,7 +177,10 @@
     onlock={lockPrivate}
   >
     {#if page.name === "today"}
-      <TodayPage household={page.household} />
+      <TodayPage
+        household={page.household}
+        onbackup={() => openFramed("backup")}
+      />
     {:else if page.name === "tasks"}
       <TasksPage
         household={page.household}
@@ -218,6 +222,11 @@
       <PairingPage />
     {:else if page.name === "newSheet"}
       <RecoverySheetPage onverified={() => openFramed("today")} />
+    {:else if page.name === "backup"}
+      <BackupPage
+        household={page.household}
+        onnewsheet={() => openFramed("newSheet")}
+      />
     {/if}
   </AppFrame>
 {/if}
