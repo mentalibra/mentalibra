@@ -20,6 +20,7 @@ use mentalibra_dav::{
     web_file_provider::{HttpsFileProvider, WebFileProvider},
 };
 use mentalibra_household::{
+    backup_folder_provider::DiskFolderProvider,
     backup_interactors::BackupInteractors,
     dialog::{DeviceSummary, HouseholdSummary, SyncNoticeSummary},
     job_interactors::JobInteractors,
@@ -166,6 +167,7 @@ impl SyncedHousehold {
             sync_queue.clone(),
             notices.clone(),
             Arc::new(SystemFolderDialog),
+            Arc::new(DiskFolderProvider),
         ));
         let (synced, wake_requests) = mpsc::channel();
         sync_in_background(

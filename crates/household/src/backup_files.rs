@@ -22,6 +22,7 @@ impl BackupFiles {
     /// deleted, the backup counts all the same. Returns what `written_files`
     /// has to be from now on.
     pub fn save(
+        provider: &dyn BackupFolderProvider,
         folder: &BackupFolder,
         settings: &BackupSettings,
         sheet_id: SheetId,
@@ -32,15 +33,15 @@ impl BackupFiles {
         let label = &settings.label;
         let saved_at = TimeZoneConversion::read_clock_face(local_time);
         let file_name = BackupFileNameCodec::encode(label, saved_at);
-        BackupFolderProvider::write_file(folder, &file_name, bytes)?;
-        BackupFolderProvider::check_file(folder, &file_name, bytes)?;
+        provider.write_file(folder, &file_name, bytes)?;
+        provider.check_file(folder, &file_name, bytes)?;
         let mut written_files = settings.written_files.clone();
         written_files.push(WrittenFile {
             digest: Sha256::digest(bytes).into(),
             sheet_id,
         });
         let prefix = BackupFileNameCodec::encode_prefix(label);
-        let files = BackupFolderProvider::list_files(folder, &prefix, &written_files);
+        let files = provider.list_files(folder, &prefix, &written_files);
         let files = files.unwrap_or_default();
         let outdated = BackupRules::find_outdated_files(
             files.clone(),
@@ -54,7 +55,7 @@ impl BackupFiles {
             if !outdated.contains(&file.file_name) {
                 continue;
             }
-            match BackupFolderProvider::delete_file(folder, &file.file_name) {
+            match provider.delete_file(folder, &file.file_name) {
                 Ok(()) => written_files.retain(|written| Some(*written) != file.written),
                 Err(problem) => tracing::warn!("could not delete an old backup: {problem:?}"),
             }

@@ -11,7 +11,7 @@ use mentalibra_core::{
     visibility::Visibility,
 };
 use mentalibra_household::{
-    backup_folder_provider::FolderPicker,
+    backup_folder_provider::{DiskFolderProvider, FolderPicker},
     backup_interactors::{
         BackupInteractors, ChooseFolderOutcome, CreatePersonalSheetOutcome,
         VerifyPersonalSheetOutcome,
@@ -176,6 +176,7 @@ fn write_backup() {
             location: backups.path().to_str().unwrap().into(),
             display_name: "Backups".into(),
         })),
+        Arc::new(DiskFolderProvider),
     );
     let CreatePersonalSheetOutcome::Drawn(personal) = backups_page.create_personal_sheet() else {
         panic!("the private area is open");
