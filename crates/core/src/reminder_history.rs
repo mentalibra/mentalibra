@@ -17,6 +17,10 @@ const LATEST_ARRIVAL: i64 = HOUR;
 /// What was not shown may be allowed again soon. It stays due for a day.
 const LONGEST_REFUSAL: i64 = 24 * HOUR;
 
+/// What waits is held back for nearly a day by the quiet hours and for four
+/// more hours by a routine.
+const LONGEST_HOLD: i64 = 28 * HOUR;
+
 /// Quiet hours move a reminder by up to a day, and somebody may set back the
 /// clock by another one.
 const LONGEST_MEMORY: i64 = 72 * HOUR;
@@ -34,6 +38,7 @@ impl ReminderHistory {
             starts_at: now,
             last_check_at: now,
             shown: Vec::new(),
+            held: Vec::new(),
             private_times: Vec::new(),
         }
     }
@@ -68,6 +73,12 @@ impl ReminderHistory {
         remember(device, shown, last_check_at)
     }
 
+    /// Remembers what waits, before anything else is shown: after that, what
+    /// was planned for a time before does not count as new any more.
+    pub fn hold(device: DeviceReminders, held: Vec<ReminderKey>) -> DeviceReminders {
+        DeviceReminders { held, ..device }
+    }
+
     /// Leaves out what was shown. Private entries at the same time cannot be
     /// told apart, so they are counted.
     pub(crate) fn list_new(
@@ -75,6 +86,7 @@ impl ReminderHistory {
         planned: Vec<PlannedReminder>,
     ) -> Vec<PlannedReminder> {
         let start = before(device.last_check_at, LATEST_ARRIVAL).max(device.starts_at);
+        let held_start = before(device.last_check_at, LONGEST_HOLD);
         let mut shown: HashMap<ReminderKey, usize> = HashMap::new();
         for key in &device.shown {
             *shown.entry(*key).or_default() += 1;
@@ -84,7 +96,10 @@ impl ReminderHistory {
                 *count -= 1;
                 false
             }
-            _ => planned.at > start,
+            _ => {
+                planned.at > start
+                    || (planned.at > held_start && device.held.contains(&planned.key))
+            }
         };
         planned.into_iter().filter(is_new).collect()
     }
@@ -147,6 +162,7 @@ mod tests {
             kind: ReminderItemKind::Task,
             title: None,
             ends: None,
+            is_held: false,
         });
         let new = ReminderHistory::list_new(device, planned.collect());
         new.into_iter().map(|planned| planned.key).collect()
@@ -162,6 +178,17 @@ mod tests {
         let device = ReminderHistory::restart(device, at(10));
         assert_eq!(list_new(&device, &keys), [private(11)]);
         assert_eq!((device.last_check_at, device.is_silent), (at(10), true));
+    }
+
+    #[test]
+    fn what_is_held_counts_however_long_ago_it_was() {
+        let device = ReminderHistory::begin(at(30));
+        let device = ReminderHistory::hold(device, vec![private(2), private(3), private(20)]);
+        let keys = [private(2), private(3), private(19), private(20)];
+        assert_eq!(list_new(&device, &keys), [private(3), private(20)]);
+        // It was shown.
+        let device = ReminderHistory::add(device, &[private(20)], at(30));
+        assert_eq!(list_new(&device, &keys), [private(3)]);
     }
 
     #[test]

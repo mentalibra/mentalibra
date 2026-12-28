@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use jiff::{
     ToSpan,
-    civil::{Date, DateTime, Time},
+    civil::{Date, Time},
 };
 
 use crate::{
@@ -12,7 +12,6 @@ use crate::{
     event_draft::EventVisibility,
     household::{MemberId, Timestamp},
     local_time::LocalTime,
-    quiet_hours::QuietHours,
     reminder::{PrivateTime, ReminderItemKind, ReminderKey, ReminderSources, ReminderSubject},
     routine::PlannedRoutine,
     run::{RoutineDay, RunState, RunStep, RunStepState},
@@ -33,9 +32,11 @@ pub(crate) struct PlannedReminder {
     pub title: Option<String>,
     /// Missing for a task: it can still be done later.
     pub ends: Option<Timestamp>,
+    /// A routine has moved it.
+    pub is_held: bool,
 }
 
-/// Finds out who is reminded of what, and moves it out of the quiet hours.
+/// Finds out who is reminded of what, and when they want to be.
 #[derive(Debug)]
 pub(crate) struct PlannedReminders;
 
@@ -102,6 +103,7 @@ fn plan_break_end(steps: &[RunStep], routine_id: [u8; 16]) -> Option<PlannedRemi
         kind: ReminderItemKind::BreakEnd,
         title: Some(next.step.title.clone()),
         ends: Some(add(ends, LATEST_NUDGE)),
+        is_held: false,
     })
 }
 
@@ -118,6 +120,7 @@ fn plan_routine_start(planned: &PlannedRoutine) -> Option<PlannedReminder> {
         kind: ReminderItemKind::RoutineStart,
         title: Some(first.step.title.clone()),
         ends: Some(add(first.begins, LATEST_NUDGE)),
+        is_held: false,
     })
 }
 
@@ -184,10 +187,11 @@ impl Clock<'_> {
                 begins,
                 subject: ReminderSubject::Entry(occurrence.entry.task.task_id.to_bytes()),
             },
-            at: self.find_moment(begins, false)?,
+            at: begins,
             kind: ReminderItemKind::Task,
             title: Some(occurrence.entry.task.title.clone()),
             ends: None,
+            is_held: false,
         })
     }
 
@@ -210,10 +214,11 @@ impl Clock<'_> {
                 begins,
                 subject: ReminderSubject::Entry(event.event_id.to_bytes()),
             },
-            at: self.find_moment(begins, true)?,
+            at: self.find_event_time(begins),
             kind: ReminderItemKind::Event,
             title: Some(event.title.clone()),
             ends: Some(find_end(entry, self.time_zone)?),
+            is_held: false,
         })
     }
 
@@ -227,13 +232,17 @@ impl Clock<'_> {
                     false => ReminderSubject::PrivateTask,
                 },
             },
-            at: self.find_moment(begins, private.is_event)?,
+            at: match private.is_event {
+                true => self.find_event_time(begins),
+                false => begins,
+            },
             kind: match private.is_event {
                 true => ReminderItemKind::Event,
                 false => ReminderItemKind::Task,
             },
             title: None,
             ends: private.ends.map(|ends| ends.max(find_shortest_end(begins))),
+            is_held: false,
         })
     }
 
@@ -246,35 +255,11 @@ impl Clock<'_> {
 
     /// Counts back in real time: on the wall clock, the reminder could fall
     /// into an hour that is skipped and come after the event.
-    fn find_moment(&self, begins: Timestamp, is_event: bool) -> Option<Timestamp> {
-        let preferences = &self.sources.preferences;
-        let lead = match is_event {
-            true => i64::from(preferences.event_lead_minutes) * 60_000,
-            false => 0,
-        };
-        let at = Timestamp {
+    const fn find_event_time(&self, begins: Timestamp) -> Timestamp {
+        let lead = self.sources.preferences.event_lead_minutes as i64 * 60_000;
+        Timestamp {
             unix_millis: begins.unix_millis.saturating_sub(lead),
-        };
-        let local = self.to_local(at)?;
-        if !QuietHours::contain(preferences, local.time()) {
-            return Some(at);
         }
-        let end = self.to_moment(QuietHours::find_end(preferences, local))?;
-        if !is_event || end <= begins {
-            return Some(end);
-        }
-        // Too late for something that begins before.
-        let last_minute = self.to_moment(QuietHours::find_last_minute(preferences, local))?;
-        // A skipped hour may move it.
-        Some(last_minute.min(at))
-    }
-
-    fn to_moment(&self, local: DateTime) -> Option<Timestamp> {
-        to_timestamp(local.date(), local.time(), self.time_zone)
-    }
-
-    fn to_local(&self, at: Timestamp) -> Option<DateTime> {
-        TimeZoneConversion::to_datetime(at, self.time_zone).ok()
     }
 }
 
@@ -315,6 +300,7 @@ mod tests {
                 kind: ReminderItemKind::Task,
                 title: Some("Laundry".into()),
                 ends: None,
+                is_held: false,
             },
             PlannedReminder {
                 key: ReminderKey {
@@ -325,6 +311,7 @@ mod tests {
                 kind: ReminderItemKind::Event,
                 title: Some("Doctor".into()),
                 ends: Some(moment(TODAY, 17, 0)),
+                is_held: false,
             },
         ];
         assert_eq!(planned, expected);
@@ -433,6 +420,7 @@ mod tests {
             kind,
             title: None,
             ends,
+            is_held: false,
         };
         let expected = [
             expect(
@@ -452,13 +440,13 @@ mod tests {
     }
 
     #[test]
-    fn quiet_hours_move_a_task_later_and_an_event_earlier() {
+    fn neither_quiet_hours_nor_routines_move_anything_here() {
         let sources = ReminderSources {
             occurrences: vec![task("Late", TODAY, Some(clock(22, 0)))],
             entries: vec![event("Early", TOMORROW, Some((clock(6, 0), clock(8, 0))))],
             ..usual()
         };
-        let expected = [moment(TOMORROW, 7, 0), moment(TODAY, 20, 59)];
+        let expected = [moment(TODAY, 22, 0), moment(TOMORROW, 5, 30)];
         assert_eq!(list_moments(&sources), expected);
     }
 

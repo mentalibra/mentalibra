@@ -55,6 +55,17 @@ pub struct DeviceReminders {
     pub shown: Vec<ReminderKey>,
     /// As of the last time the private area was open.
     pub private_times: Vec<PrivateTime>,
+    /// What waits for the end of a routine or of the quiet hours. It comes
+    /// however long ago it was planned for, if that turns out to be over.
+    /// New fields only ever come last: the order is stored.
+    pub held: Vec<ReminderKey>,
+}
+
+/// From one point in time until just before another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TimeSpan {
+    pub begins: Timestamp,
+    pub ends: Timestamp,
 }
 
 /// Tells one reminder from another, no matter when it comes.
@@ -253,6 +264,7 @@ pub(crate) mod test_data {
                 starts_at: moment(TODAY, 6, 0),
                 last_check_at: moment(TODAY, 6, 0),
                 shown: Vec::new(),
+                held: Vec::new(),
                 private_times: Vec::new(),
             },
         }

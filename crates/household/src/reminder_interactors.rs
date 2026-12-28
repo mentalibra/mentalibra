@@ -68,6 +68,8 @@ impl ReminderInteractors {
         let _running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
         let local_time = ClockProvider::read_local_time();
         if let Some(sources) = self.collect(&local_time) {
+            // Kept first: if the app is stopped in between, nothing is lost.
+            let sources = self.hold(sources, &local_time);
             self.alarm.update(&sources, &local_time);
         }
     }
@@ -85,9 +87,10 @@ impl ReminderInteractors {
     }
 
     fn send_due(&self, local_time: &LocalTime, language: &str) -> bool {
-        let Some(mut sources) = self.collect(local_time) else {
+        let Some(sources) = self.collect(local_time) else {
             return false;
         };
+        let mut sources = self.hold(sources, local_time);
         let (mut is_shown, mut is_refused) = (false, false);
         let mut done = Vec::new();
         for bundle in ReminderSchedule::list_due(&sources, local_time) {
@@ -127,6 +130,17 @@ impl ReminderInteractors {
             return None;
         }
         self.reminders.collect(local_time)
+    }
+
+    /// Remembers what waits for the end of a routine or of the quiet hours.
+    fn hold(&self, mut sources: ReminderSources, local_time: &LocalTime) -> ReminderSources {
+        let held = ReminderSchedule::list_held(&sources, local_time);
+        sources.device = ReminderHistory::hold(sources.device, held.clone());
+        let hold = |device| ReminderHistory::hold(device, held);
+        if let Err(error) = self.store.change(local_time.now, hold) {
+            warn!("what waits may come late or not at all: {error}");
+        }
+        sources
     }
 
     /// Only after it was shown: twice is better than never, and the second one
@@ -390,6 +404,27 @@ mod tests {
         assert!(fixture.alarm().unwrap() > in_hours(24));
         assert!(!fixture.interactors.send_reminders(AlarmKind::NextReminder));
         assert!(fixture.system.take_titles().is_empty());
+    }
+
+    #[test]
+    fn a_task_waits_for_the_end_of_a_routine_and_is_remembered() {
+        let fixture = founded();
+        fixture.add_running_routine("Cook", &fixture.me);
+        fixture.add_task("Laundry", in_hours(0), Visibility::Shared);
+        let held = || fixture.store.load(in_hours(0)).unwrap().held.len();
+        assert_eq!(held(), 0);
+        fixture.interactors.plan_reminders();
+        assert_eq!(held(), 1);
+        fixture.interactors.send_reminders(AlarmKind::NextReminder);
+        assert!(
+            fixture
+                .system
+                .take_titles()
+                .iter()
+                .all(|title| title != "Laundry")
+        );
+        assert_eq!(held(), 1);
+        assert!(fixture.alarm().unwrap() > ClockProvider::read_clock());
     }
 
     #[test]

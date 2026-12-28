@@ -634,6 +634,9 @@ export const messages = {
     routineLeadNone: "When it begins",
     routineLeadHint:
       "Everybody who carries it out is nudged, also in the quiet hours.",
+    routineHoldsBack: "Quiet while it runs",
+    routineHoldsBackHint:
+      "Your other reminders wait until it is over. Appointments that begin meanwhile still come through.",
     routineLeadOutOfRange: "The nudge comes at most 4 hours before.",
     routinePause: "Paused until and including (optional)",
     routinePausedUntil: "paused until {day}",
@@ -1613,6 +1616,9 @@ export const messages = {
     routineLeadNone: "Wenn er beginnt",
     routineLeadHint:
       "Wer den Ablauf durchführt, wird angestupst, auch in der Ruhezeit.",
+    routineHoldsBack: "Ruhe, solange er läuft",
+    routineHoldsBackHint:
+      "Deine anderen Erinnerungen warten, bis er vorbei ist. Termine, die währenddessen beginnen, kommen trotzdem.",
     routineLeadOutOfRange: "Angestupst wird höchstens 4 Stunden vorher.",
     routinePause: "Pausiert bis einschließlich (freiwillig)",
     routinePausedUntil: "pausiert bis {day}",

@@ -64,6 +64,7 @@
   let memberIds = $state(before.member_ids);
   let personIds = $state(before.person_ids);
   let lead = $state(before.lead_minutes);
+  let holdsBack = $state(before.holds_back);
   let pausedUntil = $state(before.paused_until ?? "");
   let begins = $state.raw<string[]>([]);
   let problem = $state<RoutineProblem | null>(null);
@@ -88,6 +89,7 @@
     member_ids: memberIds,
     person_ids: personIds,
     lead_minutes: lead,
+    holds_back: holdsBack,
     paused_until: pausedUntil || null,
   });
 
@@ -242,6 +244,13 @@
     </select>
   </label>
   <p class="hint">{t(locale, "routineLeadHint")}</p>
+  <label class="choice">
+    <input type="checkbox" bind:checked={holdsBack} />
+    <span>
+      {t(locale, "routineHoldsBack")}
+      <small>{t(locale, "routineHoldsBackHint")}</small>
+    </span>
+  </label>
   <Field
     label={t(locale, "routinePause")}
     bind:value={pausedUntil}
@@ -296,6 +305,19 @@
     min-height: var(--touch-size);
   }
 
+  .choice {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    min-height: var(--touch-size);
+    margin-top: 1rem;
+  }
+
+  .choice small {
+    display: block;
+  }
+
+  .choice input,
   .choices input {
     flex: none;
     width: 1.35rem;
