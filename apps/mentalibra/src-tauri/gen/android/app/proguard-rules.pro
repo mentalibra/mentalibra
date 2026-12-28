@@ -26,6 +26,9 @@
 }
 
 # Rust calls these methods by name.
+-keep class org.mentalibra.app.Backups {
+    *;
+}
 -keep class org.mentalibra.app.Reminders {
     *;
 }

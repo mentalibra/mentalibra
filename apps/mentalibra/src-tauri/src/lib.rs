@@ -12,6 +12,8 @@ mod android_context;
 mod autostart_system;
 mod background;
 #[cfg(target_os = "android")]
+mod background_backups;
+#[cfg(target_os = "android")]
 mod background_reminders;
 #[cfg(target_os = "android")]
 mod background_sync;
@@ -20,10 +22,10 @@ mod background_updates;
 #[cfg(target_os = "android")]
 mod background_wake;
 mod backup;
+mod backup_folder_system;
 mod calendar;
 mod device_system;
 mod feeds;
-mod folder_dialog;
 mod household;
 mod interactors;
 mod lists;

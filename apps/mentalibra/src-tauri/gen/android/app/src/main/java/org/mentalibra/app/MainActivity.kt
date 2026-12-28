@@ -1,6 +1,7 @@
 package org.mentalibra.app
 
 import android.Manifest
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
@@ -24,6 +25,9 @@ class MainActivity : TauriActivity() {
       answer?.countDown()
       answer = null
     }
+
+  private val folderQuestion =
+    registerForActivityResult(ActivityResultContracts.OpenDocumentTree(), Backups::answer)
 
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
@@ -49,6 +53,15 @@ class MainActivity : TauriActivity() {
     } else {
       openNotificationSettings()
       answer.countDown()
+    }
+  }
+
+  private fun askForFolder() {
+    try {
+      folderQuestion.launch(null)
+    } catch (error: ActivityNotFoundException) {
+      Log.w("Mentalibra", "This device lets nobody choose a folder", error)
+      Backups.answer(null)
     }
   }
 
@@ -83,6 +96,13 @@ class MainActivity : TauriActivity() {
         Log.w("Mentalibra", "Android does not open this page", error)
         false
       }
+    }
+
+    /** `Backups` hears of the answer. Returns false without an open page. */
+    fun askForFolder(): Boolean {
+      val activity = current.get() ?: return false
+      activity.runOnUiThread { activity.askForFolder() }
+      return true
     }
 
     /** Counts down once there is an answer. Null without an open page. */

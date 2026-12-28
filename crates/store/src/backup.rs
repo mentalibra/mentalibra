@@ -203,7 +203,7 @@ pub enum BackupProblem {
 /// Where this device puts its backups.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BackupFolder {
-    /// A path.
+    /// A path, or the address that Android gives a folder.
     pub location: String,
     pub display_name: String,
 }
