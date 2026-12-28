@@ -74,7 +74,8 @@ impl BackupFolderProvider {
         let entries = fs::read_dir(&folder.location).map_err(|error| to_problem(&error))?;
         let names = entries.filter_map(|entry| entry.ok()?.file_name().into_string().ok());
         let find_written = |file_name: &str| {
-            let digest = calculate_digest(&Path::new(&folder.location).join(file_name)).ok()?;
+            let path = Path::new(&folder.location).join(file_name);
+            let digest = calculate_digest(&path).ok()??;
             let mut written = written_files.iter();
             written.find(|file| file.digest == digest).copied()
         };
@@ -129,15 +130,17 @@ fn has_content(path: &Path, mut expected: &[u8]) -> io::Result<bool> {
     }
 }
 
-/// Reads no more than the largest backup has.
-fn calculate_digest(path: &Path) -> io::Result<[u8; 32]> {
-    let mut file = File::open(path)?.take(MAX_FILE_BYTES as u64);
+/// `None` for a file longer than any backup. Reads no more than one byte past
+/// the largest one.
+fn calculate_digest(path: &Path) -> io::Result<Option<[u8; 32]>> {
+    let mut file = File::open(path)?.take(MAX_FILE_BYTES as u64 + 1);
     let mut block = vec![0; BLOCK_BYTES];
     let mut digest = Sha256::new();
     loop {
         let length = file.read(&mut block)?;
         if length == 0 {
-            return Ok(digest.finalize().into());
+            let is_too_long = file.limit() == 0;
+            return Ok((!is_too_long).then(|| digest.finalize().into()));
         }
         digest.update(&block[..length]);
     }
@@ -264,6 +267,23 @@ mod tests {
         let folder = backup_folder(place.path());
         let checked = BackupFolderProvider::check_file(&folder, "a", &[0; 100_000]);
         assert_eq!(checked, Err(BackupProblem::Damaged));
+    }
+
+    /// The end of the largest backup is not the end of this file.
+    #[test]
+    fn a_file_longer_than_any_backup_is_not_one_of_this_device() {
+        let place = tempdir().unwrap();
+        let folder = backup_folder(place.path());
+        let file = File::create(place.path().join("a")).unwrap();
+        let written = WrittenFile {
+            digest: Sha256::digest(vec![0; MAX_FILE_BYTES]).into(),
+            sheet_id: SheetId::from_bytes([1; 16]),
+        };
+        for (length, expected) in [(MAX_FILE_BYTES, Some(written)), (MAX_FILE_BYTES + 1, None)] {
+            file.set_len(length as u64).unwrap();
+            let files = BackupFolderProvider::list_files(&folder, "a", &[written]).unwrap();
+            assert_eq!(files[0].written, expected, "{length}");
+        }
     }
 
     /// `/dev/full` answers like a full disk.
