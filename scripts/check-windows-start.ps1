@@ -67,6 +67,8 @@ try {
     if ($hidden.HasExited) { throw "The hidden app was replaced." }
     Write-Output "Started at sign-in, the app opens its window only when asked."
 
+    # A fresh user profile may not have the key yet.
+    if (-not (Test-Path $runKey)) { New-Item $runKey -Force | Out-Null }
     New-ItemProperty $runKey -Name Mentalibra -Value "`"$App`" --hidden" -Force | Out-Null
     Close-Window
     Wait-Until { -not (Test-Window) } "The window does not close."
