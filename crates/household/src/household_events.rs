@@ -3,13 +3,14 @@
 use mentalibra_core::{
     busy_block_document_mapper::BusyBlockDocumentMapper,
     busy_block_factory::BusyBlockFactory,
-    event::BusyBlock,
+    event::{BusyBlock, SeriesLink},
     event_document_mapper::EventDocumentMapper,
     event_draft::{EventEditProblem, EventEntry, EventProblem, EventVisibility},
     event_entries::EventEntries,
     event_placement::EventPlacement,
     event_rules::EventRules,
     household::{EventId, MemberId},
+    series_update::SeriesUpdate,
     visibility::Visibility,
 };
 use mentalibra_store::{keys::KeyedArea, save_error::SaveError};
@@ -156,6 +157,52 @@ impl HouseholdEvents {
         })
     }
 
+    /// Changes one day of a series, with the event that takes its place if
+    /// there is one. `change` lists what is to be saved, all of it in the area
+    /// the page showed, and in one step.
+    pub fn change_day(
+        &self,
+        series: SeriesLink,
+        area: Visibility,
+        me: MemberId,
+        change: impl FnOnce(EventEntry, Option<EventEntry>) -> Result<Vec<EventEntry>, EventEditProblem>,
+    ) -> Result<EditEventOutcome, SaveError> {
+        let mut refused = EditEventOutcome::Missing;
+        let is_saved = self.area_changes.save_and_commit_all(|open| {
+            let areas = AreaSelection::list(open);
+            if area == Visibility::Private && !OpenAreas::has_private(&areas) {
+                refused = EditEventOutcome::PrivateAreaLocked;
+                return None;
+            }
+            let (areas, mut steps) = OpenAreas::finish_moves(areas, EventPlacement::finish);
+            let entries = Self::list_from(&areas);
+            let replacement = SeriesUpdate::find_replacement(series);
+            let replacement = EventEntries::find(entries.clone(), replacement);
+            let changed = change(EventEntries::find(entries, series.event_id)?, replacement);
+            let changed = match changed {
+                Ok(changed) => changed,
+                Err(EventEditProblem::OutOfDate) => return None,
+                Err(EventEditProblem::Invalid(problem)) => {
+                    refused = EditEventOutcome::Invalid(problem);
+                    return None;
+                }
+            };
+            if changed
+                .iter()
+                .any(|entry| area_of(entry.visibility) != area)
+            {
+                return None;
+            }
+            steps.extend(place_all(areas, area, &changed, me)?);
+            Some(steps)
+        })?;
+        Ok(if is_saved {
+            EditEventOutcome::Saved
+        } else {
+            refused
+        })
+    }
+
     /// Removes old copies of moved events, and blocks that no event of mine
     /// has any more. Waits until the private area is open.
     pub fn finish_moves(&self) -> Result<(), SaveError> {
@@ -218,23 +265,40 @@ fn place(
     me: MemberId,
 ) -> Option<Vec<KeyedArea>> {
     let to = area_of(entry.visibility);
-    if (from, to) == (Visibility::Shared, Visibility::Shared) {
-        let KeyedArea { document, key } = AreaSelection::choose(areas, to)?;
-        let document = EventDocumentMapper::write(document, entry);
-        return Some(vec![KeyedArea { document, key }]);
+    if from == to {
+        return place_all(areas, to, std::slice::from_ref(entry), me);
     }
     let areas = OpenAreas::from_list(areas)?;
     let block = BusyBlockFactory::create(entry, me);
-    let steps = match (from, to) {
-        (_, Visibility::Shared) => EventPlacement::to_family(&areas.documents, entry),
-        (Visibility::Shared, Visibility::Private) => {
-            EventPlacement::to_private(&areas.documents, entry, block.as_ref())
-        }
-        (Visibility::Private, Visibility::Private) => {
-            EventPlacement::keep_private(&areas.documents, entry, block.as_ref())
-        }
+    let steps = match to {
+        Visibility::Shared => EventPlacement::to_family(&areas.documents, entry),
+        Visibility::Private => EventPlacement::to_private(&areas.documents, entry, block.as_ref()),
     };
     Some(areas.with_keys(steps))
+}
+
+/// The same for several events that stay in their area.
+fn place_all(
+    areas: Vec<VisibleArea>,
+    area: Visibility,
+    entries: &[EventEntry],
+    me: MemberId,
+) -> Option<Vec<KeyedArea>> {
+    if area == Visibility::Shared {
+        let KeyedArea { document, key } = AreaSelection::choose(areas, area)?;
+        let document = entries.iter().fold(document, EventDocumentMapper::write);
+        return Some(vec![KeyedArea { document, key }]);
+    }
+    let areas = OpenAreas::from_list(areas)?;
+    let blocks = entries
+        .iter()
+        .map(|entry| BusyBlockFactory::create(entry, me));
+    let blocks: Vec<_> = blocks.collect();
+    let entries: Vec<_> = entries
+        .iter()
+        .zip(blocks.iter().map(Option::as_ref))
+        .collect();
+    Some(areas.with_keys(EventPlacement::keep_private(&areas.documents, &entries)))
 }
 
 #[cfg(test)]
@@ -291,6 +355,7 @@ mod tests {
                 },
                 recurrence: None,
                 excluded_days: BTreeSet::new(),
+                series: None,
                 person_ids: BTreeSet::new(),
                 busy_id: (visibility == BusyOnly).then_some(BusyId::from_bytes([block; 16])),
                 busy_reason: BusyReason::BusyOnly,

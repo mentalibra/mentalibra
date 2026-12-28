@@ -2,13 +2,16 @@
 
 use std::path::Path;
 
+use jiff::civil::Date;
 use mentalibra_core::{
     calendar_entries::CalendarEntries,
+    event::SeriesLink,
     event_draft::{EventDraft, EventEdit, EventEditProblem, EventEntry, EventProblem},
     event_factory::EventFactory,
     event_rules::EventRules,
     event_update::EventUpdate,
     household::EventId,
+    series_update::SeriesUpdate,
     task_draft::EditStep,
     visibility::Visibility,
 };
@@ -22,7 +25,10 @@ use crate::{
     area_changes::AreaChanges,
     calendar_overview::{CalendarNames, CalendarOverview},
     clock_provider::ClockProvider,
-    dialog::{CalendarPeriod, CalendarSummary, EventEditInput, EventInput, EventKey, EventSummary},
+    dialog::{
+        CalendarPeriod, CalendarSummary, EventDayEditInput, EventDayKey, EventEditInput,
+        EventInput, EventKey, EventSummary,
+    },
     household_events::{ChangeEventOutcome, EditEventOutcome, HouseholdEvents, SaveEventOutcome},
     household_feeds::HouseholdFeeds,
     household_persons::HouseholdPersons,
@@ -159,19 +165,96 @@ impl CalendarInteractors {
             before: before.into(),
             after: after.into(),
         };
-        let busy_id = SecretProvider::draw_busy_id();
         let visibilities = [edit.before.visibility, edit.after.visibility];
         let me = self.persons.find_own();
-        self.events.edit(event_id, visibilities, me, |entry| {
-            let current = EventInput::from(&entry).into();
-            match EventRules::check_edit(&entry, &edit, &current)? {
-                EditStep::Apply => {
-                    EventUpdate::apply(entry, &edit, busy_id).map_err(EventEditProblem::Invalid)
-                }
-                // Its block may still be missing.
-                EditStep::AlreadyDone => Ok(entry),
-            }
+        self.events
+            .edit(event_id, visibilities, me, |entry| apply(entry, &edit))
+    }
+
+    /// Changes only this day of an event that comes back: it becomes an event
+    /// of its own, and the series leaves the day out. Who may see it stays as
+    /// it is.
+    ///
+    /// # Panics
+    /// If the household is locked.
+    pub fn edit_event_day(&self, input: EventDayEditInput) -> Result<EditEventOutcome, SaveError> {
+        let EventDayEditInput { key, before, after } = input;
+        // A single day has no rhythm.
+        let single = |input: EventInput| EventInput {
+            rhythm: None,
+            ..input
+        };
+        let edit = EventEdit {
+            before: single(before).into(),
+            after: single(after).into(),
+        };
+        let now = ClockProvider::read_local_time().now;
+        self.change_day(&key, |series, replacement| {
+            // Somebody else may have changed the same day meanwhile.
+            let entry = replacement
+                .or_else(|| SeriesUpdate::copy_day(&series, key.day, now))
+                .ok_or(EventEditProblem::OutOfDate)?;
+            let entry = apply(entry, &edit)?;
+            Ok(vec![entry, SeriesUpdate::exclude(series, key.day)])
         })
+    }
+
+    /// Cancels only this day of an event that comes back.
+    ///
+    /// # Panics
+    /// If the household is locked.
+    pub fn delete_event_day(&self, key: &EventDayKey) -> Result<EditEventOutcome, SaveError> {
+        self.change_whole_day(key, SeriesUpdate::exclude)
+    }
+
+    /// Brings a cancelled day back.
+    ///
+    /// # Panics
+    /// If the household is locked.
+    pub fn restore_event_day(&self, key: &EventDayKey) -> Result<EditEventOutcome, SaveError> {
+        self.change_whole_day(key, SeriesUpdate::include)
+    }
+
+    /// Not if another event takes place instead by now: that one stays, and
+    /// the day must not be there twice.
+    fn change_whole_day(
+        &self,
+        key: &EventDayKey,
+        change: impl FnOnce(EventEntry, Date) -> EventEntry,
+    ) -> Result<EditEventOutcome, SaveError> {
+        self.change_day(key, |series, replacement| match replacement {
+            Some(_) => Err(EventEditProblem::OutOfDate),
+            None => Ok(vec![change(series, key.day)]),
+        })
+    }
+
+    /// `change` gets the series and the event that takes place instead of the
+    /// day, unless that is in the trash.
+    fn change_day(
+        &self,
+        EventDayKey { event, day }: &EventDayKey,
+        change: impl FnOnce(EventEntry, Option<EventEntry>) -> Result<Vec<EventEntry>, EventEditProblem>,
+    ) -> Result<EditEventOutcome, SaveError> {
+        let Some(event_id) = EventId::parse(&event.event_id) else {
+            return Ok(EditEventOutcome::Missing);
+        };
+        let series = SeriesLink {
+            event_id,
+            day: *day,
+        };
+        let me = self.persons.find_own();
+        self.events
+            .change_day(series, area_of(event), me, |series, replacement| {
+                if !EventRules::has_day(&series, *day) {
+                    return Err(EventEditProblem::OutOfDate);
+                }
+                // Before the day is left out, only another member can have put
+                // an event there.
+                let is_left_out = series.event.excluded_days.contains(day);
+                let replacement =
+                    replacement.filter(|entry| is_left_out && entry.event.trashed_at.is_none());
+                change(series, replacement)
+            })
     }
 
     /// Moves an event with all of its days to the trash.
@@ -198,18 +281,31 @@ impl CalendarInteractors {
         key: &EventKey,
         change: impl FnOnce(EventEntry) -> EventEntry,
     ) -> Result<ChangeEventOutcome, SaveError> {
-        let area = if key.is_private {
-            Visibility::Private
-        } else {
-            Visibility::Shared
-        };
         match EventId::parse(&key.event_id) {
             Some(event_id) => {
                 let me = self.persons.find_own();
-                self.events.change(event_id, area, me, change)
+                self.events.change(event_id, area_of(key), me, change)
             }
             None => Ok(ChangeEventOutcome::Missing),
         }
+    }
+}
+
+const fn area_of(key: &EventKey) -> Visibility {
+    if key.is_private {
+        Visibility::Private
+    } else {
+        Visibility::Shared
+    }
+}
+
+fn apply(entry: EventEntry, edit: &EventEdit) -> Result<EventEntry, EventEditProblem> {
+    let current = EventInput::from(&entry).into();
+    match EventRules::check_edit(&entry, edit, &current)? {
+        EditStep::Apply => EventUpdate::apply(entry, edit, SecretProvider::draw_busy_id())
+            .map_err(EventEditProblem::Invalid),
+        // Its block may still be missing.
+        EditStep::AlreadyDone => Ok(entry),
     }
 }
 
@@ -600,5 +696,221 @@ mod tests {
         assert_eq!(count(), 1);
         fixture.calendar.tidy_up();
         assert_eq!(count(), 0);
+    }
+
+    /// The third of four Tuesdays.
+    const THIRD: Date = date(2027, 1, 19);
+
+    fn on(day: Date, input: EventInput) -> EventInput {
+        EventInput {
+            time: EventTime::AllDay {
+                first_day: day,
+                last_day: day,
+            },
+            rhythm: None,
+            ..input
+        }
+    }
+
+    fn day_key(event: &EventSummary, day: Date) -> EventDayKey {
+        EventDayKey {
+            event: event.key.clone(),
+            day,
+        }
+    }
+
+    impl Fixture {
+        /// A series on four days of the month.
+        fn create_series(&self, visibility: EventVisibility) -> EventSummary {
+            self.create(weekly(input("Judo", visibility)));
+            self.list().0.remove(0)
+        }
+
+        fn edit_third(&self, event: &EventSummary, after: EventInput) -> EditEventOutcome {
+            let edit = EventDayEditInput {
+                key: day_key(event, THIRD),
+                before: on(THIRD, event.draft.clone()),
+                after,
+            };
+            self.calendar.edit_event_day(edit).unwrap()
+        }
+
+        fn delete_third(&self, event: &EventSummary) -> EditEventOutcome {
+            let key = day_key(event, THIRD);
+            self.calendar.delete_event_day(&key).unwrap()
+        }
+
+        fn restore_third(&self, event: &EventSummary) -> EditEventOutcome {
+            let key = day_key(event, THIRD);
+            self.calendar.restore_event_day(&key).unwrap()
+        }
+
+        /// First day and title of everything in the month.
+        fn list_titles(&self) -> Vec<(Date, String)> {
+            let events = self.list().0.into_iter();
+            let titles = events.map(|event| match event.time {
+                EventTime::AllDay { first_day, .. } => (first_day, event.draft.title),
+                EventTime::Timed { start, .. } => (start, event.draft.title),
+            });
+            titles.collect()
+        }
+    }
+
+    fn judo_on(days: &[i8]) -> Vec<(Date, String)> {
+        let days = days.iter();
+        days.map(|day| (date(2027, 1, *day), "Judo".into()))
+            .collect()
+    }
+
+    #[test]
+    fn only_one_day_of_a_series_is_changed() {
+        for visibility in [Shared, BusyOnly, Private] {
+            let fixture = founded();
+            let series = fixture.create_series(visibility);
+            let moved = on(date(2027, 1, 20), input("Karate", visibility));
+            let saved = fixture.edit_third(&series, moved.clone());
+            assert_eq!(saved, EditEventOutcome::Saved);
+            let mut expected = judo_on(&[5, 12, 20, 26]);
+            expected[2].1 = "Karate".into();
+            assert_eq!(fixture.list_titles(), expected);
+            let events = fixture.list().0;
+            assert_eq!(events[2].draft, moved);
+            assert!(!events[2].is_recurring);
+            assert_eq!(events[0].draft, series.draft);
+            let blocks = if visibility == BusyOnly { 4 } else { 0 };
+            assert_eq!(fixture.count_blocks(), blocks);
+        }
+    }
+
+    #[test]
+    fn a_cancelled_day_comes_back_and_nothing_else_changes() {
+        for visibility in [Shared, BusyOnly, Private] {
+            let fixture = founded();
+            let series = fixture.create_series(visibility);
+            let before = fixture.list();
+            // Trying again after a failure is no mistake.
+            for _ in 0..2 {
+                assert_eq!(fixture.delete_third(&series), EditEventOutcome::Saved);
+                assert_eq!(fixture.list_titles(), judo_on(&[5, 12, 26]));
+            }
+            assert_eq!(fixture.calendar.show_deleted_events(), []);
+            assert_eq!(fixture.restore_third(&series), EditEventOutcome::Saved);
+            assert_eq!(fixture.list(), before);
+            fixture.delete_third(&series);
+            let blocks = if visibility == BusyOnly { 3 } else { 0 };
+            assert_eq!(fixture.count_blocks(), blocks);
+        }
+    }
+
+    #[test]
+    fn whoever_changes_a_changed_day_once_more_changes_the_same_event() {
+        let fixture = founded();
+        let series = fixture.create_series(Shared);
+        fixture.edit_third(&series, on(THIRD, input("Karate", Shared)));
+        // Another page still shows the day as it was.
+        let with_place = EventInput {
+            place: Some("Gym".into()),
+            ..on(THIRD, input("Judo", Shared))
+        };
+        let saved = fixture.edit_third(&series, with_place);
+        assert_eq!(saved, EditEventOutcome::Saved);
+        let events = fixture.list().0;
+        assert_eq!(events.len(), 4);
+        assert_eq!(events[2].draft.title, "Karate");
+        assert_eq!(events[2].draft.place.as_deref(), Some("Gym"));
+        // It can neither be cancelled nor brought back from there.
+        assert_eq!(fixture.delete_third(&series), EditEventOutcome::Missing);
+        assert_eq!(fixture.restore_third(&series), EditEventOutcome::Missing);
+        assert_eq!(fixture.list().0, events);
+        // Once it is deleted, the day may come back and be changed again.
+        fixture.calendar.delete_event(&events[2].key).unwrap();
+        assert_eq!(fixture.list_titles(), judo_on(&[5, 12, 26]));
+        assert_eq!(fixture.restore_third(&series), EditEventOutcome::Saved);
+        fixture.edit_third(&series, on(THIRD, input("Yoga", Shared)));
+        assert_eq!(fixture.list_titles()[2], (THIRD, "Yoga".into()));
+        assert_eq!(fixture.calendar.show_deleted_events(), []);
+    }
+
+    #[test]
+    fn a_day_is_changed_only_as_it_was_shown() {
+        let fixture = founded();
+        let series = fixture.create_series(Shared);
+        let before = fixture.list();
+        let refuse = |after| fixture.edit_third(&series, after);
+        let title_missing = EditEventOutcome::Invalid(EventProblem::TitleMissing);
+        assert_eq!(refuse(on(THIRD, input("", Shared))), title_missing);
+        // Who sees it is chosen for the whole series.
+        for visibility in [BusyOnly, Private] {
+            let hidden = refuse(on(THIRD, input("Judo", visibility)));
+            assert_eq!(hidden, EditEventOutcome::Missing);
+        }
+        let mut unknown = series.clone();
+        unknown.key.event_id = "nothing".into();
+        assert_eq!(fixture.delete_third(&unknown), EditEventOutcome::Missing);
+        let wednesday = day_key(&series, date(2027, 1, 20));
+        let deleted = fixture.calendar.delete_event_day(&wednesday).unwrap();
+        assert_eq!(deleted, EditEventOutcome::Missing);
+        assert_eq!(fixture.list(), before);
+        // Meanwhile somebody moved the series to another weekday.
+        let mut moved = on(date(2027, 1, 6), series.draft.clone());
+        moved.rhythm = weekly(moved.clone()).rhythm;
+        moved.rhythm.as_mut().unwrap().rhythm.weekdays = vec![3];
+        assert_eq!(fixture.edit(&series, moved), EditEventOutcome::Saved);
+        let late = refuse(on(THIRD, input("Karate", Shared)));
+        assert_eq!(late, EditEventOutcome::Missing);
+        assert_eq!(fixture.delete_third(&series), EditEventOutcome::Missing);
+    }
+
+    #[test]
+    fn a_day_of_a_private_series_waits_for_the_pin() {
+        let fixture = founded();
+        let series = fixture.create_series(BusyOnly);
+        fixture.session.forget_private_area();
+        let locked = EditEventOutcome::PrivateAreaLocked;
+        let karate = on(THIRD, input("Karate", BusyOnly));
+        assert_eq!(fixture.edit_third(&series, karate), locked);
+        assert_eq!(fixture.delete_third(&series), locked);
+        assert_eq!(fixture.restore_third(&series), locked);
+        assert_eq!(fixture.list().1, 4);
+    }
+
+    #[test]
+    fn a_changed_day_has_no_rhythm_whatever_the_page_sends() {
+        let fixture = founded();
+        let series = fixture.create_series(Shared);
+        let with_rhythm = weekly(on(THIRD, input("Karate", Shared)));
+        let saved = fixture.edit_third(&series, with_rhythm);
+        assert_eq!(saved, EditEventOutcome::Saved);
+        assert_eq!(fixture.list().0.len(), 4);
+    }
+
+    /// Another member knows the series from when it was shared, and puts an
+    /// event where one of its days would go.
+    #[test]
+    fn another_member_cannot_get_in_the_way_of_a_private_day() {
+        let fixture = founded();
+        let series = fixture.create_series(Shared);
+        let private = EventInput {
+            visibility: Private,
+            ..series.draft.clone()
+        };
+        assert_eq!(fixture.edit(&series, private), EditEventOutcome::Saved);
+        let series = fixture.list().0.remove(0);
+        let link = SeriesLink {
+            event_id: EventId::parse(&series.key.event_id).unwrap(),
+            day: THIRD,
+        };
+        let mut forged = fixture.calendar.events.list().remove(0);
+        forged.visibility = Shared;
+        forged.event.event_id = SeriesUpdate::find_replacement(link);
+        forged.event.title = "Forged".into();
+        forged.event.recurrence = None;
+        let me = fixture.calendar.persons.find_own();
+        fixture.calendar.events.save(&forged, me).unwrap();
+        let karate = on(THIRD, input("Karate", Private));
+        assert_eq!(fixture.edit_third(&series, karate), EditEventOutcome::Saved);
+        let titles = fixture.list_titles();
+        assert_eq!(titles[2], (THIRD, "Karate".into()));
+        assert!(titles.iter().all(|(_, title)| title != "Forged"));
     }
 }

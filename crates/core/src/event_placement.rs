@@ -29,14 +29,21 @@ use crate::{
 pub struct EventPlacement;
 
 impl EventPlacement {
-    /// Saves an event that is or shall be only in the private area.
+    /// Saves events that are and stay only in the private area, in one step
+    /// and each with its block.
     pub fn keep_private(
         areas: &MovedAreas,
-        entry: &EventEntry,
-        block: Option<&BusyBlock>,
+        entries: &[(&EventEntry, Option<&BusyBlock>)],
     ) -> Vec<AreaDocument> {
-        let private = write_private(areas.private.clone(), entry);
-        finish_after(areas, private, write_block(areas.family.clone(), block))
+        let MovedAreas {
+            mut family,
+            mut private,
+        } = areas.clone();
+        for (entry, block) in entries {
+            private = write_private(private, entry);
+            family = write_block(family, *block);
+        }
+        finish_after(areas, private, family)
     }
 
     /// Moves an event from the family area into the private one, with
@@ -84,7 +91,11 @@ impl EventPlacement {
         let event_id = entry.event.event_id;
         let prefix = schema::event_prefix(event_id);
         EntryFields::remove(&mut family.document, &prefix);
-        let family = EventDocumentMapper::write(family, entry);
+        // The family does not know the series. Its identifier would tell which
+        // blocks belong to it.
+        let mut entry = entry.clone();
+        entry.event.series = None;
+        let family = EventDocumentMapper::write(family, &entry);
         let mark = join(&find_origins(&family, event_id));
         let mark = [(schema::MOVED_TO.into(), Some(mark.into()))];
         EntryFields::write(&mut private.document, &prefix, mark);
@@ -327,6 +338,7 @@ mod tests {
         event::{Event, test_data::*},
         event_draft::EventVisibility,
         household::{AreaId, MemberId, Timestamp},
+        series_update::SeriesUpdate,
     };
 
     use EventVisibility::{BusyOnly, Private, Shared};
@@ -342,6 +354,7 @@ mod tests {
         EventEntry {
             event: Event {
                 busy_id: (visibility == BusyOnly).then_some(block_id(block)),
+                series: None,
                 ..full_event()
             },
             visibility,
@@ -376,7 +389,7 @@ mod tests {
             (true, Shared) => vec![EventDocumentMapper::write(areas.family.clone(), entry)],
             (false, Shared) => EventPlacement::to_family(areas, entry),
             (true, _) => EventPlacement::to_private(areas, entry, block.as_ref()),
-            (false, _) => EventPlacement::keep_private(areas, entry, block.as_ref()),
+            (false, _) => EventPlacement::keep_private(areas, &[(entry, block.as_ref())]),
         }
     }
 
@@ -837,7 +850,7 @@ mod tests {
         let mine = titled("Karate", entry(Private, 0));
         one = finish(&after(
             &one,
-            EventPlacement::keep_private(&one, &mine, None),
+            EventPlacement::keep_private(&one, &[(&mine, None)]),
         ));
         let restored = titled("Judo", entry(Shared, 0));
         one.family = commit(EventDocumentMapper::write(one.family, &restored));
@@ -861,7 +874,7 @@ mod tests {
             let mine = titled("Karate", entry(Private, 0));
             one = after(
                 &one,
-                EventPlacement::keep_private(&one, &mine, None)[..1].to_vec(),
+                EventPlacement::keep_private(&one, &[(&mine, None)])[..1].to_vec(),
             );
             // It knows nothing of that yet.
             other = finish(&other);
@@ -888,5 +901,65 @@ mod tests {
         assert_eq!(hidden(&one).len(), 1);
         one.family = family;
         assert_placed(&finish(&one), &entry(Shared, 0));
+    }
+
+    const NEXT: jiff::civil::Date = jiff::civil::date(2027, 1, 19);
+
+    /// This device puts an event with this title in place of a day.
+    fn change_day(areas: &MovedAreas, series: &EventEntry, title: &str) -> MovedAreas {
+        let now = Timestamp { unix_millis: 99 };
+        let copy = SeriesUpdate::copy_day(series, NEXT, now).unwrap();
+        let entries = [
+            titled(title, copy),
+            SeriesUpdate::exclude(series.clone(), NEXT),
+        ];
+        let blocks = entries.clone().map(|e| BusyBlockFactory::create(&e, ME));
+        let [day, rest] = [0, 1].map(|index| (&entries[index], blocks[index].as_ref()));
+        after(areas, EventPlacement::keep_private(areas, &[day, rest]))
+    }
+
+    #[test]
+    fn two_own_devices_that_change_the_same_day_leave_one_event_and_one_block() {
+        let series = entry(BusyOnly, 5);
+        let mut one = areas(&series);
+        let mut other = fork(&mut one);
+        one = change_day(&one, &series, "Karate");
+        other = change_day(&other, &series, "Karate");
+        sync(&mut one, &mut other);
+        let one = finish(&one);
+        let events = hidden(&one);
+        assert_eq!(events.len(), 2);
+        assert!(events.iter().any(|entry| entry.event.title == "Karate"));
+        assert_eq!(BusyBlockDocumentMapper::list(&one.family).len(), 2);
+    }
+
+    #[test]
+    fn a_day_that_one_changes_and_another_cancels_stays_changed() {
+        let series = entry(BusyOnly, 5);
+        let mut one = areas(&series);
+        let mut other = fork(&mut one);
+        one = change_day(&one, &series, "Karate");
+        other = place(&other, &SeriesUpdate::exclude(series.clone(), NEXT));
+        sync(&mut one, &mut other);
+        let events = hidden(&finish(&one));
+        let of_series = |entry: &&EventEntry| entry.event.event_id == series.event.event_id;
+        let left = events.iter().find(of_series).unwrap();
+        assert!(left.event.excluded_days.contains(&NEXT));
+        assert!(events.iter().any(|entry| entry.event.title == "Karate"));
+    }
+
+    #[test]
+    fn the_family_never_learns_which_private_series_an_event_was_part_of() {
+        let part_of_series = |visibility| EventEntry {
+            event: full_event(),
+            visibility,
+        };
+        let private = part_of_series(Private);
+        assert!(private.event.series.is_some());
+        let areas = place(&areas(&private), &part_of_series(Shared));
+        assert_eq!(shared(&areas)[0].event.series, None);
+        let prefix = schema::event_prefix(private.event.event_id);
+        let fields = EntryFields::read(&areas.family.document, &prefix);
+        assert!(!fields.contains_key(schema::SERIES));
     }
 }

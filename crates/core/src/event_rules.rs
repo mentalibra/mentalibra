@@ -1,6 +1,6 @@
 //! Rules for events.
 
-use jiff::civil::Time;
+use jiff::civil::{Date, Time};
 
 use crate::{
     event::{CalendarEntry, CalendarSubject, EventRule, EventSource, EventTime},
@@ -9,6 +9,7 @@ use crate::{
         EventVisibility,
     },
     event_schedule_factory::EventScheduleFactory,
+    occurrence_times::OccurrenceTimes,
     task::Rhythm,
     task_draft::EditStep,
     task_rules::MAX_EVERY,
@@ -98,6 +99,14 @@ impl EventRules {
     /// is changed only there.
     pub fn is_own(entry: &EventEntry) -> bool {
         entry.event.source == EventSource::Mentalibra
+    }
+
+    /// Whether a single day of it can be changed: it comes back, and this day
+    /// is one of its own, even if it is excluded by now.
+    pub fn has_day(entry: &EventEntry, day: Date) -> bool {
+        entry.event.trashed_at.is_none()
+            && Self::can_edit(entry)
+            && OccurrenceTimes::find_on(&entry.event, day).is_some()
     }
 
     /// Whether it lasts whole days and comes from a feed, like holidays. That
@@ -487,5 +496,28 @@ mod tests {
         assert_eq!(count_days(&until(DAY)), 1);
         assert_eq!(count_days(&until(DAY.tomorrow().unwrap())), 1);
         assert_eq!(count_days(&whole_days(DAY, DAY)), 1);
+    }
+
+    #[test]
+    fn only_a_day_of_a_series_that_can_be_changed_is_one() {
+        let has_day = |event, day| {
+            let visibility = EventVisibility::Shared;
+            EventRules::has_day(&EventEntry { event, visibility }, day)
+        };
+        let excluded = date(2027, 1, 12);
+        assert!(has_day(full_event(), DAY));
+        assert!(has_day(full_event(), excluded));
+        assert!(!has_day(full_event(), date(2027, 1, 6)));
+        assert!(!has_day(plain_event(), DAY));
+        let trashed = Event {
+            trashed_at: Some(Timestamp { unix_millis: 1 }),
+            ..full_event()
+        };
+        assert!(!has_day(trashed, DAY));
+        let foreign = Event {
+            source: EventSource::Feed(FEED_ID),
+            ..full_event()
+        };
+        assert!(!has_day(foreign, DAY));
     }
 }

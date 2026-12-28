@@ -47,3 +47,12 @@ Tasks also come back. If completing a task created the next one, two devices com
 - The others see how many busy blocks there are and how long they last, and in the history that a block was moved. When a shared event becomes a busy block or the other way round, the history also shows which block it was: both change at the same moment, and the others knew or know the event anyway.
 - A shared event also says when it was created, even if it was private then.
 - Completions are not cleaned up. A daily task gathers about 365 a year.
+
+## Addition: single days of a series (#149)
+
+- A day that is cancelled is a value of its own at the series, `excluded:<day>`. A day that is different is an event of its own, and the series leaves the day out. So the calendar, reminders and busy blocks need no special case.
+- The identifier of that event, and of its first block, is calculated from the series and the day. Two devices that change the same day make one event, merged field by field like any other.
+- A day that one device brings back while another one leaves it out stays left out: the other one may have put an event there, and the day must not show twice.
+- Both changes are in the same area and saved in one step. That is why a single day cannot be shown to others than the series at the same moment. Afterwards it is an event like any other.
+- An event that names its series loses that name when it is moved into the family area. Whoever knows the identifier of a private series could tell which blocks belong to it.
+- Deleting or moving the whole series leaves the changed days where they are.

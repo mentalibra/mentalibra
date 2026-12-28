@@ -1,15 +1,17 @@
-//! Identifiers of events that other calendars bring.
+//! Identifiers of events that several devices create on their own.
 
 use jiff::civil::Date;
 use sha2::{Digest, Sha256};
 
 use crate::{
-    event::{EventContent, EventTime},
+    event::{EventContent, EventTime, SeriesLink},
     event_time_codec::EventTimeCodec,
-    household::{EventId, FeedId},
+    household::{BusyId, EventId, FeedId},
 };
 
 const FEED_EVENT_CONTEXT: &[u8] = b"mentalibra/feed-event/1";
+const SERIES_DAY_CONTEXT: &[u8] = b"mentalibra/series-day/1";
+const SERIES_DAY_BLOCK_CONTEXT: &[u8] = b"mentalibra/series-day-block/1";
 
 /// Works identifiers out instead of drawing them, so that every device gets
 /// the same one for the same event.
@@ -20,7 +22,8 @@ impl EventIdentifiers {
     /// The event a calendar calls `uid`, or the one that replaces a day of it.
     pub fn from_uid(feed_id: FeedId, uid: &str, replaced_day: Option<Date>) -> EventId {
         let day = replaced_day.map(|day| day.to_string()).unwrap_or_default();
-        derive(feed_id, &["uid", uid, &day])
+        let parts = ["uid", uid, &day];
+        EventId::from_bytes(derive(FEED_EVENT_CONTEXT, feed_id.to_bytes(), &parts))
     }
 
     /// For an event without a name of its own. If its title or time changes,
@@ -28,27 +31,45 @@ impl EventIdentifiers {
     pub fn from_content(feed_id: FeedId, content: &EventContent) -> EventId {
         let time: &EventTime = &content.time;
         let time = EventTimeCodec::encode(time, content.recurrence.as_ref());
-        derive(feed_id, &["content", &content.title, &time])
+        let parts = ["content", &content.title, &time];
+        EventId::from_bytes(derive(FEED_EVENT_CONTEXT, feed_id.to_bytes(), &parts))
+    }
+
+    /// The event that takes the place of a day of a series.
+    pub fn from_series(series: SeriesLink) -> EventId {
+        EventId::from_bytes(derive_day(SERIES_DAY_CONTEXT, series))
+    }
+
+    /// The first block of that event. Whoever sees the block learns nothing
+    /// about the series: they do not know its identifier.
+    pub fn block_from_series(series: SeriesLink) -> BusyId {
+        BusyId::from_bytes(derive_day(SERIES_DAY_BLOCK_CONTEXT, series))
     }
 }
 
+fn derive_day(context: &[u8], SeriesLink { event_id, day }: SeriesLink) -> [u8; 16] {
+    derive(context, event_id.to_bytes(), &[&day.to_string()])
+}
+
 /// Each part goes in with its length, so that no two lists look the same.
-fn derive(feed_id: FeedId, parts: &[&str]) -> EventId {
+fn derive(context: &[u8], origin: [u8; 16], parts: &[&str]) -> [u8; 16] {
     let mut hash = Sha256::new();
-    hash.update(FEED_EVENT_CONTEXT);
-    hash.update(feed_id.to_bytes());
+    hash.update(context);
+    hash.update(origin);
     for part in parts {
         hash.update((part.len() as u64).to_be_bytes());
         hash.update(part.as_bytes());
     }
     let hash: [u8; 32] = hash.finalize().into();
     let (start, _) = hash.split_first_chunk().expect("32 bytes hold 16");
-    EventId::from_bytes(*start)
+    *start
 }
 
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
+
+    use jiff::civil::date;
 
     use super::*;
     use crate::{
@@ -76,6 +97,23 @@ mod tests {
         assert_eq!(BTreeSet::from(all).len(), all.len());
         assert_eq!(uid(FEED_ID, "a", Some(DAY)), all[3]);
         assert_eq!(titled("a"), all[5]);
+    }
+
+    #[test]
+    fn every_day_of_a_series_has_an_event_and_a_block_of_its_own() {
+        let on = |id, day| SeriesLink {
+            event_id: EventId::from_bytes([id; 16]),
+            day,
+        };
+        let next = date(2027, 1, 12);
+        let events = [on(1, DAY), on(1, next), on(2, DAY)].map(EventIdentifiers::from_series);
+        assert_eq!(BTreeSet::from(events).len(), 3);
+        let blocks = [on(1, DAY), on(1, next), on(2, DAY)].map(EventIdentifiers::block_from_series);
+        assert_eq!(BTreeSet::from(blocks).len(), 3);
+        assert_ne!(events[0].to_bytes(), blocks[0].to_bytes());
+        // Two devices with different versions change the same day.
+        assert_eq!(events[0].to_string(), "4d39b5f2c41e10dcfa175710529fced3");
+        assert_eq!(blocks[0].to_string(), "de6681fdf5dd6e15a3e11c1296ea8400");
     }
 
     /// Another one would make every event of a feed twice.

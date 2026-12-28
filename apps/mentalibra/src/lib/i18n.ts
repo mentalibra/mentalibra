@@ -211,6 +211,14 @@ export const messages = {
     eventUnknownDays:
       "This event repeats in a way this app does not know. Only the first day is shown.",
     eventUntil: "until {day}",
+    scopeOfEdit: "What do you want to change?",
+    scopeOfDelete: "What do you want to delete?",
+    scopeOnlyThis: "Only this event",
+    scopeOnlyThisHint: "{day}",
+    scopeAll: "The whole series",
+    scopeAllHint: "All of its days, also past ones",
+    deleteChosen: "Delete",
+    eventDayDeleted: "“{title}” does not take place on {day}.",
     seriesDeleted:
       "“{title}” is in the trash with all of its days. To only end it, bring it back and enter a last day.",
     wholeDay: "all day",
@@ -1077,6 +1085,14 @@ export const messages = {
     eventUnknownDays:
       "Dieser Termin wiederholt sich auf eine Weise, die diese App nicht kennt. Nur der erste Tag wird gezeigt.",
     eventUntil: "bis {day}",
+    scopeOfEdit: "Was möchtest du ändern?",
+    scopeOfDelete: "Was möchtest du löschen?",
+    scopeOnlyThis: "Nur dieser Termin",
+    scopeOnlyThisHint: "{day}",
+    scopeAll: "Die ganze Reihe",
+    scopeAllHint: "Alle Tage, auch vergangene",
+    deleteChosen: "Löschen",
+    eventDayDeleted: "„{title}“ fällt am {day} aus.",
     seriesDeleted:
       "„{title}“ liegt mit allen Tagen im Papierkorb. Soll er nur enden, hole ihn zurück und trage einen letzten Tag ein.",
     wholeDay: "ganztägig",

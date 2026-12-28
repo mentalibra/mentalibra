@@ -63,6 +63,15 @@ export type EventInput = {
 
 export type EventKey = { event_id: string; is_private: boolean };
 
+/** One day of an event that repeats, on the clock of its time zone. */
+export type EventDayKey = { event: EventKey; day: string };
+
+/** In the order the page shows them. */
+export const eventScopes = ["OnlyThis", "All"] as const;
+
+/** What of an event that repeats a change is about. */
+export type EventScope = (typeof eventScopes)[number];
+
 export type EventSummary = {
   key: EventKey;
   /** What the form begins with. Its time is the first one. */
@@ -203,12 +212,56 @@ export const editEvent = (
 ) => invoke<EditEventOutcome>("edit_event", { input: { key, before, after } });
 
 /** Rejects if the change could not be saved. */
+export const editEventDay = (
+  key: EventDayKey,
+  before: EventInput,
+  after: EventInput,
+) =>
+  invoke<EditEventOutcome>("edit_event_day", { input: { key, before, after } });
+
+/** Rejects if the change could not be saved. */
+export const deleteEventDay = (key: EventDayKey) =>
+  invoke<EditEventOutcome>("delete_event_day", { key });
+
+/** Rejects if the change could not be saved. */
+export const restoreEventDay = (key: EventDayKey) =>
+  invoke<EditEventOutcome>("restore_event_day", { key });
+
+/** Rejects if the change could not be saved. */
 export const deleteEvent = (key: EventKey) =>
   invoke<ChangeEventOutcome>("delete_event", { key });
 
 /** Rejects if the change could not be saved. */
 export const restoreEvent = (key: EventKey) =>
   invoke<ChangeEventOutcome>("restore_event", { key });
+
+/** The day an event begins on. */
+export const startOf = (time: EventTime) =>
+  time.kind === "Timed" ? time.start : time.first_day;
+
+export const dayKeyOf = ({ key, time }: EventSummary): EventDayKey => ({
+  event: key,
+  day: startOf(time),
+});
+
+/** Whether a single day of it can be changed. */
+export const hasSingleDays = (event: EventSummary) =>
+  event.is_recurring && event.can_edit && !event.has_unknown_days;
+
+/** What the form begins with to change only this day. */
+export const draftOfDay = ({ draft, time }: EventSummary): EventInput => ({
+  ...draft,
+  time,
+  rhythm: null,
+});
+
+/** The same day so much later as `to` is after `from`. */
+export function shiftDate(date: string, from: string, to: string): string {
+  const days = (toUtc(to).getTime() - toUtc(from).getTime()) / DAY_MILLIS;
+  return date && Number.isFinite(days) ? addDays(date, days) : date;
+}
+
+const DAY_MILLIS = 24 * 60 * 60 * 1000;
 
 /** As if it were UTC, so that no clock change gets in between. */
 const toUtc = (date: string, time = "00:00") => new Date(`${date}T${time}Z`);

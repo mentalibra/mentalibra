@@ -95,6 +95,7 @@ pub mod reminder_rules;
 pub mod reminder_schedule;
 pub mod reminder_text;
 pub mod scheduled_items;
+pub mod series_update;
 pub mod server_problem;
 pub mod task;
 pub mod task_completions;
