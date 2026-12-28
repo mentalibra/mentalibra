@@ -1009,6 +1009,8 @@ pub mod test_data {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::LazyLock;
+
     use mentalibra_core::{
         device_log::EntryId,
         household::{AreaId, SheetId},
@@ -1046,9 +1048,12 @@ mod tests {
     }
 
     const INVITING: ComparisonNonce = ComparisonNonce([7; 32]);
-    const JOINING: ComparisonNonce = ComparisonNonce([8; 32]);
     const COMMITMENT: NonceCommitment = NonceCommitment([9; 32]);
     const HELD: Reception = Reception::Held(INVITING);
+
+    /// The same one throughout a test run.
+    static JOINING: LazyLock<ComparisonNonce> =
+        LazyLock::new(SecretProvider::draw_comparison_nonce);
 
     /// The invitation every test opens unless it needs a second one.
     const FIRST: u64 = 1;
@@ -1076,7 +1081,7 @@ mod tests {
             offer(Ownership::NewPerson),
             COMMITMENT,
             Arc::new(move |request, nonce| {
-                assert_eq!(nonce, JOINING);
+                assert_eq!(nonce, *JOINING);
                 let _ = sender.send(request);
                 reception
             }),
@@ -1100,7 +1105,7 @@ mod tests {
         let call = guest
             .call_inviting_device(secret, &device.device_secrets)
             .map_err(|NotReachable| RequestProblem::NotReachable)?;
-        let held = call.send_request(&request(device), JOINING)?;
+        let held = call.send_request(&request(device), *JOINING)?;
         assert_eq!(held.inviting_nonce, INVITING);
         let hang_up = held.await_answer(move |answer| {
             let _ = sender.send(answer);
@@ -1196,7 +1201,7 @@ mod tests {
         host.send_rejection(FIRST);
         std::thread::sleep(Duration::from_millis(300));
         assert_eq!(
-            call.send_request(&request(&device), JOINING).err(),
+            call.send_request(&request(&device), *JOINING).err(),
             Some(RequestProblem::NotReachable)
         );
         assert!(requests.try_recv().is_err());
@@ -1343,7 +1348,7 @@ mod tests {
         let call = guest
             .call_inviting_device(&secret, &device.device_secrets)
             .unwrap();
-        let held = call.send_request(&request(&device), JOINING).unwrap();
+        let held = call.send_request(&request(&device), *JOINING).unwrap();
         next(&requests);
         std::thread::scope(|scope| {
             scope.spawn(|| host.send_rejection(FIRST));
@@ -1469,7 +1474,7 @@ mod tests {
             device_name: "Tablet".into(),
             sealing_key: [1; 32],
             consent: vec![6; 64],
-            nonce: JOINING,
+            nonce: *JOINING,
         })
     }
 
