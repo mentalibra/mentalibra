@@ -29,7 +29,6 @@ mod android {
 
     use crate::android_context::with_context;
 
-    /// Must not be called from within `with_context`.
     pub fn is_charging() -> Result<bool> {
         with_context(|| {
             let android = ndk_context::android_context();

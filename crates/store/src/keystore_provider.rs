@@ -13,6 +13,10 @@ use crate::{
 
 const MASTER_KEY_ENTRY: &str = "master-key";
 
+/// Runs every call to the key store of the system, for a system that is not
+/// always ready for it.
+pub type KeystoreGuard = fn(&mut dyn FnMut());
+
 /// Keeps the device's master key: Windows Credential Manager or, on Android,
 /// preferences encrypted by the Android Keystore.
 #[derive(Clone)]
@@ -20,6 +24,7 @@ pub struct KeystoreProvider {
     /// `None` if the system offers no key store.
     store: Option<Arc<CredentialStore>>,
     service: String,
+    guard: Option<KeystoreGuard>,
 }
 
 impl KeystoreProvider {
@@ -29,23 +34,50 @@ impl KeystoreProvider {
         Self {
             store: system_store(),
             service: service.to_owned(),
+            guard: None,
+        }
+    }
+
+    /// From now on nobody reaches the key store past `guard`.
+    #[must_use]
+    pub fn guarded_by(self, guard: KeystoreGuard) -> Self {
+        Self {
+            guard: Some(guard),
+            ..self
         }
     }
 
     /// The master key, created on first use.
     pub fn fetch_or_create_master_key(&self) -> Result<MasterKey, Error> {
-        let entry = self.master_key_entry()?;
-        match read_master_key(&entry) {
-            Err(Error::NoEntry) => create_master_key(&entry),
-            found_or_failed => found_or_failed,
-        }
+        self.wait_for_guard(|| {
+            let entry = self.master_key_entry()?;
+            match read_master_key(&entry) {
+                Err(Error::NoEntry) => create_master_key(&entry),
+                found_or_failed => found_or_failed,
+            }
+        })
     }
 
     /// The master key. Never creates one: without it, nothing can be read.
     pub fn fetch_master_key(&self) -> Result<MasterKey, StoreProblem> {
-        self.master_key_entry()
-            .and_then(|entry| read_master_key(&entry))
-            .map_err(|_| StoreProblem::KeystoreUnavailable)
+        self.wait_for_guard(|| {
+            self.master_key_entry()
+                .and_then(|entry| read_master_key(&entry))
+        })
+        .map_err(|_| StoreProblem::KeystoreUnavailable)
+    }
+
+    fn wait_for_guard(
+        &self,
+        mut call: impl FnMut() -> Result<MasterKey, Error>,
+    ) -> Result<MasterKey, Error> {
+        let Some(guard) = self.guard else {
+            return call();
+        };
+        // Nothing to find if the guard never lets the call through.
+        let mut result = Err(Error::NoDefaultStore);
+        guard(&mut || result = call());
+        result
     }
 
     fn master_key_entry(&self) -> Result<Entry, Error> {
@@ -111,6 +143,7 @@ pub mod test_data {
         KeystoreProvider {
             store: Some(memory_store::MemoryStore::new()),
             service: "mentalibra-test".into(),
+            guard: None,
         }
     }
 
@@ -127,6 +160,7 @@ pub mod test_data {
         KeystoreProvider {
             store: None,
             service: "mentalibra-test".into(),
+            guard: None,
         }
     }
 
@@ -259,6 +293,17 @@ mod tests {
     fn system_without_key_store_is_unavailable() {
         assert!(no_keystore().fetch_or_create_master_key().is_err());
         assert_unavailable(&no_keystore());
+    }
+
+    #[test]
+    fn nothing_passes_the_guard() {
+        let closed = memory_keystore().guarded_by(|_| {});
+        assert!(closed.fetch_or_create_master_key().is_err());
+        let open = closed.clone().guarded_by(|call| call());
+        let created = open.fetch_or_create_master_key().unwrap();
+        let found = open.fetch_master_key().unwrap();
+        assert_eq!(found.0.expose(), created.0.expose());
+        assert_unavailable(&closed);
     }
 
     #[test]
