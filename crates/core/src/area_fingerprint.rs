@@ -30,6 +30,12 @@ impl AreaFingerprint {
         }
         hasher.finalize().into()
     }
+
+    /// Takes in a file that nobody can read right now. `nonce` is another one
+    /// whenever the file is saved.
+    pub fn include_file(fingerprint: &[u8; 32], nonce: &[u8]) -> [u8; 32] {
+        Sha256::digest([fingerprint, nonce].concat()).into()
+    }
 }
 
 fn add_entry(hasher: &mut Sha256, document: &AutoCommit, map: &ObjId, key: &str) {
@@ -123,5 +129,15 @@ mod tests {
             AreaFingerprint::calculate(&inside),
             AreaFingerprint::calculate(&family())
         );
+    }
+
+    #[test]
+    fn a_file_counts_as_changed_once_it_is_saved_again() {
+        let include = AreaFingerprint::include_file;
+        let saved = include(&[1; 32], &[2; 24]);
+        assert_eq!(saved, include(&[1; 32], &[2; 24]));
+        assert_ne!(saved, include(&[1; 32], &[3; 24]));
+        assert_ne!(saved, include(&[2; 32], &[2; 24]));
+        assert_ne!(saved, [1; 32]);
     }
 }

@@ -6,8 +6,8 @@ use automerge::{
 
 use crate::{
     area_schema as schema,
-    device_log::SignedSeal,
-    document_fields::{child, delete, map_in, number, put, text, values},
+    device_log::{LogSheet, SignedSeal},
+    document_fields::{child, delete, map_in, number, put, scalar, text, values},
     household::{
         Area, AreaDocument, AreaId, DeviceId, Household, HouseholdId, Member, MemberId,
         RESTORED_PERSON_NAME, SheetId, SignedKeyUpdate, Timestamp,
@@ -216,6 +216,35 @@ impl HouseholdDocumentMapper {
                 })
             })
             .collect()
+    }
+
+    /// Writes the public part of the sheet for the private area into that
+    /// area, where only the devices of its person read it. As one value, so
+    /// that two sheets confirmed at once are never mixed.
+    pub fn write_personal_sheet(mut area: AreaDocument, sheet: &LogSheet) -> AreaDocument {
+        let value = [
+            sheet.sheet_id.to_bytes().as_slice(),
+            &sheet.salt,
+            &sheet.proof_public_key,
+            &sheet.sealing_public_key,
+        ]
+        .concat();
+        put(&mut area.document, &ROOT, schema::PERSONAL_SHEET, value);
+        area
+    }
+
+    pub fn read_personal_sheet(area: &AreaDocument) -> Option<LogSheet> {
+        let value = scalar(&area.document, &ROOT, schema::PERSONAL_SHEET)?;
+        let value = value.into_bytes().ok()?;
+        let (sheet_id, keys) = value.split_first_chunk()?;
+        let (salt, keys) = keys.split_first_chunk()?;
+        let (proof_public_key, sealing_public_key) = keys.split_first_chunk()?;
+        Some(LogSheet {
+            sheet_id: SheetId::from_bytes(*sheet_id),
+            salt: *salt,
+            proof_public_key: *proof_public_key,
+            sealing_public_key: sealing_public_key.try_into().ok()?,
+        })
     }
 
     /// Forgets which private areas the member has: nobody can open them again.
@@ -809,5 +838,29 @@ mod tests {
         let area = HouseholdDocumentMapper::write_area(area, &of_partner);
         let area = HouseholdDocumentMapper::remove_areas(area, ids().member_id);
         assert_eq!(household_in(&area.document).unwrap().areas, [of_partner]);
+    }
+
+    #[test]
+    fn a_personal_sheet_is_read_as_it_was_written() {
+        let area = founding_documents().remove(1);
+        let read = HouseholdDocumentMapper::read_personal_sheet;
+        assert_eq!(read(&area), None);
+        let sheet = |number| LogSheet {
+            sheet_id: SheetId::from_bytes([number; 16]),
+            salt: [number + 1; 32],
+            proof_public_key: [number + 2; 32],
+            sealing_public_key: [number + 3; 32],
+        };
+        let area = HouseholdDocumentMapper::write_personal_sheet(area, &sheet(1));
+        assert_eq!(read(&area), Some(sheet(1)));
+        let mut area = HouseholdDocumentMapper::write_personal_sheet(area, &sheet(5));
+        assert_eq!(read(&area), Some(sheet(5)), "the newer one counts");
+        for length in [0, 16, 48, 80, 111, 113] {
+            let value = vec![1; length];
+            put(&mut area.document, &ROOT, schema::PERSONAL_SHEET, value);
+            assert_eq!(read(&area), None, "{length}");
+        }
+        put(&mut area.document, &ROOT, schema::PERSONAL_SHEET, "text");
+        assert_eq!(read(&area), None);
     }
 }
