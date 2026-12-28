@@ -727,7 +727,7 @@ mod tests {
             thread::spawn(move || action(&session))
         };
         let first = start(Session::forget_private_area);
-        hears.recv().unwrap();
+        hears.recv_timeout(Duration::from_secs(10)).unwrap();
         let others = [
             start(Session::forget_private_area),
             start(Session::close_private_area_again),
