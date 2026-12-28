@@ -29,6 +29,19 @@
   let busy = $state(false);
   let removalTarget = $state<string | null>(null);
   let disputed = $state<DisputedRemoval[]>([]);
+  // Only the latest list is shown, however long an earlier call takes.
+  let latestList = 0;
+
+  function showList(list: DeviceSummary[]) {
+    latestList += 1;
+    devices = list;
+  }
+
+  async function refreshDevices() {
+    const asked = ++latestList;
+    const shown = await showDevices();
+    if (asked === latestList) devices = shown;
+  }
 
   function cancelRemoval() {
     removalTarget = null;
@@ -51,7 +64,7 @@
       if (joinRequest.waiting?.invitation_id !== created.invitation_id) {
         joinRequest.waiting = null;
       }
-      devices = await showDevices();
+      await refreshDevices();
       if (devices.some(({ device_id }) => device_id === addedId)) {
         notice = "deviceAddedBefore";
       }
@@ -67,11 +80,11 @@
     try {
       const outcome = await removeDevices(deviceIds);
       if (outcome.kind === "Removed") {
-        devices = outcome.value;
+        showList(outcome.value);
         cancelRemoval();
         notice = deviceIds.length > 1 ? "devicesRemoved" : "deviceRemoved";
       } else {
-        devices = await showDevices();
+        await refreshDevices();
         removalTarget = null;
         notice = "deviceRemovalUnavailable";
       }
@@ -85,11 +98,7 @@
   function showDecided(decided: DisputedRemoval[]) {
     disputed = decided;
     notice = "answerSaved";
-    refreshDevices();
-  }
-
-  function refreshDevices() {
-    void showDevices().then((shown) => (devices = shown));
+    void refreshDevices();
   }
 
   const isCurrent = (asked: JoinRequestSummary) =>
@@ -102,7 +111,7 @@
       personName = "";
       notice = result;
     }
-    if (result === "requestOutdated") refreshDevices();
+    if (result === "requestOutdated") void refreshDevices();
   }
 
   function showAdded(
@@ -111,17 +120,17 @@
     asked: JoinRequestSummary,
   ) {
     if (!isCurrent(asked)) {
-      refreshDevices();
+      void refreshDevices();
       return;
     }
     addedId = added.device_id;
     addedName = asked.device_name;
-    devices = added.devices;
+    showList(added.devices);
     finishInvitation(result, asked);
   }
 
   $effect(() => {
-    refreshDevices();
+    void refreshDevices();
     void showDisputedRemovals().then((shown) => (disputed = shown));
   });
 </script>

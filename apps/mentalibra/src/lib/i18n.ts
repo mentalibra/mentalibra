@@ -649,7 +649,7 @@ export const messages = {
     deviceRemovalFailed: "The device removal could not be saved.",
     deviceAdded: "“{device}” is in.",
     deviceAddedUnheard:
-      "“{device}” is in the list, but it did not hear the answer. If it does not show your household, remove it here and invite it again.",
+      "“{device}” is in the list, but it did not confirm the answer. If it does not show your household, remove it here and invite it again.",
     deviceAddedBefore:
       "“{device}” is in the list already. If it did not work there, remove it here first.",
     requestExpired:
@@ -658,6 +658,8 @@ export const messages = {
       "This request does not wait any more. Nobody was let in just now. Create a new invitation if the device is not in the list.",
     deviceTurnedAway:
       "The device was turned away. Its invitation is no longer valid.",
+    rejectionFailed:
+      "The other device could not be turned away. Please try again.",
     deviceNotSaved:
       "The device could not be saved, so it was turned away. Check the free storage and create a new invitation.",
     deviceNotAllowed:
@@ -1501,7 +1503,7 @@ export const messages = {
       "Das Entfernen des Geräts konnte nicht gespeichert werden.",
     deviceAdded: "„{device}“ ist dabei.",
     deviceAddedUnheard:
-      "„{device}“ steht in der Liste, hat die Antwort aber nicht bekommen. Zeigt es euren Haushalt nicht an, entferne es hier und lade es neu ein.",
+      "„{device}“ steht in der Liste, hat die Antwort aber nicht bestätigt. Zeigt es euren Haushalt nicht an, entferne es hier und lade es neu ein.",
     deviceAddedBefore:
       "„{device}“ steht schon in der Liste. Hat es dort nicht geklappt, entferne es hier zuerst.",
     requestExpired:
@@ -1510,6 +1512,8 @@ export const messages = {
       "Diese Anfrage wartet nicht mehr. Eben wurde niemand aufgenommen. Steht das Gerät nicht in der Liste, erstelle eine neue Einladung.",
     deviceTurnedAway:
       "Das Gerät wurde abgelehnt. Seine Einladung gilt nicht mehr.",
+    rejectionFailed:
+      "Das andere Gerät ließ sich nicht ablehnen. Bitte versuche es noch einmal.",
     deviceNotSaved:
       "Das Gerät ließ sich nicht speichern und wurde deshalb abgelehnt. Prüfe den freien Speicherplatz und erstelle eine neue Einladung.",
     deviceNotAllowed:

@@ -42,6 +42,7 @@
   let pinNeeded = $state(false);
   let busy = $state(false);
   let isExpired = $state(false);
+  let isRejectionFailed = $state(false);
   let isDecided = false;
 
   const question = $derived(
@@ -96,10 +97,17 @@
   async function reject(done: () => void) {
     if (busy) return;
     busy = true;
+    isRejectionFailed = false;
     try {
       await rejectJoin(asked.request_id);
     } catch {
-      // The invitation ends by itself when its time is up.
+      // An invitation whose time is up ends by itself.
+      if (!isExpired) {
+        isRejectionFailed = true;
+        return;
+      }
+    } finally {
+      busy = false;
     }
     finish();
     done();
@@ -150,6 +158,9 @@
         {t(locale, "letIn")}
       </button>
     </form>
+  {/if}
+  {#if isRejectionFailed}
+    <p role="status">{t(locale, "rejectionFailed")}</p>
   {/if}
   <button
     class="quiet"
