@@ -1,11 +1,15 @@
 //! Founds a household that goes on with the content of a backup.
 
 use mentalibra_core::{
+    event_document_mapper::EventDocumentMapper,
+    feed_document_mapper::FeedDocumentMapper,
     household::{Area, AreaDocument, Member, MemberId, Timestamp},
     household_document_mapper::HouseholdDocumentMapper,
     household_replacement::HouseholdReplacement,
+    leftover_rules::LeftoverRules,
     log_identifiers::LogIdentifiers,
     member_replacement::MemberReplacement,
+    visibility::Visibility,
 };
 use mentalibra_store::keys::{AreaKey, DeviceKeys, NewHouseholdKeys};
 
@@ -70,7 +74,9 @@ impl RestoredHousehold {
                 area_id: private.area_id,
                 ..keys.personal_key
             });
-            MemberReplacement::replace(private.clone(), former, &member)
+            // The feeds are not in a backup.
+            let private = remove_fetched_events(private.clone());
+            MemberReplacement::replace(private, former, &member)
         });
         let founder = ApprovedDevice {
             member_id: member.member_id,
@@ -87,5 +93,87 @@ impl RestoredHousehold {
             documents,
             known_devices,
         })
+    }
+}
+
+/// What private feeds brought. It comes again once somebody subscribes to
+/// them again.
+fn remove_fetched_events(private: AreaDocument) -> AreaDocument {
+    let visibility = Visibility::Private;
+    let mut events = EventDocumentMapper::list(&private, visibility);
+    events.retain(|entry| LeftoverRules::is_without_feed_in_backup(&entry.event, visibility));
+    let private = events.into_iter().fold(private, |private, entry| {
+        EventDocumentMapper::remove(private, entry.event.event_id)
+    });
+    let applied = FeedDocumentMapper::list_applied(&private).into_iter();
+    applied.fold(private, FeedDocumentMapper::remove_applied_version)
+}
+
+#[cfg(test)]
+mod tests {
+    use mentalibra_core::{
+        event::{BusyReason, Event, EventSource, EventTime},
+        event_draft::{EventEntry, EventVisibility},
+        household::{EventId, FeedId},
+    };
+    use mentalibra_store::secret_provider::SecretProvider;
+    use mentalibra_sync::sync_peer_provider::test_data::loopback_peers;
+
+    use super::*;
+    use crate::sync_interactors::test_data::TestHome;
+
+    fn event(number: u8, source: EventSource) -> EventEntry {
+        let day = jiff::civil::date(2027, 1, 5);
+        EventEntry {
+            event: Event {
+                event_id: EventId::from_bytes([number; 16]),
+                source,
+                title: number.to_string(),
+                place: None,
+                time: EventTime::AllDay {
+                    first_day: day,
+                    last_day: day,
+                },
+                recurrence: None,
+                excluded_days: [].into(),
+                series: None,
+                person_ids: [].into(),
+                busy_id: None,
+                busy_reason: BusyReason::BusyOnly,
+                created_at: Timestamp { unix_millis: 0 },
+                trashed_at: None,
+            },
+            visibility: EventVisibility::Private,
+        }
+    }
+
+    /// Nobody could delete them: the feed is in no backup.
+    #[test]
+    fn events_of_private_feeds_do_not_come_back() {
+        let home = TestHome::founded(loopback_peers(1).remove(0));
+        let (family, private) = home.open_areas();
+        let feed_id = FeedId::from_bytes([5; 16]);
+        let own = event(1, EventSource::Mentalibra);
+        let private = [event(2, EventSource::Feed(feed_id)), own.clone()]
+            .iter()
+            .fold(private.document, EventDocumentMapper::write);
+        let private = FeedDocumentMapper::write_applied_version(private, feed_id, "v1");
+        let former = HouseholdDocumentMapper::find_private_owner(&private).unwrap();
+        let founded = RestoredHousehold::found(
+            &family.document,
+            Some(&private),
+            former,
+            "Laptop",
+            SecretProvider::draw_new_household_keys(),
+            Timestamp { unix_millis: 0 },
+        );
+        let documents = founded.unwrap().documents;
+        let mut documents = documents.iter();
+        let restored = documents
+            .find(|area| area.area_id == private.area_id)
+            .unwrap();
+        let events = EventDocumentMapper::list(restored, Visibility::Private);
+        assert_eq!(events, [own]);
+        assert_eq!(FeedDocumentMapper::list_applied(restored), [].into());
     }
 }
