@@ -3,19 +3,22 @@
 use std::{cmp::Reverse, iter};
 
 use mentalibra_core::{
+    follow_up::PrivateFollowUps,
     hand_over::{HandOver, HandOverStep},
     household::{MemberId, ResponsibilityId},
     local_time::LocalTime,
     offer_rules::OfferRules,
+    offer_wait::OfferWait,
+    relief_rules::ReliefRules,
     responsibility::{OwnerPart, PartOwner, Responsibility, ResponsibilityOffer},
     task_occurrence::TaskOccurrence,
 };
 
 use crate::{
     dialog::{
-        HandOverChoice, OfferKind, OfferSummary, PartOwnerName, PersonName, ResponsibilityDetails,
-        ResponsibilityFilter, ResponsibilityGroup, ResponsibilityGroupKind, ResponsibilityRow,
-        TaskFilter,
+        HandOverChoice, OfferKind, OfferSummary, PartOwnerName, PersonName, ReliefChoice,
+        ReliefSummary, ResponsibilityDetails, ResponsibilityFilter, ResponsibilityGroup,
+        ResponsibilityGroupKind, ResponsibilityRow, TaskFilter,
     },
     hand_over_mapping::shorten_note,
     list_draft_mapping::shorten,
@@ -35,6 +38,7 @@ impl ResponsibilityOverview {
         mut responsibilities: Vec<Responsibility>,
         occurrences: &[TaskOccurrence],
         names: MemberNames<'_>,
+        local_time: &LocalTime,
     ) -> Vec<ResponsibilityGroup> {
         let is_trash = filter == ResponsibilityFilter::Trash;
         responsibilities.retain(|one| one.trashed_at.is_some() == is_trash);
@@ -42,7 +46,7 @@ impl ResponsibilityOverview {
         let create_group = |(kind, owns): (_, Owns)| {
             let rows = responsibilities.iter().filter(|one| owns.matches(one));
             let rows: Vec<_> = rows
-                .map(|one| create_row(one, occurrences, names))
+                .map(|one| create_row(one, occurrences, names, local_time))
                 .collect();
             (!rows.is_empty()).then_some(ResponsibilityGroup { kind, rows })
         };
@@ -77,6 +81,7 @@ impl ResponsibilityOverview {
         mut responsibilities: Vec<Responsibility>,
         occurrences: &[TaskOccurrence],
         names: MemberNames<'_>,
+        local_time: &LocalTime,
     ) -> Vec<ResponsibilityRow> {
         sort(&mut responsibilities);
         let needs_me = |row: &ResponsibilityRow| {
@@ -86,23 +91,26 @@ impl ResponsibilityOverview {
             })
         };
         let rows = responsibilities.iter();
-        let rows = rows.map(|one| create_row(one, occurrences, names));
+        let rows = rows.map(|one| create_row(one, occurrences, names, local_time));
         rows.filter(needs_me).collect()
     }
 
+    /// `private` is missing if this device cannot keep an agreement.
     pub fn describe(
         responsibility: &Responsibility,
         occurrences: &[TaskOccurrence],
+        private: Option<&PrivateFollowUps>,
         names: MemberNames<'_>,
         local_time: &LocalTime,
     ) -> ResponsibilityDetails {
         let tasks = list_open(responsibility.responsibility_id, occurrences);
         let tasks = tasks.cloned().collect();
         ResponsibilityDetails {
-            row: create_row(responsibility, occurrences, names),
+            row: create_row(responsibility, occurrences, names, local_time),
             draft: responsibility.into(),
             tasks: TaskOverview::build(TaskFilter::All, tasks, names, local_time),
             hand_overs: list_hand_overs(responsibility, names),
+            relief: private.and_then(|private| describe_relief(responsibility, private, names)),
         }
     }
 
@@ -170,6 +178,7 @@ fn create_row(
     responsibility: &Responsibility,
     occurrences: &[TaskOccurrence],
     names: MemberNames<'_>,
+    local_time: &LocalTime,
 ) -> ResponsibilityRow {
     let is_for = |person: &&PersonName| {
         let person_id = MemberId::parse(&person.person_id);
@@ -185,14 +194,19 @@ fn create_row(
         person_names: persons.map(|person| person.name.clone()).collect(),
         open_task_count: list_open(responsibility.responsibility_id, occurrences).count(),
         has_conflict: responsibility.has_conflict,
-        offer: current.and_then(|offer| summarize(offer, names)),
+        offer: current.and_then(|offer| summarize(responsibility, offer, names, local_time)),
         has_later_offer: has_later_offer(responsibility, current, names.membership.me),
     }
 }
 
 /// `None` if it is between others, or if I already said that I would rather
 /// not.
-fn summarize(offer: &ResponsibilityOffer, names: MemberNames<'_>) -> Option<OfferSummary> {
+fn summarize(
+    responsibility: &Responsibility,
+    offer: &ResponsibilityOffer,
+    names: MemberNames<'_>,
+    local_time: &LocalTime,
+) -> Option<OfferSummary> {
     let me = names.membership.me;
     let asked = OfferRules::find_asked_member(offer);
     let (kind, other) = if offer.proposed_by == me {
@@ -205,6 +219,8 @@ fn summarize(offer: &ResponsibilityOffer, names: MemberNames<'_>) -> Option<Offe
         (OfferKind::AskedOfMe, Some(offer.proposed_by))
     };
     let refusal = offer.declined.as_ref();
+    let days = responsibility.follow_up_days;
+    let ends = OfferWait::find_end(offer.offered_at, None, days, &local_time.time_zone);
     Some(OfferSummary {
         offer_id: offer.offer_id.to_string(),
         kind,
@@ -212,6 +228,7 @@ fn summarize(offer: &ResponsibilityOffer, names: MemberNames<'_>) -> Option<Offe
         other_name: other.and_then(|member_id| names.find_other(member_id)),
         note: shorten_note(&offer.note),
         refusal: refusal.map(|refusal| shorten_note(&refusal.note)),
+        is_unanswered: refusal.is_none() && ends <= local_time.now,
     })
 }
 
@@ -232,6 +249,36 @@ fn has_later_offer(
                 && offer.assignment_id == assignment_id
                 && offer.declined.is_none()
         })
+    })
+}
+
+/// `None` if I do not do it, or if there is nobody else.
+fn describe_relief(
+    responsibility: &Responsibility,
+    private: &PrivateFollowUps,
+    names: MemberNames<'_>,
+) -> Option<ReliefSummary> {
+    let can_agree = |member_id: &MemberId| {
+        ReliefRules::can_agree(responsibility, Some(*member_id), names.membership)
+    };
+    let others = names.list_others();
+    let others = others.filter(|(member_id, _)| can_agree(member_id));
+    let choices: Vec<_> = others
+        .map(|(member_id, name)| ReliefChoice {
+            member_id: member_id.to_string(),
+            name: name.to_owned(),
+        })
+        .collect();
+    let mut agreements = private.agreements.iter();
+    let agreement = agreements.find(|agreement| {
+        agreement.responsibility_id == responsibility.responsibility_id
+            && agreement.doing_id == responsibility.owners.doing_id
+    });
+    let member_id = agreement.and_then(|agreement| agreement.relief_member_id);
+    let member_id = member_id.filter(can_agree);
+    (!choices.is_empty()).then(|| ReliefSummary {
+        member_id: member_id.map(|member_id| member_id.to_string()),
+        choices,
     })
 }
 
@@ -370,8 +417,16 @@ mod tests {
         }
     }
 
+    const fn after(unix_millis: i64) -> LocalTime {
+        LocalTime {
+            now: Timestamp { unix_millis },
+            today: jiff::civil::date(1970, 1, 1),
+            time_zone: String::new(),
+        }
+    }
+
     fn row(responsibility: &Responsibility) -> ResponsibilityRow {
-        with_names(|names| create_row(responsibility, &[], names))
+        with_names(|names| create_row(responsibility, &[], names, &after(0)))
     }
 
     #[test]
@@ -383,8 +438,9 @@ mod tests {
             responsibility("Zoo", Member(ROBIN), Nobody),
         ];
         let active = ResponsibilityFilter::Active;
-        let groups =
-            with_names(|names| ResponsibilityOverview::build(active, responsibilities, &[], names));
+        let groups = with_names(|names| {
+            ResponsibilityOverview::build(active, responsibilities, &[], names, &after(0))
+        });
         let groups = groups.into_iter().map(|group| {
             let titles = group.rows.into_iter().map(|row| row.title);
             (group.kind, titles.collect::<Vec<_>>().join(", "))
@@ -415,7 +471,8 @@ mod tests {
             responsibility("Shoes", Mentalibra, Nobody),
         ];
         let trash = ResponsibilityFilter::Trash;
-        let groups = with_names(|names| ResponsibilityOverview::build(trash, all, &[], names));
+        let groups =
+            with_names(|names| ResponsibilityOverview::build(trash, all, &[], names, &after(0)));
         let titles = groups[0].rows.iter().map(|row| row.title.as_str());
         assert_eq!(titles.collect::<Vec<_>>(), ["Doctor", "Car"]);
         assert_eq!(groups.len(), 1);
@@ -458,9 +515,26 @@ mod tests {
                 other_name: Some("Alex".into()),
                 note: "n".repeat(500),
                 refusal: offer.declined.map(|refusal| refusal.note),
+                is_unanswered: false,
             });
             assert_eq!(row(&responsibility).offer, expected);
         }
+    }
+
+    #[test]
+    fn after_some_days_it_says_that_nobody_answered() {
+        const DAY: i64 = 24 * 60 * 60_000;
+        let is_unanswered = |offer, now| {
+            let responsibility = Responsibility {
+                offer: Some(offer),
+                ..responsibility("Car", Mentalibra, Member(ALEX))
+            };
+            let row = with_names(|names| create_row(&responsibility, &[], names, &after(now)));
+            row.offer.unwrap().is_unanswered
+        };
+        assert!(!is_unanswered(offer(1, ME, ME), 3 * DAY - 1));
+        assert!(is_unanswered(offer(1, ME, ME), 3 * DAY));
+        assert!(!is_unanswered(declined(offer(1, ME, ME)), 3 * DAY));
     }
 
     #[test]
@@ -476,7 +550,8 @@ mod tests {
             with_offer("Garden", declined(offer(4, ME, ME))),
             responsibility("Zoo", Mentalibra, Member(ALEX)),
         ];
-        let rows = with_names(|names| ResponsibilityOverview::list_offers(all, &[], names));
+        let rows =
+            with_names(|names| ResponsibilityOverview::list_offers(all, &[], names, &after(0)));
         let titles = rows.iter().map(|row| row.title.as_str());
         assert_eq!(titles.collect::<Vec<_>>(), ["Garden", "Shoes"]);
     }

@@ -52,8 +52,12 @@ impl TodayInteractors {
             persons: &persons,
             membership: &membership,
         };
-        let offers =
-            ResponsibilityOverview::list_offers(responsibilities, &items.occurrences, names);
+        let offers = ResponsibilityOverview::list_offers(
+            responsibilities,
+            &items.occurrences,
+            names,
+            &local_time,
+        );
         let feeds = self.feeds.list();
         TodayOverview::build(items, names, &feeds, offers, &local_time)
     }

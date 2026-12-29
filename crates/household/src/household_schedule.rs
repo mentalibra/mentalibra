@@ -3,6 +3,7 @@
 use mentalibra_core::{
     busy_block_document_mapper::BusyBlockDocumentMapper,
     calendar_entries::CalendarEntries,
+    follow_ups::FollowUps,
     household::{AreaDocument, MemberId},
     household_offers::HouseholdOffers,
     local_time::LocalTime,
@@ -18,8 +19,9 @@ use mentalibra_core::{
 
 use crate::{
     area_selection::AreaSelection, calendar_overview::CalendarOverview,
-    household_events::HouseholdEvents, household_responsibilities::HouseholdResponsibilities,
-    household_runs::HouseholdRuns, household_tasks::HouseholdTasks, session::OpenHousehold,
+    household_events::HouseholdEvents, household_follow_ups::HouseholdFollowUps,
+    household_responsibilities::HouseholdResponsibilities, household_runs::HouseholdRuns,
+    household_tasks::HouseholdTasks, session::OpenHousehold,
 };
 
 /// Lists tasks, events and routines from the areas it is given, so that it also
@@ -34,6 +36,8 @@ impl HouseholdSchedule {
         local_time: &LocalTime,
     ) -> ScheduledItems {
         let me = membership.me;
+        // Without a background area, nothing was put off or agreed on.
+        let private = HouseholdFollowUps::list_from(&open).unwrap_or_default();
         let areas = AreaSelection::list(open);
         let family = areas
             .iter()
@@ -50,6 +54,7 @@ impl HouseholdSchedule {
         ScheduledItems {
             routines: routines.collect(),
             offers: HouseholdOffers::list_asked(&responsibilities, &occurrences, membership),
+            follow_ups: FollowUps::list(&occurrences, membership, &private, local_time),
             occurrences,
             entries: CalendarEntries::list_between(
                 HouseholdEvents::list_from(&areas),

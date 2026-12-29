@@ -21,9 +21,10 @@ use tracing::warn;
 
 use crate::{
     alarm_provider::AlarmProvider, area_changes::AreaChanges, clock_provider::ClockProvider,
-    household_reminders::HouseholdReminders, notification_provider::NotificationProvider,
-    private_reminders::PrivateReminders, reminder_alarm::ReminderAlarm, session::Session,
-    sync_notices::SyncNotices, sync_queue::SyncQueue,
+    household_follow_ups::HouseholdFollowUps, household_reminders::HouseholdReminders,
+    notification_provider::NotificationProvider, private_reminders::PrivateReminders,
+    reminder_alarm::ReminderAlarm, session::Session, sync_notices::SyncNotices,
+    sync_queue::SyncQueue,
 };
 
 /// Sets the alarm and shows what is due when it rings. Needs no PIN: private
@@ -31,6 +32,7 @@ use crate::{
 #[derive(Debug)]
 pub struct ReminderInteractors {
     reminders: HouseholdReminders,
+    follow_ups: HouseholdFollowUps,
     store: ReminderStore,
     alarm: ReminderAlarm,
     notifications: Arc<dyn NotificationProvider>,
@@ -53,6 +55,7 @@ impl ReminderInteractors {
         let area_changes = AreaChanges::new(session.clone(), areas, sync_queue, notices);
         let private_reminders = PrivateReminders::new(store.clone());
         Self {
+            follow_ups: HouseholdFollowUps::new(area_changes.clone()),
             reminders: HouseholdReminders::new(session, area_changes, private_reminders),
             store,
             alarm: ReminderAlarm::new(alarms),
@@ -114,6 +117,23 @@ impl ReminderInteractors {
         }
         self.alarm.update(&sources, local_time);
         is_shown
+    }
+
+    /// Asks whoever I agreed on to relieve me of what has waited for long.
+    /// Returns whether anybody is asked now, and the others should hear of it.
+    ///
+    /// That does not depend on the alarm: whoever wants no reminders still
+    /// wants the help they agreed on.
+    pub fn ask_for_relief(&self) -> bool {
+        let Some(membership) = self.reminders.find_membership() else {
+            return false;
+        };
+        let local_time = ClockProvider::read_local_time();
+        let offered = self.follow_ups.offer_relief(&membership, &local_time);
+        offered.unwrap_or_else(|error| {
+            warn!("nobody was asked for relief: {error}");
+            false
+        })
     }
 
     /// Stops for good: this device belongs to no household any more.

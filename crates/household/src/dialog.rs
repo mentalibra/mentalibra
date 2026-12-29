@@ -192,6 +192,18 @@ pub struct TaskOfferSummary {
     pub is_urgent: bool,
     /// What they said to it. Only if they would rather not.
     pub refusal: Option<String>,
+    /// They have had enough time to answer.
+    pub is_unanswered: bool,
+}
+
+/// How putting off a task ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum PostponeTaskOutcome {
+    Saved,
+    /// It is no longer mine, or no longer open.
+    Missing,
+    /// This device can only keep it after the app PIN was entered once.
+    NotAvailable,
 }
 
 /// Which tasks the page shows.
@@ -449,6 +461,8 @@ pub struct TodaySummary {
     pub offers: Vec<ResponsibilityRow>,
     /// The same for single tasks.
     pub task_offers: Vec<TaskRow>,
+    /// Mine that have waited for long. Somebody could relieve me.
+    pub follow_ups: Vec<TaskRow>,
     pub events: Vec<CalendarRow>,
     /// Mine.
     pub due_today: Vec<TaskRow>,
@@ -1192,6 +1206,8 @@ pub struct OfferSummary {
     pub note: String,
     /// What they said to it. Only if they would rather not.
     pub refusal: Option<String>,
+    /// They have had enough time to answer.
+    pub is_unanswered: bool,
 }
 
 /// The responsibilities that match a filter, and what a new one needs.
@@ -1227,6 +1243,44 @@ pub struct ResponsibilityDetails {
     /// Those that are open.
     pub tasks: Vec<TaskRow>,
     pub hand_overs: Vec<HandOverChoice>,
+    /// Only if I do it, and if this device can keep the answer.
+    pub relief: Option<ReliefSummary>,
+}
+
+/// Whom Mentalibra may ask if I do not get round to something. Only my own
+/// devices know.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ReliefSummary {
+    /// Hexadecimal. Missing if nobody is to be asked.
+    pub member_id: Option<String>,
+    pub choices: Vec<ReliefChoice>,
+}
+
+/// Somebody who can be asked.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ReliefChoice {
+    /// Hexadecimal. The page hands it back.
+    pub member_id: String,
+    pub name: String,
+}
+
+/// Whom I want to be asked in my place.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ReliefInput {
+    /// Hexadecimal.
+    pub responsibility_id: String,
+    /// Hexadecimal. Missing if nobody is to be asked.
+    pub member_id: Option<String>,
+}
+
+/// How agreeing on that ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum AgreeOnReliefOutcome {
+    Saved,
+    /// I do not do it any more, or they do not belong to the household.
+    NotAllowed,
+    /// This device can only keep it after the app PIN was entered once.
+    NotAvailable,
 }
 
 /// How showing a responsibility ended.

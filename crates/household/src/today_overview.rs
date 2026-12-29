@@ -5,10 +5,12 @@ use mentalibra_core::{
     event::{CalendarEntry, CalendarSubject, DateRange},
     event_rules::EventRules,
     feed::Feed,
+    follow_up::{FollowUp, FollowUpKind},
     local_time::LocalTime,
     run::RoutineDay,
     run_rules::RunRules,
     scheduled_items::ScheduledItems,
+    task_occurrence::TaskOccurrence,
 };
 
 use crate::{
@@ -34,11 +36,14 @@ impl TodayOverview {
             occurrences,
             entries,
             routines,
+            follow_ups,
             is_private_area_open,
             ..
         } = items;
         let persons = names.persons;
         let task_offers = TaskOverview::list_offers(&occurrences, names, local_time);
+        let waiting = select_waiting(&follow_ups, &occurrences, local_time);
+        let follow_ups = TaskOverview::build(TaskFilter::Mine, waiting, names, local_time);
         let mine = TaskOverview::build(TaskFilter::Mine, occurrences.clone(), names, local_time);
         let all = TaskOverview::build(TaskFilter::All, occurrences, names, local_time);
         let (due_today, others): (Vec<_>, Vec<_>) = mine
@@ -61,22 +66,40 @@ impl TodayOverview {
             due_today,
             still_open: others
                 .into_iter()
-                .filter(|row| row.group == TaskGroup::StillOpen)
+                .filter(|row| row.group == TaskGroup::StillOpen && !has_task(&follow_ups, row))
                 .collect(),
             unassigned: all
                 .into_iter()
-                .filter(|row| is_unassigned(row) && !is_asked(&task_offers, row))
+                .filter(|row| is_unassigned(row) && !has_task(&task_offers, row))
                 .collect(),
             task_offers,
+            follow_ups,
             persons: persons.to_vec(),
             is_private_area_open,
         }
     }
 }
 
-/// Then it is there already, with the question.
-fn is_asked(offers: &[TaskRow], row: &TaskRow) -> bool {
-    offers.iter().any(|offer| offer.task_id == row.task_id)
+/// Then it is there already, with a question.
+fn has_task(asked: &[TaskRow], row: &TaskRow) -> bool {
+    asked.iter().any(|asked| asked.task_id == row.task_id)
+}
+
+/// The tasks that have waited so long that I am asked whether somebody should
+/// relieve me. The question stays until I react.
+fn select_waiting(
+    follow_ups: &[FollowUp],
+    occurrences: &[TaskOccurrence],
+    local_time: &LocalTime,
+) -> Vec<TaskOccurrence> {
+    let is_waiting = |occurrence: &&TaskOccurrence| {
+        follow_ups.iter().any(|step| {
+            step.task_id == occurrence.entry.task.task_id
+                && step.at <= local_time.now
+                && step.kind != FollowUpKind::RemindAgain
+        })
+    };
+    occurrences.iter().filter(is_waiting).cloned().collect()
 }
 
 /// Whoever left the household takes care of nothing any more.
@@ -289,6 +312,7 @@ mod tests {
         fixture.add_task("Some day too", false, None, Visibility::Shared);
         let expected = TodaySummary {
             task_offers: Vec::new(),
+            follow_ups: Vec::new(),
             routines: Vec::new(),
             offers: Vec::new(),
             date: TODAY,
@@ -490,6 +514,7 @@ mod tests {
         let items = fixture.list(TODAY);
         let sources = ReminderSources {
             offers: Vec::new(),
+            follow_ups: Vec::new(),
             routines: Vec::new(),
             reminding_feeds: std::collections::BTreeSet::new(),
             me: fixture.me(),

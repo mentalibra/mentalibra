@@ -10,6 +10,8 @@ use mentalibra_core::{
     hand_over::HandOverStep,
     household::MemberId,
     local_time::LocalTime,
+    offer_wait::OfferWait,
+    responsibility::USUAL_FOLLOW_UP_DAYS,
     task_draft::{AssignmentScope, TaskAssignment},
     task_occurrence::TaskOccurrence,
     task_offer_rules::TaskOfferRules,
@@ -55,7 +57,7 @@ impl TaskOverview {
         });
         occurrences
             .iter()
-            .map(|occurrence| create_row(occurrence, &names, local_time.today))
+            .map(|occurrence| create_row(occurrence, &names, local_time))
             .collect()
     }
 
@@ -131,7 +133,7 @@ fn list_done(
                 }),
                 offer: None,
                 choices: Vec::new(),
-                ..create_row(occurrence, names, local_time.today)
+                ..create_row(occurrence, names, local_time)
             };
             (done.at, row)
         })
@@ -163,7 +165,7 @@ fn matches(filter: TaskFilter, occurrence: &TaskOccurrence, me: MemberId) -> boo
 }
 
 /// Nobody is named who does not belong to the household any more.
-fn create_row(occurrence: &TaskOccurrence, names: &Names<'_>, today: Date) -> TaskRow {
+fn create_row(occurrence: &TaskOccurrence, names: &Names<'_>, local_time: &LocalTime) -> TaskRow {
     let TaskOccurrence { entry, due, .. } = occurrence;
     let task = &entry.task;
     let assignee = occurrence.assignee.and_then(|id| find_person(names, id));
@@ -173,7 +175,7 @@ fn create_row(occurrence: &TaskOccurrence, names: &Names<'_>, today: Date) -> Ta
         number: occurrence.number,
         title: task.title.clone(),
         is_private: entry.visibility == Visibility::Private,
-        group: choose_group(due.map(|due| due.date), today),
+        group: choose_group(due.map(|due| due.date), local_time.today),
         date: due.map(|due| due.date),
         time: due.and_then(|due| due.time),
         assignee: occurrence.assignee.map(|assignee| assignee.to_string()),
@@ -190,14 +192,18 @@ fn create_row(occurrence: &TaskOccurrence, names: &Names<'_>, today: Date) -> Ta
         has_unreadable_due: entry.has_unreadable_due,
         completion: None,
         list: None,
-        offer: summarize(occurrence, names.members),
+        offer: summarize(occurrence, names.members, local_time),
         choices: list_choices(occurrence, names.members),
     }
 }
 
 /// `None` if it is between others, or if I already said that I would rather
 /// not.
-fn summarize(occurrence: &TaskOccurrence, names: MemberNames<'_>) -> Option<TaskOfferSummary> {
+fn summarize(
+    occurrence: &TaskOccurrence,
+    names: MemberNames<'_>,
+    local_time: &LocalTime,
+) -> Option<TaskOfferSummary> {
     let me = names.membership.me;
     let offer = TaskOfferRules::find_current(occurrence, names.membership)?;
     let asked = TaskOfferRules::find_asked_member(offer);
@@ -209,6 +215,10 @@ fn summarize(occurrence: &TaskOccurrence, names: MemberNames<'_>) -> Option<Task
         _ => return None,
     };
     let refusal = offer.declined.as_ref();
+    let responsibility = occurrence.entry.responsibility.as_ref();
+    let days = responsibility.map_or(USUAL_FOLLOW_UP_DAYS, |one| one.follow_up_days);
+    let (asked_at, due) = (offer.offered_at, occurrence.due);
+    let ends = OfferWait::find_end(asked_at, due, days, &local_time.time_zone);
     Some(TaskOfferSummary {
         offer_id: offer.offer_id.to_string(),
         kind,
@@ -217,6 +227,7 @@ fn summarize(occurrence: &TaskOccurrence, names: MemberNames<'_>) -> Option<Task
         note: shorten_note(&offer.note),
         is_urgent: offer.is_urgent,
         refusal: refusal.map(|refusal| shorten_note(&refusal.note)),
+        is_unanswered: is_open && ends <= local_time.now,
     })
 }
 
@@ -681,6 +692,26 @@ mod tests {
             declined: Some(refusal),
             ..offer
         }
+    }
+
+    #[test]
+    fn after_some_days_it_says_that_nobody_answered() {
+        let is_unanswered = |offer, days: i64| {
+            let local_time = LocalTime {
+                now: Timestamp {
+                    unix_millis: 1 + days * 24 * 60 * 60_000,
+                },
+                today: TODAY,
+                time_zone: "UTC".into(),
+            };
+            let tasks = vec![with_offer(Some(ALEX), offer)];
+            let mut rows = show(TaskFilter::All, tasks, &persons(), &local_time);
+            rows.remove(0).offer.unwrap().is_unanswered
+        };
+        let gives = offer(ALEX, Some(ALEX), ROBIN);
+        assert!(!is_unanswered(gives.clone(), 2));
+        assert!(is_unanswered(gives.clone(), 3));
+        assert!(!is_unanswered(declined(gives), 3));
     }
 
     #[test]

@@ -38,6 +38,7 @@ pub mod household_backup;
 pub mod household_devices;
 pub mod household_events;
 pub mod household_feeds;
+pub mod household_follow_ups;
 pub mod household_interactors;
 pub mod household_invitation_codec;
 pub mod household_invitation_factory;

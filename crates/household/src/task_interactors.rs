@@ -6,19 +6,22 @@ use mentalibra_core::{
     due_factory::DueFactory,
     hand_over::HandOverStep,
     household::{OfferId, TaskId},
+    local_time::LocalTime,
     membership::Membership,
     responsibility::Refusal,
     task::Task,
-    task_assignees::TaskAssignees,
     task_completions::TaskCompletions,
     task_draft::{
         EditProblem, EditStep, TaskAssignment, TaskDraft, TaskEdit, TaskEntry, TaskProblem,
     },
+    task_entries::TaskEntries,
     task_factory::TaskFactory,
     task_occurrence::TaskOccurrence,
     task_occurrences::TaskOccurrences,
     task_offer::TaskOffer,
+    task_offer_factory::TaskOfferFactory,
     task_offer_rules::TaskOfferRules,
+    task_pause_factory::TaskPauseFactory,
     task_rules::TaskRules,
     task_update::TaskUpdate,
     visibility::Visibility,
@@ -33,10 +36,11 @@ use crate::{
     area_changes::AreaChanges,
     clock_provider::ClockProvider,
     dialog::{
-        AssignTaskOutcome, AssignmentInput, OccurrenceKey, TaskEditInput, TaskFilter, TaskInput,
-        TaskOfferAnswerInput, TaskOfferKey, TasksSummary,
+        AssignTaskOutcome, AssignmentInput, OccurrenceKey, PostponeTaskOutcome, TaskEditInput,
+        TaskFilter, TaskInput, TaskOfferAnswerInput, TaskOfferKey, TasksSummary,
     },
     hand_over_mapping::shorten_note,
+    household_follow_ups::HouseholdFollowUps,
     household_lists::HouseholdLists,
     household_persons::HouseholdPersons,
     household_tasks::{ChangeTaskOutcome, EditTaskOutcome, HouseholdTasks, SaveTaskOutcome},
@@ -70,6 +74,7 @@ pub struct TaskInteractors {
     persons: HouseholdPersons,
     tasks: HouseholdTasks,
     lists: HouseholdLists,
+    follow_ups: HouseholdFollowUps,
 }
 
 impl TaskInteractors {
@@ -85,7 +90,8 @@ impl TaskInteractors {
         Self {
             persons: HouseholdPersons::new(session.clone(), area_changes.clone()),
             tasks: HouseholdTasks::new(session.clone(), area_changes.clone()),
-            lists: HouseholdLists::new(session.clone(), area_changes),
+            lists: HouseholdLists::new(session.clone(), area_changes.clone()),
+            follow_ups: HouseholdFollowUps::new(area_changes),
             session,
         }
     }
@@ -244,28 +250,16 @@ impl TaskInteractors {
                     HandOverStep::AtOnce => {
                         TaskUpdate::assign(occurrence.entry, &assignment, ids.assignment_id)
                     }
-                    HandOverStep::NeedsAnswer { from, to } => {
+                    step @ HandOverStep::NeedsAnswer { .. } => {
                         assigned = AssignTaskOutcome::Offered;
-                        let TaskAssignment {
-                            number,
-                            scope,
-                            note,
-                            is_urgent,
-                            ..
-                        } = assignment;
-                        let offer = TaskOffer {
-                            offer_id: ids.offer_id,
-                            assignment_id: TaskAssignees::find_assignment_id(&occurrence, scope),
-                            number,
-                            scope,
-                            from,
-                            to,
-                            proposed_by: membership.me,
-                            note,
-                            is_urgent,
-                            offered_at: local_time.now,
-                            declined: None,
-                        };
+                        let offer = TaskOfferFactory::create(
+                            &occurrence,
+                            &assignment,
+                            step,
+                            membership.me,
+                            ids.offer_id,
+                            local_time.now,
+                        )?;
                         TaskUpdate::offer(occurrence.entry.task, offer)
                     }
                 },
@@ -303,8 +297,46 @@ impl TaskInteractors {
         })
     }
 
-    /// Takes back my own offer, or puts it away after somebody declined.
+    /// Leaves an open task of mine alone for as long as its responsibility
+    /// says. Nobody else sees that.
+    ///
+    /// # Panics
+    /// If the household is locked.
+    pub fn postpone_task(&self, key: &OccurrenceKey) -> Result<PostponeTaskOutcome, SaveError> {
+        let local_time = ClockProvider::read_local_time();
+        let pause = self.find_waiting(key, &local_time).and_then(|occurrence| {
+            let days = occurrence.entry.responsibility.as_ref()?.follow_up_days;
+            TaskPauseFactory::create(&occurrence, days, local_time.today)
+        });
+        let Some(pause) = pause else {
+            return Ok(PostponeTaskOutcome::Missing);
+        };
+        Ok(if self.follow_ups.save_pause(&pause)? {
+            PostponeTaskOutcome::Saved
+        } else {
+            PostponeTaskOutcome::NotAvailable
+        })
+    }
+
+    /// An open task of mine that I would be asked about again.
+    fn find_waiting(&self, key: &OccurrenceKey, local_time: &LocalTime) -> Option<TaskOccurrence> {
+        let task_id = TaskId::parse(&key.task_id)?;
+        let entry = TaskEntries::find(self.tasks.list(), task_id)?;
+        let occurrence = TaskOccurrences::find(entry, local_time);
+        TaskRules::can_postpone(&occurrence, key.number, self.persons.find_own())
+            .then_some(occurrence)
+    }
+
+    /// Takes back my own offer, or puts it away after somebody declined. From
+    /// then on, it counts anew how long the task has been waiting.
     pub fn withdraw_task_offer(&self, key: &TaskOfferKey) -> Result<ChangeTaskOutcome, SaveError> {
+        // First, so that nobody is asked again in between.
+        let local_time = ClockProvider::read_local_time();
+        let waiting = self.find_waiting(&key.key, &local_time);
+        let begin_anew = |it| TaskPauseFactory::create(&it, 0, local_time.today);
+        if let Some(pause) = waiting.and_then(begin_anew) {
+            self.follow_ups.save_pause(&pause)?;
+        }
         self.change_offer(key, TaskOfferRules::find_own, |entry, _| {
             TaskUpdate::withdraw(entry.task)
         })
