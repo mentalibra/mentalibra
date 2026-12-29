@@ -10,6 +10,7 @@ export type FramedPageName =
   | Tab
   | "more"
   | "routines"
+  | "weekPlan"
   | "settings"
   | "household"
   | "private"
@@ -29,6 +30,7 @@ const before: Record<FramedPageName, FramedPageName | null> = {
   lists: "today",
   more: "today",
   routines: "more",
+  weekPlan: "more",
   settings: "more",
   household: "more",
   private: "more",

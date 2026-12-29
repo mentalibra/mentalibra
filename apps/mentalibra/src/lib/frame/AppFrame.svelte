@@ -214,5 +214,12 @@
     .actions {
       display: none;
     }
+
+    /* The whole width of the paper. */
+    .frame,
+    .content {
+      max-width: none;
+      padding: 0;
+    }
   }
 </style>

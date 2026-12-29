@@ -9,6 +9,7 @@ const framed: Record<FramedPageName, true> = {
   lists: true,
   more: true,
   routines: true,
+  weekPlan: true,
   settings: true,
   household: true,
   private: true,

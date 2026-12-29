@@ -16,6 +16,7 @@
   let canBeWoken = $state(false);
   const entries = $derived<[FramedPageName, MessageKey][]>([
     ["routines", "routinesTitle"],
+    ["weekPlan", "weekPlanTitle"],
     ["household", "householdTitle"],
     ["pairing", "devicesTitle"],
     ["private", "privateTitle"],

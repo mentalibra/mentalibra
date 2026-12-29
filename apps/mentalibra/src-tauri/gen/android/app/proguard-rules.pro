@@ -38,3 +38,6 @@
 -keep class org.mentalibra.app.Wake {
     *;
 }
+-keepclassmembers class org.mentalibra.app.MainActivity {
+    boolean printPage(android.webkit.WebView, java.lang.String);
+}

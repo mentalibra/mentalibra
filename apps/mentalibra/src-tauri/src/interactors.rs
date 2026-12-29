@@ -28,6 +28,7 @@ use mentalibra_household::{
     today_interactors::TodayInteractors,
     vault_interactors::VaultInteractors,
     wake_interactors::WakeInteractors,
+    week_plan_interactors::WeekPlanInteractors,
 };
 use mentalibra_sync::rendezvous_provider::RendezvousProvider;
 use tauri::{AppHandle, Manager};
@@ -54,6 +55,7 @@ pub struct Interactors {
     pub feeds: FeedInteractors,
     pub lists: ListInteractors,
     pub routines: RoutineInteractors,
+    pub week_plan: WeekPlanInteractors,
     pub runs: RunInteractors,
     pub tasks: TaskInteractors,
     pub today: TodayInteractors,
@@ -131,6 +133,12 @@ impl Interactors {
                 household.notices.clone(),
             ),
             routines: RoutineInteractors::new(
+                &folder,
+                household.session.clone(),
+                household.sync_queue.clone(),
+                household.notices.clone(),
+            ),
+            week_plan: WeekPlanInteractors::new(
                 &folder,
                 household.session.clone(),
                 household.sync_queue.clone(),

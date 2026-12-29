@@ -33,6 +33,7 @@
   import ListsPage from "#lib/lists/ListsPage.svelte";
   import type { ListKey } from "#lib/lists/lists.ts";
   import RoutinesPage from "#lib/routines/RoutinesPage.svelte";
+  import WeekPlanPage from "#lib/weekplan/WeekPlanPage.svelte";
   import BackgroundPage from "#lib/settings/BackgroundPage.svelte";
   import { onWindowHidden, tellAboutTray } from "#lib/settings/autostart.ts";
   import { onReminderOpened } from "#lib/settings/settings.ts";
@@ -209,6 +210,8 @@
       <MorePage onopen={openFramed} />
     {:else if page.name === "routines"}
       <RoutinesPage household={page.household} />
+    {:else if page.name === "weekPlan"}
+      <WeekPlanPage household={page.household} />
     {:else if page.name === "settings"}
       <SettingsPage />
     {:else if page.name === "feeds"}
