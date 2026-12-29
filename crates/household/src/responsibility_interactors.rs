@@ -426,6 +426,7 @@ mod tests {
 
         fn add_task(&self, title: &str, responsibility_id: &str) {
             let input = TaskInput {
+                next_steps: Vec::new(),
                 notes: String::new(),
                 title: title.into(),
                 visibility: Visibility::Shared,

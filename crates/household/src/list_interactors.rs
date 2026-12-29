@@ -38,6 +38,7 @@ use crate::{
     session::Session,
     sync_notices::SyncNotices,
     sync_queue::SyncQueue,
+    task_interactors::name_steps,
 };
 
 /// Occurrences of a task are counted from 1.
@@ -210,13 +211,14 @@ impl ListInteractors {
         input: TaskInput,
     ) -> Result<TurnIntoTaskOutcome, SaveError> {
         let visibility = visibility_of(key.is_private);
-        let draft = TaskDraft {
+        let mut draft = TaskDraft {
             visibility,
             ..input.into()
         };
         if let Err(problem) = TaskRules::check(&draft) {
             return Ok(TurnIntoTaskOutcome::Invalid(problem));
         }
+        draft.next_steps = name_steps(&[], draft.next_steps);
         let local_time = ClockProvider::read_local_time();
         let due = draft.due.as_ref();
         let due = due.map(|due| DueFactory::create(due, FIRST, &local_time));
@@ -339,6 +341,7 @@ mod tests {
 
     fn task(title: &str) -> TaskInput {
         TaskInput {
+            next_steps: Vec::new(),
             notes: String::new(),
             title: title.into(),
             // The entry says who may see it, not this.

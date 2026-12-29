@@ -1,0 +1,155 @@
+//! The stored form of what follows once a task is done.
+
+use std::num::NonZeroU16;
+
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    event_time_codec::{from_json, to_json},
+    household::NextStepId,
+    next_step::{NextStep, TaskTemplate},
+    next_step_rules::NextStepRules,
+};
+
+/// Far more than the steps need. Another device can write anything.
+const MOST_BYTES: usize = 100_000;
+
+/// Writes the steps as one JSON text: those of two devices must not come
+/// together.
+#[derive(Debug)]
+pub(crate) struct NextStepCodec;
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "snake_case")]
+pub(crate) enum StoredStep {
+    CreateTask(StoredTemplate),
+    EndSeries,
+    EndGroup,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct StoredTemplate {
+    id: String,
+    title: String,
+    after_days: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    every_days: Option<NonZeroU16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ends_after_days: Option<u16>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    next: Vec<StoredStep>,
+}
+
+impl NextStepCodec {
+    pub fn encode(steps: &[NextStep]) -> String {
+        to_json(&to_stored(steps))
+    }
+
+    /// `None` if a part of it is broken, unknown or more than the rules allow:
+    /// half of it would lead somewhere else.
+    pub fn decode(text: &str) -> Option<Vec<NextStep>> {
+        if text.len() > MOST_BYTES {
+            return None;
+        }
+        let stored: Vec<StoredStep> = from_json(text)?;
+        let steps: Vec<_> = stored.into_iter().map(decode_step).collect::<Option<_>>()?;
+        NextStepRules::check(&steps).is_ok().then_some(steps)
+    }
+}
+
+pub(crate) fn encode_template(template: &TaskTemplate) -> StoredTemplate {
+    StoredTemplate {
+        id: template.step_id.to_string(),
+        title: template.title.clone(),
+        after_days: template.after_days,
+        every_days: template.repeat_every_days,
+        ends_after_days: template.ends_after_days,
+        next: to_stored(&template.next_steps),
+    }
+}
+
+fn to_stored(steps: &[NextStep]) -> Vec<StoredStep> {
+    let steps = steps.iter().map(|step| match step {
+        NextStep::CreateTask(template) => StoredStep::CreateTask(encode_template(template)),
+        NextStep::EndSeries => StoredStep::EndSeries,
+        NextStep::EndGroup => StoredStep::EndGroup,
+    });
+    steps.collect()
+}
+
+pub(crate) fn decode_template(stored: StoredTemplate) -> Option<TaskTemplate> {
+    Some(TaskTemplate {
+        step_id: NextStepId::parse(&stored.id)?,
+        title: stored.title,
+        after_days: stored.after_days,
+        repeat_every_days: stored.every_days,
+        ends_after_days: stored.ends_after_days,
+        next_steps: stored
+            .next
+            .into_iter()
+            .map(decode_step)
+            .collect::<Option<_>>()?,
+    })
+}
+
+fn decode_step(stored: StoredStep) -> Option<NextStep> {
+    Some(match stored {
+        StoredStep::CreateTask(template) => NextStep::CreateTask(decode_template(template)?),
+        StoredStep::EndSeries => NextStep::EndSeries,
+        StoredStep::EndGroup => NextStep::EndGroup,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::next_step::test_data::{after_listing, template};
+
+    #[test]
+    fn steps_are_read_as_they_were_written() {
+        let ending = TaskTemplate {
+            ends_after_days: Some(60),
+            next_steps: vec![NextStep::EndSeries],
+            ..template(9, "Extend", 5)
+        };
+        for steps in [
+            Vec::new(),
+            after_listing(),
+            vec![NextStep::CreateTask(ending)],
+        ] {
+            let text = NextStepCodec::encode(&steps);
+            assert_eq!(NextStepCodec::decode(&text), Some(steps));
+        }
+    }
+
+    #[test]
+    fn whatever_another_device_makes_up_leads_to_nothing() {
+        let id = "01".repeat(16);
+        let step = |rest: &str| {
+            format!(r#"[{{"create_task":{{"id":"{id}","title":"a","after_days":1{rest}}}}}]"#)
+        };
+        assert!(NextStepCodec::decode(&step("")).is_some());
+        let nested = |inner: &str| step(&format!(r#","next":{inner}"#));
+        let mut deep = step("");
+        for _ in 0..200 {
+            deep = nested(&deep);
+        }
+        let many = format!("[{}]", vec![r#""end_group""#; 1000].join(","));
+        for text in [
+            "",
+            "{}",
+            r#"["fly"]"#,
+            &step(r#","every_days":0"#),
+            &step(r#","wings":2"#),
+            &step("").replace(&id, "odd"),
+            &nested(&nested(&step(""))),
+            &deep,
+            &many,
+            &format!("[{}]", " ".repeat(MOST_BYTES)),
+        ] {
+            assert_eq!(NextStepCodec::decode(text), None, "{text:.80}");
+        }
+        assert_eq!(NextStepCodec::decode("[]"), Some(Vec::new()));
+    }
+}

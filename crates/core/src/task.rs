@@ -6,6 +6,7 @@ use jiff::civil::{Date, Time, Weekday};
 
 use crate::{
     household::{AssignmentId, DeviceId, MemberId, ResponsibilityId, TaskId, Timestamp},
+    next_step::{NextStep, TaskOrigin},
     task_offer::TaskOffer,
 };
 
@@ -35,8 +36,15 @@ pub struct Task {
     /// Which occurrence is next while the task has no date, if it had others
     /// before. Otherwise the first one.
     pub open_number: Option<u32>,
+    /// The rhythm brings nothing after this day.
+    pub last_date: Option<Date>,
     /// What was done of it, by any device, ordered by number and device.
     pub completions: Vec<Completion>,
+    /// What follows whenever it is done.
+    pub next_steps: Vec<NextStep>,
+    /// Which task it follows. Then only what somebody changed about it is
+    /// stored, and everything else comes from there.
+    pub origin: Option<TaskOrigin>,
     pub created_at: Timestamp,
     /// Set while the task is in the trash.
     pub trashed_at: Option<Timestamp>,
@@ -78,7 +86,7 @@ pub struct DueTime {
 
 /// That one occurrence of a task was done, written by the device it was done
 /// on. A device has at most one for each occurrence.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Completion {
     /// The occurrence, counted from 1.
     pub number: u32,
@@ -92,6 +100,8 @@ pub struct Completion {
     pub on: Date,
     /// Whoever used the device, not the one who takes care of the task.
     pub completed_by: MemberId,
+    /// What followed at that time. Changing the task later does not change it.
+    pub next_steps: Vec<NextStep>,
 }
 
 /// The occurrence that is up now, as far as the completions tell.
@@ -155,6 +165,7 @@ pub(crate) mod test_data {
             at: Timestamp { unix_millis: 5 },
             on,
             completed_by: MemberId::from_bytes([1; 16]),
+            next_steps: Vec::new(),
         }
     }
 

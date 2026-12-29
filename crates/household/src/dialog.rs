@@ -1,5 +1,7 @@
 //! Data the pages show: plain data without behaviour.
 
+use std::num::NonZeroU16;
+
 use jiff::civil::{Date, Time};
 use mentalibra_core::{
     event::{BusyLabel, BusyReason, EventTime},
@@ -80,6 +82,31 @@ pub struct TaskInput {
     pub notes: String,
     pub person_ids: Vec<String>,
     pub due: Option<DueInput>,
+    /// What follows whenever it is done.
+    pub next_steps: Vec<NextStepInput>,
+}
+
+/// One consequence of doing a task, on the way to the form and back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value")]
+pub enum NextStepInput {
+    CreateTask(NextTaskInput),
+    /// This task does not come back any more.
+    EndSeries,
+    /// Neither do the others that began together with it.
+    EndGroup,
+}
+
+/// Another task, counted from the day this one is done.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NextTaskInput {
+    /// Hexadecimal. Missing if the step is new.
+    pub step_id: Option<String>,
+    pub title: String,
+    pub after_days: u16,
+    pub repeat_every_days: Option<NonZeroU16>,
+    pub ends_after_days: Option<u16>,
+    pub next_steps: Vec<NextStepInput>,
 }
 
 /// One occurrence of a task as the page shows it. The page hands it back, so
@@ -249,6 +276,8 @@ pub struct TaskRow {
     /// Somebody other than usual takes care of it, only this time.
     pub is_substituted: bool,
     pub is_recurring: bool,
+    /// Then it stays where the task before is: private or shared.
+    pub follows_task: bool,
     /// Missing while nobody of the household takes care of it.
     pub assignee_name: Option<String>,
     /// What the form begins with to edit the task.

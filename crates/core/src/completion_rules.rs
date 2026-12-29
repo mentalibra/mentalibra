@@ -72,16 +72,19 @@ mod tests {
         };
         let later_time = Completion {
             at: Timestamp { unix_millis: 9 },
-            ..first
+            ..first.clone()
         };
         let other_device = Completion {
             device_id: DeviceId::from_bytes([9; 16]),
-            ..first
+            ..first.clone()
         };
         for winner in [later_day, later_time, other_device] {
-            for completions in [[first, winner], [winner, first]] {
+            for completions in [
+                [first.clone(), winner.clone()],
+                [winner.clone(), first.clone()],
+            ] {
                 let valid = CompletionRules::select_valid(&completions);
-                assert_eq!(valid, [winner]);
+                assert_eq!(valid, std::slice::from_ref(&winner));
             }
         }
     }
@@ -90,9 +93,10 @@ mod tests {
     fn each_occurrence_has_its_own_completion() {
         let [first, second] = [1, 2].map(|number| completion(number, date(2026, 12, 22)));
         let zero = completion(0, date(2026, 12, 22));
-        for completions in [[zero, first, second], [second, first, zero]] {
-            let valid = CompletionRules::select_valid(&completions);
-            assert_eq!(valid, [first, second]);
-        }
+        let expected = [first.clone(), second.clone()];
+        let mut completions = [zero, first, second];
+        assert_eq!(CompletionRules::select_valid(&completions), expected);
+        completions.reverse();
+        assert_eq!(CompletionRules::select_valid(&completions), expected);
     }
 }

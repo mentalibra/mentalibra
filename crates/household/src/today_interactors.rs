@@ -87,6 +87,7 @@ mod tests {
         let before = today.show_today();
         assert!(before.persons[0].is_me);
         let input = TaskInput {
+            next_steps: Vec::new(),
             notes: String::new(),
             responsibility_id: None,
             title: "Shoes".into(),

@@ -4,9 +4,11 @@ use automerge::{AutoCommit, ObjId, ROOT, ReadDoc};
 
 use crate::{
     area_schema as schema,
+    completion_codec::CompletionCodec,
     document_fields::{child, delete, new_map, put, scalar, text, values},
     follow_up_document_mapper::FollowUpDocumentMapper,
     household::{AreaDocument, Member, MemberId},
+    next_task_codec::NextTaskCodec,
     responsibility_codec::ResponsibilityCodec,
     task_assignment_codec::TaskAssignmentCodec,
     task_offer_codec::TaskOfferCodec,
@@ -92,6 +94,8 @@ impl Renaming<'_> {
             if let Some(entry) = key.strip_suffix(&person) {
                 self.replace_key(&ROOT, &format!("{entry}:{}", schema::PERSON));
             }
+        } else if key.starts_with(schema::NEXT_TASK) {
+            self.replace_in_next_task(key);
         } else if key.starts_with(schema::TASK) {
             self.replace_in_task(key);
         } else if key.starts_with(schema::SIZE) {
@@ -134,6 +138,28 @@ impl Renaming<'_> {
             for completion in self.keys(&completions) {
                 self.replace_in_child(&completions, &completion, schema::BY);
             }
+        }
+    }
+
+    /// Each part is a text of its own at the root.
+    fn replace_in_next_task(&mut self, key: &str) {
+        let (former, new) = (self.former, self.new);
+        let field = key.strip_prefix(schema::NEXT_TASK);
+        let Some((_, field)) = field.and_then(|key| key.split_once(':')) else {
+            return;
+        };
+        if let Some(completion_key) = field.strip_prefix(schema::COMPLETION) {
+            self.replace_texts(&ROOT, key, |text| {
+                CompletionCodec::replace_member(completion_key, text, former, new)
+            });
+        } else if field == schema::OFFER {
+            self.replace_texts(&ROOT, key, |text| {
+                TaskOfferCodec::replace_member(text, former, new)
+            });
+        } else if [schema::PERSONS, schema::ASSIGNMENT, schema::DETACHED].contains(&field) {
+            self.replace_texts(&ROOT, key, |text| {
+                NextTaskCodec::replace_member(text, former, new)
+            });
         }
     }
 
@@ -238,11 +264,13 @@ mod tests {
         feed::{Feed, test_data::feed},
         feed_document_mapper::FeedDocumentMapper,
         follow_up::ReliefAgreement,
-        household::{AreaId, AssignmentId, BusyId, DoingId, ResponsibilityId, Timestamp},
+        household::{AreaId, AssignmentId, BusyId, DoingId, ResponsibilityId, TaskId, Timestamp},
         household_document_mapper::{HouseholdDocumentMapper, test_data as households},
         list::{ItemDone, ListItem},
         list_document_mapper::ListDocumentMapper,
         list_draft::test_data as lists,
+        next_step::test_data::after_listing,
+        next_task_document_mapper::NextTaskDocumentMapper,
         person::CaredForPerson,
         person_document_mapper::PersonDocumentMapper,
         reminder::{ReminderPreferences, USUAL_PREFERENCES},
@@ -333,6 +361,40 @@ mod tests {
         }
     }
 
+    /// Something follows from it, and that was changed and done, too. It is
+    /// there on its own as well, as if the first one had moved away.
+    fn done_with_next(area: AreaDocument, by: MemberId) -> AreaDocument {
+        let first = Task {
+            task_id: TaskId::from_bytes([22; 16]),
+            offers: Vec::new(),
+            completions: vec![crate::task::Completion {
+                next_steps: after_listing(),
+                ..task(by).completions.remove(0)
+            }],
+            ..task(by)
+        };
+        let area = TaskDocumentMapper::write(area, &first);
+        let next = tasks_after(&area, "Lower the price");
+        let changed = Task {
+            task_id: next.task_id,
+            person_ids: BTreeSet::from([by]),
+            next_steps: next.next_steps,
+            completions: vec![crate::task::Completion {
+                next_steps: after_listing(),
+                ..task(by).completions.remove(0)
+            }],
+            ..task(by)
+        };
+        let area = TaskDocumentMapper::write(area, &changed);
+        NextTaskDocumentMapper::detach(area, first.task_id)
+    }
+
+    fn tasks_after(area: &AreaDocument, title: &str) -> Task {
+        let entries = TaskDocumentMapper::list(area, Visibility::Shared);
+        let mut tasks = entries.into_iter().map(|entry| entry.task);
+        tasks.find(|task| task.title == title).unwrap()
+    }
+
     fn size(by: MemberId) -> SizeEntry {
         SizeEntry {
             person_id: by,
@@ -401,6 +463,7 @@ mod tests {
         let area = RoutineDocumentMapper::write(area, &routine(by));
         let area = ResponsibilityDocumentMapper::write(area, &responsibility(by));
         let area = SizeDocumentMapper::write(area, &size(by));
+        let area = done_with_next(area, by);
         let area = BusyBlockDocumentMapper::write(area, &block(31, by));
         BusyBlockDocumentMapper::write(area, &block(32, PARTNER))
     }
@@ -479,9 +542,29 @@ mod tests {
         let former = former().to_string();
         assert!(content(&area).matches(&former).count() > 9);
         area = replaced(area);
-        // Two titles and two notes.
-        assert_eq!(content(&area).matches(&former).count(), 4);
+        // Four titles and three notes.
+        assert_eq!(content(&area).matches(&former).count(), 7);
         assert!(content(&area).contains(&format!("Remember {former}")));
+    }
+
+    #[test]
+    fn what_follows_from_a_task_goes_to_the_new_member_too() {
+        let start = || households::founding_documents().remove(0);
+        let list = |area: &AreaDocument| TaskDocumentMapper::list(area, Visibility::Shared);
+        let area = replaced(done_with_next(start(), former()));
+        let expected = done_with_next(start(), NEW);
+        // What was done brings three more, twice.
+        assert_eq!(list(&area).len(), 7);
+        assert_eq!(list(&area), list(&expected));
+        // Even without the task before.
+        let without_first = |mut area: AreaDocument| {
+            let first = schema::task_key(TaskId::from_bytes([22; 16]));
+            delete(&mut area.document, &ROOT, &first);
+            list(&area)
+        };
+        let next = without_first(area);
+        assert_eq!(next.len(), 6);
+        assert_eq!(next, without_first(expected));
     }
 
     #[test]

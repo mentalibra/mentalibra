@@ -2024,6 +2024,7 @@ mod tests {
             |home: &TestHome| HouseholdResponsibilities::new(home.session.clone(), home.changes());
         responsibilities(&robins).save(&shoes).unwrap();
         let task = TaskDraft {
+            next_steps: Vec::new(),
             notes: String::new(),
             title: "Buy boots".into(),
             visibility: Visibility::Shared,
@@ -2097,6 +2098,7 @@ mod tests {
         let boots = |assignee| vec![("Buy boots".to_owned(), assignee)];
         let create = |title: &str, assignee: MemberId| {
             let input = TaskInput {
+                next_steps: Vec::new(),
                 notes: "https://example.org/boots".into(),
                 title: title.into(),
                 visibility: Visibility::Shared,

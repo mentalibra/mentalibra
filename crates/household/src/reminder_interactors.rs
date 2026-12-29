@@ -356,6 +356,7 @@ mod tests {
             let zone = ClockProvider::read_local_time().time_zone;
             let due = TimeZoneConversion::to_datetime(at, &zone).unwrap();
             let input = TaskInput {
+                next_steps: Vec::new(),
                 notes: String::new(),
                 responsibility_id: None,
                 title: title.into(),

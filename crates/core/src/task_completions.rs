@@ -47,6 +47,7 @@ impl TaskCompletions {
                     day_there,
                     completed_by,
                     device_id,
+                    task.next_steps.clone(),
                 );
                 Some(TaskUpdate::complete(task, completion))
             }
@@ -405,10 +406,11 @@ mod tests {
             (far_ahead, None),
         ] {
             let mut entry = daily();
+            let number = invented.number;
             entry.task.completions = vec![invented];
             assert_eq!(open(&entry), next);
             assert!(find(&entry).can_reopen);
-            assert_eq!(reopened(&entry, invented.number), daily());
+            assert_eq!(reopened(&entry, number), daily());
         }
         // Nothing comes before the first.
         for before in [daily(), with(None)] {

@@ -1,29 +1,29 @@
 //! Translates between tasks and the document of the area they are kept in.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    num::NonZeroU16,
-};
+use std::collections::{BTreeMap, BTreeSet};
 
 use automerge::{AutoCommit, ObjId, ROOT, ReadDoc};
-use jiff::civil::Weekday;
 
 use crate::{
     area_schema as schema,
+    completion_codec::CompletionCodec,
     document_fields::{
         child, delete, long_text, map_in, new_long_text, new_map, number, put, put_or_delete,
         read_all, scalar, shorten, text, update_long_text,
     },
     household::{
-        AreaDocument, AssignmentId, DeviceId, MemberId, OfferId, ResponsibilityId, TaskId,
-        Timestamp,
+        AreaDocument, AssignmentId, MemberId, OfferId, ResponsibilityId, TaskId, Timestamp,
     },
+    next_step::NextStep,
+    next_step_codec::NextStepCodec,
+    next_task_document_mapper::NextTaskDocumentMapper,
     responsibility::Refusal,
     responsibility_codec::ResponsibilityCodec,
     schema_version_update::SchemaVersionUpdate,
-    task::{Completion, DueTime, Recurrence, Rhythm, Substitute, Task, TaskDue},
+    task::{Completion, Substitute, Task, TaskDue},
     task_assignment_codec::TaskAssignmentCodec,
     task_draft::TaskEntry,
+    task_due_codec::TaskDueCodec,
     task_offer::TaskOffer,
     task_offer_codec::TaskOfferCodec,
     visibility::Visibility,
@@ -76,6 +76,9 @@ impl TaskDocumentMapper {
     /// time is kept. That also leaves a value alone that this app cannot read,
     /// unless it gets a new one.
     pub fn write(mut area: AreaDocument, task: &Task) -> AreaDocument {
+        if task.origin.is_some() {
+            return NextTaskDocumentMapper::write(area, task);
+        }
         let document = &mut area.document;
         let field = schema::task_key(task.task_id);
         let entry = child(document, &ROOT, &field)
@@ -84,13 +87,14 @@ impl TaskDocumentMapper {
             put(document, &entry, schema::TITLE, task.title.as_str());
         }
         write_assignment(document, &entry, &Assignment::from(task));
-        write_offers(document, &entry, &task.offers);
+        write_offers(document, &entry, schema::OFFER, &task.offers);
         if notes_in(document, &entry) != task.notes {
             update_long_text(document, &entry, schema::NOTES, &task.notes);
         }
         write_persons(document, &entry, &task.person_ids);
         write_due(document, &entry, task.due.as_ref());
         write_completions(document, &entry, &task.completions);
+        write_next_steps(document, &entry, &task.next_steps);
         if open_number_in(document, &entry) != task.open_number {
             match task.open_number {
                 Some(number) => put(document, &entry, schema::NUMBER, number.to_string()),
@@ -114,17 +118,18 @@ impl TaskDocumentMapper {
         is_closed || task.offers.iter().any(|offer| offer.offer_id == offer_id)
     }
 
-    /// Every task with a readable title, ordered by identifier.
+    /// Every task with a readable title and whatever follows from those that
+    /// were done, ordered by identifier.
     pub fn list(area: &AreaDocument, visibility: Visibility) -> Vec<TaskEntry> {
         let document = &area.document;
-        document
-            .keys(ROOT)
-            .filter_map(|field| {
-                let task_id = TaskId::parse(field.strip_prefix(schema::TASK)?)?;
-                let entry = child(document, &ROOT, &field)?;
-                task_in(document, &entry, task_id, visibility)
-            })
-            .collect()
+        let written = document.keys(ROOT).filter_map(|field| {
+            let task_id = TaskId::parse(field.strip_prefix(schema::TASK)?)?;
+            let entry = child(document, &ROOT, &field)?;
+            task_in(document, &entry, task_id, visibility)
+        });
+        let mut entries = NextTaskDocumentMapper::add(area, visibility, written.collect());
+        entries.sort_by_key(|entry| entry.task.task_id);
+        entries
     }
 }
 
@@ -179,8 +184,13 @@ fn write_assignment(document: &mut AutoCommit, entry: &ObjId, assignment: &Assig
 ///
 /// Older apps cannot take over the area any more, because they would assign the
 /// task past the offer.
-fn write_offers(document: &mut AutoCommit, entry: &ObjId, offers: &[TaskOffer]) {
-    let stored = offers_in(document, entry);
+pub(crate) fn write_offers(
+    document: &mut AutoCommit,
+    entry: &ObjId,
+    key: &str,
+    offers: &[TaskOffer],
+) {
+    let stored = offers_in(document, entry, key);
     if stored == offers {
         return;
     }
@@ -192,7 +202,7 @@ fn write_offers(document: &mut AutoCommit, entry: &ObjId, offers: &[TaskOffer]) 
     if stored_ids != ids {
         SchemaVersionUpdate::raise(document);
         let offer = offers.first().map(TaskOfferCodec::encode);
-        put_or_delete(document, entry, schema::OFFER, offer);
+        put_or_delete(document, entry, key, offer);
     }
     for gone in stored_ids.iter().filter(|id| !ids.contains(id)) {
         let key = schema::closed_offer_key(*gone);
@@ -253,7 +263,7 @@ fn write_completions(document: &mut AutoCommit, entry: &ObjId, completions: &[Co
     let by_key = |completions: &[Completion]| -> BTreeMap<String, Completion> {
         let completions = completions.iter();
         completions
-            .map(|completion| (encode_completion_key(completion), *completion))
+            .map(|completion| (CompletionCodec::encode_key(completion), completion.clone()))
             .collect()
     };
     let (stored, wanted) = (by_key(&stored), by_key(completions));
@@ -275,7 +285,21 @@ fn write_completions(document: &mut AutoCommit, entry: &ObjId, completions: &[Co
             if let Some(due) = completion.due {
                 put(document, &done, schema::DUE, due.to_string());
             }
+            if !completion.next_steps.is_empty() {
+                let steps = NextStepCodec::encode(&completion.next_steps);
+                put(document, &done, schema::NEXT_STEPS, steps);
+            }
         }
+    }
+}
+
+/// Older apps cannot take over the area any more: they would do the task
+/// without anything following.
+fn write_next_steps(document: &mut AutoCommit, entry: &ObjId, steps: &[NextStep]) {
+    if next_steps_in(document, entry) != steps {
+        SchemaVersionUpdate::raise(document);
+        let steps = (!steps.is_empty()).then(|| NextStepCodec::encode(steps));
+        put_or_delete(document, entry, schema::NEXT_STEPS, steps);
     }
 }
 
@@ -287,49 +311,12 @@ fn write_due(document: &mut AutoCommit, entry: &ObjId, due: Option<&TaskDue>) {
         (Some(due), StoredDue::Readable(stored)) if *due == stored => {}
         (Some(due), _) => {
             let map = new_map(document, entry, schema::DUE);
-            for (key, value) in encode_due(due) {
+            for (key, value) in TaskDueCodec::encode(due) {
                 put(document, &map, key, value);
             }
         }
         (None, StoredDue::Readable(_)) => delete(document, entry, schema::DUE),
         (None, StoredDue::Missing | StoredDue::Unreadable) => {}
-    }
-}
-
-fn encode_due(due: &TaskDue) -> Vec<(&'static str, String)> {
-    let mut fields = vec![
-        (schema::NUMBER, due.number.to_string()),
-        (schema::DATE, due.date.to_string()),
-        (schema::RHYTHM_DATE, due.rhythm_date.to_string()),
-    ];
-    if let Some(DueTime { time, time_zone }) = &due.time {
-        fields.push((schema::TIME, time.to_string()));
-        fields.push((schema::TIME_ZONE, time_zone.clone()));
-    }
-    if let Some(recurrence) = &due.recurrence {
-        let (rhythm, weekdays) = encode_rhythm(&recurrence.rhythm);
-        fields.push((schema::START, recurrence.start.to_string()));
-        fields.push((schema::EVERY, recurrence.every.to_string()));
-        fields.push((schema::RHYTHM, rhythm.to_owned()));
-        fields.extend(weekdays.map(|weekdays| (schema::WEEKDAYS, weekdays)));
-    }
-    fields
-}
-
-fn encode_completion_key(completion: &Completion) -> String {
-    format!("{}:{}", completion.number, completion.device_id)
-}
-
-/// The weekdays as numbers in a row, 1 for Monday.
-fn encode_rhythm(rhythm: &Rhythm) -> (&'static str, Option<String>) {
-    match rhythm {
-        Rhythm::Days => ("days", None),
-        Rhythm::Weeks { weekdays } => {
-            let numbers = weekdays.iter().map(|day| day.to_monday_one_offset());
-            ("weeks", Some(numbers.map(|day| day.to_string()).collect()))
-        }
-        Rhythm::Months => ("months", None),
-        Rhythm::Years => ("years", None),
     }
 }
 
@@ -347,6 +334,7 @@ fn task_in(
     };
     Some(TaskEntry {
         responsibility: None,
+        is_ended: false,
         has_unreadable_due: due == StoredDue::Unreadable,
         task: Task {
             task_id,
@@ -357,7 +345,7 @@ fn task_in(
             substitute: assignment.substitute,
             // Nobody is asked about something private.
             offers: match visibility {
-                Visibility::Shared => offers_in(document, entry),
+                Visibility::Shared => offers_in(document, entry, schema::OFFER),
                 Visibility::Private => Vec::new(),
             },
             notes: notes_in(document, entry),
@@ -368,6 +356,9 @@ fn task_in(
             },
             open_number: open_number_in(document, entry),
             completions: completions_in(document, entry),
+            next_steps: next_steps_in(document, entry),
+            last_date: None,
+            origin: None,
             created_at: Timestamp {
                 unix_millis: number(document, entry, schema::CREATED_AT).unwrap_or_default(),
             },
@@ -422,8 +413,8 @@ fn substitute_in(document: &AutoCommit, entry: &ObjId) -> Option<Substitute> {
 }
 
 /// The one that counts comes first. Those that are closed are left out.
-fn offers_in(document: &AutoCommit, entry: &ObjId) -> Vec<TaskOffer> {
-    let (counting, others) = read_all(document, entry, schema::OFFER, |text| {
+pub(crate) fn offers_in(document: &AutoCommit, entry: &ObjId, key: &str) -> Vec<TaskOffer> {
+    let (counting, others) = read_all(document, entry, key, |text| {
         let offer = TaskOfferCodec::decode(text)?;
         let declined = match closing_in(document, &offer) {
             Closing::Open => None,
@@ -456,6 +447,13 @@ fn notes_in(document: &AutoCommit, entry: &ObjId) -> String {
     shorten(long_text(document, entry, schema::NOTES))
 }
 
+/// Those that cannot be read lead to nothing.
+fn next_steps_in(document: &AutoCommit, entry: &ObjId) -> Vec<NextStep> {
+    let steps = text(document, entry, schema::NEXT_STEPS);
+    let steps = steps.and_then(|text| NextStepCodec::decode(&text));
+    steps.unwrap_or_default()
+}
+
 fn open_number_in(document: &AutoCommit, entry: &ObjId) -> Option<u32> {
     decode_number(&text(document, entry, schema::NUMBER)?)
 }
@@ -481,41 +479,12 @@ fn due_in(document: &AutoCommit, entry: &ObjId) -> StoredDue {
         return StoredDue::Missing;
     }
     child(document, entry, schema::DUE)
-        .and_then(|map| decode_due(document, &map))
+        .and_then(|map| {
+            let keys = document.keys(&map);
+            let fields = keys.map(|key| Some((key.clone(), text(document, &map, &key)?)));
+            TaskDueCodec::decode(&fields.collect::<Option<_>>()?)
+        })
         .map_or(StoredDue::Unreadable, StoredDue::Readable)
-}
-
-/// `None` if anything in it is broken or unknown: half a due date would be a
-/// wrong one.
-fn decode_due(document: &AutoCommit, map: &ObjId) -> Option<TaskDue> {
-    let field = |key: &str| text(document, map, key);
-    let has = |key: &str| document.keys(map).any(|found| found == key);
-    let time = if has(schema::TIME) {
-        Some(DueTime {
-            time: field(schema::TIME)?.parse().ok()?,
-            time_zone: field(schema::TIME_ZONE)?,
-        })
-    } else {
-        None
-    };
-    let recurrence = if has(schema::RHYTHM) {
-        Some(Recurrence {
-            start: field(schema::START)?.parse().ok()?,
-            every: field(schema::EVERY)?.parse::<NonZeroU16>().ok()?,
-            rhythm: decode_rhythm(&field(schema::RHYTHM)?, field(schema::WEEKDAYS))?,
-        })
-    } else {
-        None
-    };
-    let due = TaskDue {
-        number: decode_number(&field(schema::NUMBER)?)?,
-        date: field(schema::DATE)?.parse().ok()?,
-        rhythm_date: field(schema::RHYTHM_DATE)?.parse().ok()?,
-        time,
-        recurrence,
-    };
-    // Whatever this app would not write itself comes from a newer one.
-    (encode_due(&due).len() == document.keys(map).count()).then_some(due)
 }
 
 /// Occurrences are counted from 1.
@@ -537,50 +506,38 @@ fn completions_in(document: &AutoCommit, entry: &ObjId) -> Vec<Completion> {
 
 /// `None` if it is broken: then it does not count.
 fn decode_completion(document: &AutoCommit, map: &ObjId, key: &str) -> Option<Completion> {
-    let (occurrence, device_id) = key.split_once(':')?;
+    let (occurrence, device_id) = CompletionCodec::decode_key(key)?;
     let done = child(document, map, key)?;
-    let completion = Completion {
-        number: decode_number(occurrence)?,
-        device_id: DeviceId::parse(device_id)?,
+    let next_steps = text(document, &done, schema::NEXT_STEPS);
+    let next_steps = next_steps.map(|text| NextStepCodec::decode(&text));
+    if next_steps == Some(None) {
+        return None;
+    }
+    Some(Completion {
+        number: occurrence,
+        device_id,
         at: Timestamp {
             unix_millis: number(document, &done, schema::AT)?,
         },
         on: text(document, &done, schema::ON)?.parse().ok()?,
         completed_by: MemberId::parse(&text(document, &done, schema::BY)?)?,
         due: text(document, &done, schema::DUE).and_then(|due| due.parse().ok()),
-    };
-    // Another spelling of the same key would count twice.
-    (encode_completion_key(&completion) == key).then_some(completion)
-}
-
-fn decode_rhythm(name: &str, weekdays: Option<String>) -> Option<Rhythm> {
-    match name {
-        "days" => Some(Rhythm::Days),
-        "weeks" => {
-            let weekdays: Option<Vec<_>> = weekdays?
-                .chars()
-                .map(|day| {
-                    let number = i8::try_from(day.to_digit(10)?).ok()?;
-                    Weekday::from_monday_one_offset(number).ok()
-                })
-                .collect();
-            let weekdays = weekdays.filter(|weekdays| !weekdays.is_empty())?;
-            Some(Rhythm::Weeks { weekdays })
-        }
-        "months" => Some(Rhythm::Months),
-        "years" => Some(Rhythm::Years),
-        _ => None,
-    }
+        next_steps: next_steps.flatten().unwrap_or_default(),
+    })
 }
 
 #[cfg(test)]
 mod tests {
-    use jiff::civil::{date, time};
+    use std::num::NonZeroU16;
+
+    use jiff::civil::{Weekday, date, time};
 
     use super::*;
     use crate::{
+        household::DeviceId,
         household_document_mapper::{HouseholdDocumentMapper, test_data::*},
-        task::test_data::completion,
+        next_step::test_data::after_listing,
+        task::{DueTime, Recurrence, Rhythm, test_data::completion},
         task_draft::test_data::task_entry,
         task_offer::test_data::task_offer,
     };
@@ -1152,6 +1109,21 @@ mod tests {
     }
 
     #[test]
+    fn older_apps_leave_an_area_alone_in_which_something_follows() {
+        let version = |area: &AreaDocument| number(&area.document, &ROOT, schema::SCHEMA);
+        let area = Mapper::write(family(), &task(1));
+        assert_eq!(version(&area), Some(0));
+        let with_steps = Task {
+            next_steps: after_listing(),
+            ..task(1)
+        };
+        let area = Mapper::write(area, &with_steps);
+        assert_eq!((tasks(&area), version(&area)), (vec![with_steps], Some(1)));
+        let area = Mapper::write(area, &task(1));
+        assert_eq!(tasks(&area), [task(1)]);
+    }
+
+    #[test]
     fn a_due_date_that_is_no_map_cannot_be_read_either() {
         let mut area = Mapper::write(family(), &task(1));
         let entry = entry_of(&area, 1);
@@ -1165,16 +1137,16 @@ mod tests {
         let mine = done(1);
         let theirs = Completion {
             device_id: DeviceId::from_bytes([6; 16]),
-            ..mine
+            ..mine.clone()
         };
         let with = |completions| Task {
             completions,
             ..task(1)
         };
-        let mut other = Mapper::write(fork(&mut area), &with(vec![theirs]));
-        let mut area = Mapper::write(area, &with(vec![mine]));
+        let mut other = Mapper::write(fork(&mut area), &with(vec![theirs.clone()]));
+        let mut area = Mapper::write(area, &with(vec![mine.clone()]));
         let both = tasks_after_merge(fork(&mut area), fork(&mut other));
-        assert_eq!(both, [with(vec![mine, theirs])]);
+        assert_eq!(both, [with(vec![mine, theirs.clone()])]);
         // Undone here while the other device did the same: it stays done.
         let area = Mapper::write(area, &with(vec![]));
         assert_eq!(tasks_after_merge(area, other), [with(vec![theirs])]);

@@ -99,6 +99,10 @@ id_type!(
     SizeId
 );
 id_type!(
+    /// Identifies what follows once a task is done.
+    NextStepId
+);
+id_type!(
     /// Identifies a responsibility.
     ResponsibilityId
 );

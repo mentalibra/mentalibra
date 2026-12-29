@@ -9,6 +9,8 @@ use mentalibra_core::{
     household::{OfferId, TaskId},
     local_time::LocalTime,
     membership::Membership,
+    next_step::NextStep,
+    next_step_update::NextStepUpdate,
     responsibility::Refusal,
     season::SeasonChoice,
     season_dates::SeasonDates,
@@ -133,10 +135,11 @@ impl TaskInteractors {
     /// # Panics
     /// If the household is locked.
     pub fn create_task(&self, input: TaskInput) -> Result<CreateTaskOutcome, SaveError> {
-        let draft = TaskDraft::from(input);
+        let mut draft = TaskDraft::from(input);
         if let Err(problem) = TaskRules::check(&draft) {
             return Ok(CreateTaskOutcome::Invalid(problem));
         }
+        draft.next_steps = name_steps(&[], draft.next_steps);
         let local_time = ClockProvider::read_local_time();
         let due = draft.due.as_ref();
         let due = due.map(|due| DueFactory::create(due, FIRST, &local_time));
@@ -174,11 +177,12 @@ impl TaskInteractors {
         let Some(task_id) = TaskId::parse(&key.task_id) else {
             return Ok(EditTaskOutcome::Missing);
         };
-        let edit = TaskEdit {
+        let mut edit = TaskEdit {
             number: key.number,
             before: before.into(),
             after: after.into(),
         };
+        edit.after.next_steps = name_steps(&edit.before.next_steps, edit.after.next_steps);
         let local_time = ClockProvider::read_local_time();
         let membership = self.persons.find_membership();
         let mut others = membership.member_ids.clone();
@@ -378,6 +382,11 @@ impl TaskInteractors {
 type FindTaskOffer = for<'a> fn(&'a TaskOccurrence, OfferId, &Membership) -> Option<&'a TaskOffer>;
 
 /// The page hands back what it was given. Anything else is no task.
+/// Steps that were changed or are new get a name of their own.
+pub(crate) fn name_steps(before: &[NextStep], after: Vec<NextStep>) -> Vec<NextStep> {
+    NextStepUpdate::renew(before, after, &mut SecretProvider::draw_next_step_id)
+}
+
 fn change_task(
     tasks: &HouseholdTasks,
     key: &OccurrenceKey,
@@ -408,7 +417,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        dialog::{DueInput, RhythmInput, RhythmUnit, TaskGroup},
+        dialog::{DueInput, NextStepInput, NextTaskInput, RhythmInput, RhythmUnit, TaskGroup},
         setup_interactors::test_data::*,
     };
 
@@ -446,6 +455,7 @@ mod tests {
             responsibility_id: None,
             person_ids: Vec::new(),
             due: None,
+            next_steps: Vec::new(),
         }
     }
 
@@ -495,7 +505,10 @@ mod tests {
     fn the_form_of_the_page_is_understood() {
         let typed = r#"{"title":"Buy shoes","visibility":"Shared","assignee":null,"notes":"Size 31",
             "person_ids":[],"due":{"date":"2026-12-24","time":"17:30",
-            "rhythm":{"every":2,"unit":"Weeks","weekdays":[1,4]}}}"#;
+            "rhythm":{"every":2,"unit":"Weeks","weekdays":[1,4]}},
+            "next_steps":[{"kind":"CreateTask","value":{"step_id":null,"title":"Sold?",
+            "after_days":7,"repeat_every_days":7,"ends_after_days":null,
+            "next_steps":[{"kind":"EndGroup"}]}}]}"#;
         let typed: TaskInput = serde_json::from_str(typed).unwrap();
         let due = DueInput {
             date: date(2026, 12, 24),
@@ -508,6 +521,72 @@ mod tests {
         };
         assert_eq!(typed.due, Some(due));
         assert_eq!(typed.notes, "Size 31");
+        assert_eq!(typed.next_steps, [ask_whether_sold()]);
+    }
+
+    fn ask_whether_sold() -> NextStepInput {
+        NextStepInput::CreateTask(NextTaskInput {
+            step_id: None,
+            title: "Sold?".into(),
+            after_days: 7,
+            repeat_every_days: NonZeroU16::new(7),
+            ends_after_days: None,
+            next_steps: vec![NextStepInput::EndGroup],
+        })
+    }
+
+    #[test]
+    fn whatever_follows_from_a_task_shows_up_once_it_is_done() {
+        let (_device, _session, interactors) = founded();
+        let typed = TaskInput {
+            next_steps: vec![ask_whether_sold(), ask_whether_sold()],
+            ..input("List the bike", Visibility::Shared)
+        };
+        interactors.create_task(typed).unwrap();
+        let rows = || interactors.show_tasks(TaskFilter::All).rows;
+        let row = rows().remove(0);
+        let step_ids = |input: &TaskInput| {
+            let steps = input.next_steps.iter();
+            let ids = steps.filter_map(|step| match step {
+                NextStepInput::CreateTask(template) => template.step_id.clone(),
+                _ => None,
+            });
+            ids.collect::<Vec<_>>()
+        };
+        let ids = step_ids(&row.draft);
+        assert_eq!(ids.len(), 2);
+        assert_ne!(ids[0], ids[1], "each has a name of its own");
+        assert!(!row.follows_task);
+
+        // Changing one of them leaves the other as it was.
+        let mut after = row.draft.clone();
+        let NextStepInput::CreateTask(step) = &mut after.next_steps[1] else {
+            panic!("it is a task");
+        };
+        step.title = "  Price fine? ".into();
+        let edit = TaskEditInput {
+            key: key(&row.task_id, 1),
+            before: row.draft,
+            after,
+        };
+        let edited = interactors.edit_task(edit).unwrap();
+        assert_eq!(edited, EditTaskOutcome::Saved);
+        let changed = step_ids(&rows()[0].draft);
+        assert_eq!(changed[0], ids[0]);
+        assert_ne!(changed[1], ids[1]);
+
+        let done = interactors.complete_task(&key(&row.task_id, 1)).unwrap();
+        assert_eq!(done, ChangeTaskOutcome::Saved);
+        let mut next = rows();
+        next.sort_by(|one, other| one.title.cmp(&other.title));
+        let titles = next.iter().map(|row| row.title.as_str());
+        assert_eq!(titles.collect::<Vec<_>>(), ["Price fine?", "Sold?"]);
+        assert!(next.iter().all(|row| row.follows_task && row.is_recurring));
+        // Sold: nothing is left to do.
+        interactors
+            .complete_task(&key(&next[1].task_id, 1))
+            .unwrap();
+        assert_eq!(rows(), []);
     }
 
     #[test]
@@ -786,7 +865,11 @@ mod tests {
     fn recurring(visibility: Visibility) -> TaskEntry {
         let day = date(9990, 1, 1);
         TaskEntry {
+            is_ended: false,
             task: Task {
+                last_date: None,
+                next_steps: Vec::new(),
+                origin: None,
                 notes: String::new(),
                 offers: Vec::new(),
                 task_id: TaskId::from_bytes([7; 16]),

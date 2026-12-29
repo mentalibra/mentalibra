@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { t, type Locale, type MessageKey } from "../i18n.ts";
 import type { ListKey } from "../lists/lists.ts";
 import type { OfferKind } from "../offers/offers.ts";
+import type { NextStep } from "./nextSteps.ts";
 import type { Rhythm } from "./rhythm.ts";
 
 export const taskFilters = ["Mine", "All", "Private", "Done"] as const;
@@ -44,6 +45,8 @@ export type TaskRow = {
   /** Somebody other than usual does, only this time. */
   is_substituted: boolean;
   is_recurring: boolean;
+  /** Then it stays where the task before is: private or shared. */
+  follows_task: boolean;
   /** What the form begins with. */
   draft: TaskInput;
   assignee_name: string | null;
@@ -107,6 +110,7 @@ export type TaskInput = {
   notes: string;
   person_ids: string[];
   due: { date: string; time: string | null; rhythm: Rhythm | null } | null;
+  next_steps: NextStep[];
 };
 
 export type AssignmentScope = "OnlyThisTime" | "FromNowOn";
@@ -121,7 +125,12 @@ export type TaskProblem =
   | "DateUnreadable"
   | "NoWeekday"
   | "EveryOutOfRange"
-  | "DateOutOfRange";
+  | "DateOutOfRange"
+  | "TooManySteps"
+  | "StepTitleUnusable"
+  | "StepDaysOutOfRange"
+  /** It stays as private or shared as the task before. */
+  | "FollowsAnother";
 
 export type CreateTaskOutcome =
   | { kind: "Saved" }
@@ -183,6 +192,7 @@ export const newDraft = (
   notes: "",
   person_ids: [],
   due: null,
+  next_steps: [],
 });
 
 /** What the app needs to find exactly this row again. */

@@ -5,6 +5,7 @@ use jiff::civil::Date;
 use crate::{
     household::{DeviceId, MemberId},
     local_time::LocalTime,
+    next_step::NextStep,
     task::Completion,
 };
 
@@ -22,6 +23,7 @@ impl CompletionFactory {
         day_there: Option<Date>,
         completed_by: MemberId,
         device_id: DeviceId,
+        next_steps: Vec<NextStep>,
     ) -> Completion {
         Completion {
             number,
@@ -30,6 +32,7 @@ impl CompletionFactory {
             at: local_time.now,
             on: day_there.unwrap_or(local_time.today),
             completed_by,
+            next_steps,
         }
     }
 }
@@ -40,6 +43,7 @@ mod tests {
 
     use super::*;
     use crate::household::Timestamp;
+    use crate::next_step::test_data::after_listing;
 
     #[test]
     fn the_day_of_the_task_comes_before_the_day_of_the_device() {
@@ -51,9 +55,13 @@ mod tests {
         let due = date(2026, 12, 20);
         let member_id = MemberId::from_bytes([1; 16]);
         let device_id = DeviceId::from_bytes([2; 16]);
-        let create =
-            |day| CompletionFactory::create(3, Some(due), &local_time, day, member_id, device_id);
+        let steps = after_listing();
+        let create = |day| {
+            let steps = steps.clone();
+            CompletionFactory::create(3, Some(due), &local_time, day, member_id, device_id, steps)
+        };
         let expected = Completion {
+            next_steps: after_listing(),
             number: 3,
             device_id,
             due: Some(due),

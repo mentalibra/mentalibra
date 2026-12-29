@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 
 use crate::{
     household::MemberId,
+    next_step_rules::NextStepRules,
     task::Rhythm,
     task_assignees::TaskAssignees,
     task_draft::{EditProblem, EditStep, RhythmDraft, TaskDraft, TaskEdit, TaskEntry, TaskProblem},
@@ -12,7 +13,7 @@ use crate::{
 };
 
 /// Most characters of a title.
-const MAX_TITLE_CHARS: usize = 200;
+pub(crate) const MAX_TITLE_CHARS: usize = 200;
 
 const MAX_NOTES_CHARS: usize = 4000;
 
@@ -33,6 +34,7 @@ impl TaskRules {
         } else if draft.notes.chars().count() > MAX_NOTES_CHARS {
             Err(TaskProblem::NotesTooLong)
         } else {
+            NextStepRules::check(&draft.next_steps)?;
             let rhythm = draft.due.as_ref().and_then(|due| due.rhythm.as_ref());
             rhythm.map_or(Ok(()), check_rhythm)
         }
@@ -85,8 +87,11 @@ impl TaskRules {
             entry.visibility == Visibility::Private && after.visibility == Visibility::Shared;
         // Both wrote in the notes. One of the two would be lost.
         let has_other_notes = before.notes != after.notes && before.notes != current.notes;
+        let has_other_steps =
+            before.next_steps != after.next_steps && before.next_steps != current.next_steps;
         if entry.visibility != before.visibility
             || has_other_notes
+            || has_other_steps
             || (before.due != after.due && !is_same_date)
             || (is_shared_now && before != current)
             || (has_new_owner && is_linked_elsewhere)
@@ -95,6 +100,9 @@ impl TaskRules {
         }
         if is_shared_now && entry.has_unreadable_due && after.due.is_none() {
             return Err(EditProblem::Invalid(TaskProblem::DateUnreadable));
+        }
+        if is_moved && entry.task.origin.is_some() {
+            return Err(EditProblem::Invalid(TaskProblem::FollowsAnother));
         }
         let becomes_private = after.visibility == Visibility::Private;
         let assignees = [occurrence.assignee, TaskAssignees::find_regular(entry)];
@@ -158,7 +166,8 @@ mod tests {
 
     use super::*;
     use crate::{
-        household::{ResponsibilityId, Timestamp},
+        household::{ResponsibilityId, TaskId, Timestamp},
+        next_step::{NextStep, TaskOrigin, test_data::after_listing},
         reminder::test_data::{PARTNER, task},
         responsibility::{
             PartOwner, Responsibility,
@@ -170,6 +179,7 @@ mod tests {
 
     fn check(title: &str) -> Result<(), TaskProblem> {
         TaskRules::check(&TaskDraft {
+            next_steps: Vec::new(),
             notes: String::new(),
             title: title.into(),
             visibility: Visibility::Shared,
@@ -210,6 +220,7 @@ mod tests {
 
     fn edit(before: Visibility, after: Visibility, has_new_due: bool) -> TaskEdit {
         let draft = |visibility| TaskDraft {
+            next_steps: Vec::new(),
             notes: String::new(),
             title: "Buy shoes".into(),
             visibility,
@@ -302,6 +313,58 @@ mod tests {
             let edit = edit(PRIVATE, to, false);
             let occurrence = occurrence(is_in, false);
             assert_eq!(check_shown(&occurrence, &edit, &changed), expected);
+        }
+    }
+
+    #[test]
+    fn steps_somebody_else_changed_are_not_overwritten() {
+        let mut edit = edit(SHARED, SHARED, false);
+        edit.after.next_steps = after_listing();
+        let check = |current| check_shown(&occurrence(SHARED, false), &edit, current);
+        assert_eq!(check(&edit.before), APPLY);
+        let other = TaskDraft {
+            next_steps: vec![NextStep::EndSeries],
+            ..edit.before.clone()
+        };
+        assert_eq!(check(&other), Err(EditProblem::OutOfDate));
+        // Whoever left them alone changes nothing about them.
+        let untouched = TaskEdit {
+            after: edit.before.clone(),
+            ..edit.clone()
+        };
+        assert_eq!(
+            check_shown(&occurrence(SHARED, false), &untouched, &other),
+            APPLY
+        );
+        let too_many = TaskEdit {
+            after: TaskDraft {
+                next_steps: vec![NextStep::EndSeries; 6],
+                ..edit.before.clone()
+            },
+            ..edit.clone()
+        };
+        let invalid = Err(EditProblem::Invalid(TaskProblem::TooManySteps));
+        assert_eq!(
+            check_shown(&occurrence(SHARED, false), &too_many, &edit.before),
+            invalid
+        );
+    }
+
+    #[test]
+    fn what_follows_another_task_stays_where_that_one_is() {
+        for (before, after) in [(SHARED, PRIVATE), (PRIVATE, SHARED), (SHARED, SHARED)] {
+            let mut occurrence = occurrence(before, false);
+            occurrence.entry.task.origin = Some(TaskOrigin {
+                task_id: TaskId::from_bytes([9; 16]),
+                number: 1,
+            });
+            let edit = edit(before, after, false);
+            let expected = if before == after {
+                APPLY
+            } else {
+                Err(EditProblem::Invalid(TaskProblem::FollowsAnother))
+            };
+            assert_eq!(check_shown(&occurrence, &edit, &edit.before), expected);
         }
     }
 

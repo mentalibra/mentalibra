@@ -14,6 +14,8 @@
   } from "#lib/responsibilities/responsibilities.ts";
   import AssigneeSelect from "./AssigneeSelect.svelte";
   import { firstDate, isPossibleEvery, rhythmText } from "./rhythm.ts";
+  import { adSteps, toFields, toSteps } from "./nextSteps.ts";
+  import NextStepsFields from "./NextStepsFields.svelte";
   import RhythmFields from "./RhythmFields.svelte";
   import SeasonFields from "./SeasonFields.svelte";
   import {
@@ -59,6 +61,10 @@
     NoWeekday: "taskNoWeekday",
     EveryOutOfRange: "taskEveryOutOfRange",
     DateOutOfRange: "taskDateOutOfRange",
+    TooManySteps: "taskTooManySteps",
+    StepTitleUnusable: "taskStepTitleUnusable",
+    StepDaysOutOfRange: "taskStepDaysOutOfRange",
+    FollowsAnother: "taskFollowsAnother",
   };
   // The form keeps what it began with, whatever a sync brings meanwhile.
   // svelte-ignore state_referenced_locally
@@ -78,6 +84,8 @@
   let responsibilities = $state.raw<ResponsibilityRow[]>([]);
   let assignee = $state(before.assignee ?? "");
   let personIds = $state(before.person_ids);
+  let nextSteps = $state(toFields(before.next_steps));
+  let isPlanning = $state(before.next_steps.length > 0);
   let isPrivate = $state(before.visibility === "Private");
   let problem = $state<TaskProblem | null>(null);
   let failure = $state<
@@ -121,6 +129,7 @@
           rhythm: typedRhythm,
         }
       : null,
+    next_steps: toSteps(nextSteps),
   });
   const followed = $derived(
     responsibilities.find((row) => row.responsibility_id === responsibilityId),
@@ -179,6 +188,11 @@
   function planForSeason(suggested: string) {
     date = suggested;
     rhythm ??= { every: 1, unit: "Years", weekdays: [] };
+  }
+
+  function planAd() {
+    title ||= t(locale, "nextAdTitle");
+    nextSteps = adSteps(locale);
   }
 
   async function save() {
@@ -264,7 +278,7 @@
       <p class="hint">{rhythmHint}</p>
     {/if}
   {/if}
-  {#if !create}
+  {#if !create && !edited?.follows_task}
     <label class="choice">
       <input type="checkbox" bind:checked={isPrivate} />
       <span>
@@ -307,6 +321,26 @@
         {t(locale, "handOverAsksFirst").replace("{name}", () => asked.name)}
       </p>
     {/if}
+  {/if}
+  {#if isPlanning}
+    <fieldset>
+      <legend>{t(locale, "nextTitle")}</legend>
+      <p class="hint">{t(locale, "nextHint")}</p>
+      {#if nextSteps.tasks.length === 0}
+        <button type="button" class="quiet" onclick={planAd}>
+          {t(locale, "nextAd")}
+        </button>
+      {/if}
+      <NextStepsFields
+        bind:value={nextSteps}
+        canEnd={edited?.follows_task ?? false}
+        levels={2}
+      />
+    </fieldset>
+  {:else}
+    <button type="button" class="quiet" onclick={() => (isPlanning = true)}>
+      {t(locale, "nextOpen")}
+    </button>
   {/if}
   <div class="notes">
     <label for={notesId}>{t(locale, "taskNotesField")}</label>

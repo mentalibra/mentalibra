@@ -182,6 +182,7 @@ fn create_row(occurrence: &TaskOccurrence, names: &Names<'_>, local_time: &Local
         draft: occurrence.into(),
         is_substituted: occurrence.is_substituted,
         is_recurring: is_recurring(occurrence),
+        follows_task: task.origin.is_some(),
         assignee_name: assignee
             .filter(|person| person.is_member)
             .map(|person| person.name.clone()),
@@ -328,7 +329,11 @@ mod tests {
     fn task(title: &str, visibility: Visibility, assignee: Option<MemberId>) -> TaskOccurrence {
         TaskOccurrence {
             entry: TaskEntry {
+                is_ended: false,
                 task: Task {
+                    last_date: None,
+                    next_steps: Vec::new(),
+                    origin: None,
                     notes: String::new(),
                     offers: Vec::new(),
                     task_id: TaskId::from_bytes([title.as_bytes()[0]; 16]),
@@ -453,6 +458,7 @@ mod tests {
     #[test]
     fn done_shows_each_occurrence_of_the_last_30_days_the_latest_first() {
         let done = |number, on, at, completed_by| Completion {
+            next_steps: Vec::new(),
             number,
             device_id: DeviceId::from_bytes([1; 16]),
             due: None,
@@ -544,6 +550,7 @@ mod tests {
     fn done_shows_the_last_one_of_a_series_that_ended_however_old_it_is() {
         let old = date(2020, 1, 1);
         let done = |number| Completion {
+            next_steps: Vec::new(),
             number,
             device_id: DeviceId::from_bytes([1; 16]),
             due: Some(old),

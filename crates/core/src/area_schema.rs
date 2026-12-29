@@ -21,6 +21,14 @@
 //!                trashed_at, substitute { number, assignee }, number }
 //!                In the private area also moved_from, moved_to: the map in
 //!                the family area that this one replaces or that replaces it
+//!                next_steps (JSON, also in a completion: what followed
+//!                then). Needs version 1
+//!   next_task:<id>:<field>
+//!              Only what was changed about a task that follows from a
+//!              completion: title, notes, persons, assignment, due,
+//!              next_steps, completion:<number>:<device> (each JSON),
+//!              offer (JSON), number, trashed_at. detached (JSON): all it
+//!              began with, once the task before is gone from this area
 //!   due        { number, date, rhythm_date, time, time_zone, start, every,
 //!                rhythm, weekdays }
 //!   due and substitute are always replaced as a whole
@@ -262,6 +270,12 @@ pub(crate) const OWNERS: &str = "owners";
 pub(crate) const OFFER: &str = "offer";
 /// Starts the key of what became of an offer for a task.
 pub(crate) const TASK_OFFER: &str = "task_offer:";
+pub(crate) const NEXT_STEPS: &str = "next_steps";
+/// Starts the keys of what was changed about a task that follows another.
+pub(crate) const NEXT_TASK: &str = "next_task:";
+pub(crate) const ASSIGNMENT: &str = "assignment";
+pub(crate) const COMPLETION: &str = "completion:";
+pub(crate) const DETACHED: &str = "detached";
 pub(crate) const NOTES: &str = "notes";
 /// Starts the key of the answer to an offer, inside its responsibility.
 pub(crate) const REFUSAL: &str = "refusal:";
@@ -294,6 +308,12 @@ pub(crate) const SHEET_SEAL: &str = "sheet_seal:";
 /// Where the task is, at the root of its area.
 pub(crate) fn task_key(task_id: TaskId) -> String {
     format!("{TASK}{task_id}")
+}
+
+/// Starts the keys of what was changed about the task, at the root of its
+/// area.
+pub(crate) fn next_task_prefix(task_id: TaskId) -> String {
+    format!("{NEXT_TASK}{task_id}:")
 }
 
 /// Where it says that an offer for a task is over, at the root of the area.

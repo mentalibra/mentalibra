@@ -50,12 +50,16 @@ impl TaskUpdate {
             visibility,
             has_unreadable_due,
             responsibility,
+            is_ended,
         } = occurrence.entry.clone();
         if before.title != after.title {
             task.title.clone_from(&after.title);
         }
         if before.notes != after.notes {
             task.notes.clone_from(&after.notes);
+        }
+        if before.next_steps != after.next_steps {
+            task.next_steps.clone_from(&after.next_steps);
         }
         task.person_ids
             .retain(|id| !before.person_ids.contains(id) || after.person_ids.contains(id));
@@ -116,6 +120,7 @@ impl TaskUpdate {
             task,
             // Read again with the next list.
             responsibility,
+            is_ended,
             visibility: after.visibility,
             has_unreadable_due: has_unreadable_due && !has_new_due,
         })
@@ -355,6 +360,7 @@ mod tests {
     use super::*;
     use crate::{
         household::{DoingId, ResponsibilityId, Timestamp},
+        next_step::{NextStep, test_data::after_listing},
         responsibility::{
             PartOwner, Responsibility,
             test_data::{owners, shoes},
@@ -373,11 +379,11 @@ mod tests {
         let done = [1, 2, 3].map(|number| completion(number, date(2026, 12, 25)));
         let mut task = task_entry(1, Visibility::Shared).task;
         for index in [1, 2, 0] {
-            task = TaskUpdate::complete(task, done[index]);
+            task = TaskUpdate::complete(task, done[index].clone());
         }
         assert_eq!(task.completions, done);
         let task = TaskUpdate::reopen(task, 2);
-        assert_eq!(task.completions, [done[0], done[2]]);
+        assert_eq!(task.completions, [done[0].clone(), done[2].clone()]);
     }
 
     #[test]
@@ -507,6 +513,7 @@ mod tests {
     /// What the form shows of a task.
     fn draft(entry: &TaskEntry, due: Option<TaskDueDraft>) -> TaskDraft {
         TaskDraft {
+            next_steps: Vec::new(),
             notes: entry.task.notes.clone(),
             title: entry.task.title.clone(),
             visibility: entry.visibility,
@@ -552,6 +559,7 @@ mod tests {
         let before = draft(&entry, None);
         // Meanwhile somebody else changed everything.
         entry.task.title = "Theirs".into();
+        entry.task.next_steps = vec![NextStep::EndSeries];
         entry.task.person_ids = BTreeSet::from([MIA, KIM]);
         assert_eq!(apply(&entry, before.clone(), before.clone(), "UTC"), entry);
         let mut handed_over = entry.clone();
@@ -573,9 +581,11 @@ mod tests {
         let after = TaskDraft {
             assignee: None,
             due: Some(day(DAY, None)),
+            next_steps: after_listing(),
             ..before.clone()
         };
         let changed = apply(&entry, before, after, "UTC");
+        assert_eq!(changed.task.next_steps, after_listing());
         assert_eq!(changed.task.assignee, None);
         assert_eq!(changed.task.notes, "Size 31");
         assert_eq!(changed.task.substitute, None);

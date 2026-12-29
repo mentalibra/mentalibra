@@ -255,6 +255,7 @@ mod tests {
                 rhythm: None,
             });
             let input = TaskInput {
+                next_steps: Vec::new(),
                 notes: String::new(),
                 responsibility_id: None,
                 title: title.into(),

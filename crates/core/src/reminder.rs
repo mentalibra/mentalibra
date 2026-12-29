@@ -349,7 +349,11 @@ pub(crate) mod test_data {
         id[..title.len().min(16)].copy_from_slice(&title.as_bytes()[..title.len().min(16)]);
         TaskOccurrence {
             entry: TaskEntry {
+                is_ended: false,
                 task: Task {
+                    last_date: None,
+                    next_steps: Vec::new(),
+                    origin: None,
                     notes: String::new(),
                     offers: Vec::new(),
                     task_id: TaskId::from_bytes(id),

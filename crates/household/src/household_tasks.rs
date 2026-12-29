@@ -347,7 +347,11 @@ mod tests {
 
     fn entry(visibility: Visibility, title: &str) -> TaskEntry {
         TaskEntry {
+            is_ended: false,
             task: Task {
+                last_date: None,
+                next_steps: Vec::new(),
+                origin: None,
                 notes: String::new(),
                 offers: Vec::new(),
                 task_id: TaskId::from_bytes([7; 16]),

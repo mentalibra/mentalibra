@@ -52,7 +52,11 @@ impl TaskOccurrences {
             is_substituted: assignee != regular,
             date: current.map(|current| current.date),
             due: local_due,
-            is_done: current.map_or(done.is_some(), |current| current.is_done),
+            is_done: entry.is_ended
+                || current.map_or(done.is_some(), |current| {
+                    let last_date = entry.task.last_date;
+                    current.is_done || last_date.is_some_and(|last| current.date > last)
+                }),
             can_reopen: CompletionRules::can_reopen(first_open, last),
             completions,
             entry,
