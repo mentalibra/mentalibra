@@ -30,3 +30,4 @@ Every important decision lives in its own short file: context, decision, consequ
 | [0024](0024-encrypted-backups-in-a-folder.md) | Encrypted backups in a folder of the household's choice | accepted |
 | [0025](0025-daily-routines-that-count-back.md) | Daily routines that count back from their goal | accepted |
 | [0026](0026-accompany-a-routine-and-keep-it-quiet.md) | Accompany a routine and keep it quiet | accepted |
+| [0027](0027-week-plan-that-can-be-printed.md) | A week plan that can be printed | proposed |
