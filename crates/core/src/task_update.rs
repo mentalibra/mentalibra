@@ -554,6 +554,10 @@ mod tests {
         entry.task.title = "Theirs".into();
         entry.task.person_ids = BTreeSet::from([MIA, KIM]);
         assert_eq!(apply(&entry, before.clone(), before.clone(), "UTC"), entry);
+        let mut handed_over = entry.clone();
+        handed_over.task.assignee = Some(KIM);
+        let changed = apply(&handed_over, before.clone(), before.clone(), "UTC");
+        assert_eq!(changed, handed_over);
 
         let after = TaskDraft {
             title: "Mine".into(),
