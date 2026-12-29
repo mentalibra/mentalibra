@@ -3,13 +3,16 @@
 use std::collections::BTreeSet;
 
 use mentalibra_core::{
+    household::AreaDocument,
     inbox::{InboxContent, OpenedEntry, OpenedInbox, SealedEntry},
     inbox_codec::InboxCodec,
     inbox_document_mapper::InboxDocumentMapper,
     inbox_rules::InboxRules,
 };
 use mentalibra_store::{
-    background_key_deriver::BackgroundKeyDeriver, encryptor::Encryptor, keys::KeyedArea,
+    background_key_deriver::BackgroundKeyDeriver,
+    encryptor::Encryptor,
+    keys::{BackgroundKeys, KeyedArea},
     save_error::SaveError,
 };
 
@@ -35,16 +38,23 @@ impl SealedInbox {
             // From the keyring, never from a document: another device could
             // put its own key there and read along.
             let keys = open.keyring.background.clone()?;
-            let area = open.into_background_area()?;
-            let plaintexts = contents.iter().map(InboxCodec::encode_content);
-            let entries: Vec<_> = plaintexts
-                .map(|plaintext| Encryptor::seal_for_inbox(&keys, &plaintext))
-                .collect();
-            Some(vec![KeyedArea {
-                document: InboxDocumentMapper::write(area.document, &entries),
-                key: area.key,
-            }])
+            let KeyedArea { document, key } = open.into_background_area()?;
+            let document = Self::write(document, &keys, contents);
+            Some(vec![KeyedArea { document, key }])
         })
+    }
+
+    /// The same for a background area that is being changed right now.
+    pub fn write(
+        background: AreaDocument,
+        keys: &BackgroundKeys,
+        contents: &[InboxContent],
+    ) -> AreaDocument {
+        let plaintexts = contents.iter().map(InboxCodec::encode_content);
+        let entries: Vec<_> = plaintexts
+            .map(|plaintext| Encryptor::seal_for_inbox(keys, &plaintext))
+            .collect();
+        InboxDocumentMapper::write(background, &entries)
     }
 
     /// Everything that waits. `None` unless the private area is open.

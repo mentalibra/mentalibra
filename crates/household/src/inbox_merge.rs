@@ -55,11 +55,12 @@ impl InboxMerge {
             let CurrentEntry {
                 feed,
                 version,
-                opened,
+                content,
+                sealed,
             } = entry;
-            let batch = ImportBatchFactory::create(&feed, opened.content);
-            if self.events.save_private(batch, &version, now)? {
-                taken_over.push(opened.sealed);
+            let batch = ImportBatchFactory::create(&feed, content);
+            if self.events.save_private(&feed, batch, &version, now)? {
+                taken_over.extend(sealed);
             }
         }
         self.inbox.remove(&taken_over)?;
@@ -75,13 +76,13 @@ mod tests {
         event::EventSource,
         event_document_mapper::EventDocumentMapper,
         event_draft::EventVisibility,
-        feed::{Feed, FeedDraft},
+        feed::{Feed, FeedDraft, ImportBatch, ImportedEvent},
         feed_document_mapper::FeedDocumentMapper,
         household::{AreaId, FeedId, MemberId},
         inbox::{InboxContent, ObjectState, SealedEntry},
         inbox_codec::InboxCodec,
         inbox_document_mapper::InboxDocumentMapper,
-        job::JobTrigger,
+        job::{DueJob, JobOutcome, JobTrigger},
         job_document_mapper::JobDocumentMapper,
         job_factory::JobFactory,
         visibility::Visibility,
@@ -100,10 +101,13 @@ mod tests {
         household_invitation_rules::HouseholdInvitationPurpose,
         household_reminders::HouseholdReminders,
         job_interactors::JobInteractors,
+        private_import::PrivateImport,
         private_reminders::PrivateReminders,
         setup_interactors::test_data::PIN,
         sync_interactors::test_data::{TestHome, robin},
     };
+
+    const OTHER_LINK: &str = "https://example.org/other.ics";
 
     fn private_feed() -> FeedDraft {
         FeedDraft {
@@ -429,22 +433,160 @@ mod tests {
         assert_eq!(fixture.loaded(), after, "once is enough");
     }
 
+    fn batch_of(feed: &Feed, events: Vec<ImportedEvent>) -> ImportBatch {
+        ImportBatch {
+            feed_id: feed.feed_id,
+            person_ids: feed.person_ids.clone(),
+            events,
+            is_complete: true,
+        }
+    }
+
     #[test]
-    fn nothing_leaves_the_inbox_if_the_area_is_locked_in_between() {
+    fn nothing_is_taken_over_once_the_area_is_locked_or_the_feed_has_changed() {
         let fixture = subscribed(&["Session"]);
         let events = ImportedEvents::new(fixture.home.changes());
-        fixture.lock();
-        let batch = mentalibra_core::feed::ImportBatch {
-            feed_id: fixture.feed_id,
-            person_ids: [].into(),
-            events: Vec::new(),
-            is_complete: true,
+        let feed = fixture.loaded().unwrap();
+        let save = |feed: &Feed| {
+            let now = ClockProvider::read_clock();
+            let batch = batch_of(feed, Vec::new());
+            events.save_private(feed, batch, "v1", now).unwrap()
         };
-        let now = ClockProvider::read_clock();
-        assert!(!events.save_private(batch.clone(), "v1", now).unwrap());
+        fixture.lock();
+        assert!(!save(&feed));
         fixture.open();
-        assert!(events.save_private(batch.clone(), "v1", now).unwrap());
-        assert!(events.save_private(batch, "v1", now).unwrap());
+        assert!(save(&feed));
+        assert!(save(&feed), "it is all there already");
+
+        fixture.jobs.run_due_jobs(JobTrigger::Synced);
+        assert!(!save(&feed), "another version was loaded in the meantime");
+        assert_eq!(list_titles(&fixture.home), ["Session"]);
+    }
+
+    /// As if the app had been closed in between.
+    #[test]
+    fn a_takeover_that_was_interrupted_is_finished_the_next_time() {
+        let fixture = subscribed(&["Session"]);
+        fixture.lock();
+        fixture.jobs.run_due_jobs(JobTrigger::Synced);
+        fixture.open();
+        let open = fixture.home.session.read_syncable_household().unwrap();
+        let content = SealedInbox::open(open).unwrap().entries.remove(0).content;
+        let feed = fixture.loaded().unwrap();
+        let version = feed.loaded_version.clone().unwrap();
+        let batch = batch_of(&feed, content.events);
+        let events = ImportedEvents::new(fixture.home.changes());
+        let now = ClockProvider::read_clock();
+        assert!(events.save_private(&feed, batch, &version, now).unwrap());
+        assert_eq!(waiting(&fixture.home).len(), 1);
+
+        fixture.jobs.merge_inbox();
+        assert_eq!(waiting(&fixture.home), []);
+        assert_eq!(list_titles(&fixture.home), ["Session"]);
+        assert_eq!(fixture.loaded(), Some(feed));
+    }
+
+    #[test]
+    fn a_slow_device_does_not_replace_what_a_faster_one_brought() {
+        let fixture = subscribed(&["Session"]);
+        fixture.lock();
+        let before = fixture.loaded().unwrap();
+        fixture.jobs.run_due_jobs(JobTrigger::Synced);
+        let (entries, after) = (waiting(&fixture.home), fixture.loaded());
+        let slow = PrivateImport::new(fixture.home.changes());
+        let batch = batch_of(&before, Vec::new());
+        assert!(!slow.save(&before, before.clone(), &batch).unwrap());
+        let feeds = HouseholdFeeds::new(fixture.home.session.clone(), fixture.home.changes());
+        let now = ClockProvider::read_clock();
+        feeds.request_again(&[before], now).unwrap();
+        assert_eq!(waiting(&fixture.home), entries);
+        assert_eq!(fixture.loaded(), after);
+    }
+
+    /// Two devices of the same person that know the same private feed.
+    fn two_own_devices() -> (TestHome, TestHome, FeedId) {
+        let mut peers = loopback_peers(2).into_iter();
+        let phone = TestHome::founded(peers.next().unwrap());
+        let laptop = phone.invite(peers.next().unwrap(), HouseholdInvitationPurpose::OwnDevice);
+        for home in [&phone, &laptop] {
+            home.sync.start_answering();
+        }
+        let on_phone = feeds(&phone, Arc::new(MemoryFiles::default()));
+        on_phone.save_feed(private_feed()).unwrap();
+        phone.sync_until(|| !list_private(&laptop).is_empty());
+        let feed_id = list_private(&phone).remove(0).feed_id;
+        (phone, laptop, feed_id)
+    }
+
+    fn list_private(home: &TestHome) -> Vec<Feed> {
+        FeedDocumentMapper::list(&background(home).document, Visibility::Private)
+    }
+
+    fn of(events: &[&str]) -> Arc<MemoryFiles> {
+        let files = Arc::new(MemoryFiles::default());
+        put(&files, events);
+        files
+    }
+
+    #[test]
+    fn devices_that_were_apart_agree_again() {
+        let (phone, laptop, feed_id) = two_own_devices();
+        phone.jobs_without_partners(of(&["Old", "Both"]), JobTrigger::Synced);
+        laptop.jobs_without_partners(of(&["Both", "New"]), JobTrigger::Synced);
+        assert_eq!(list_titles(&phone), ["Both", "Old"]);
+        assert_eq!(list_titles(&laptop), ["Both", "New"]);
+        let count = |home: &TestHome| {
+            let private = home.open_areas().1.document;
+            FeedDocumentMapper::list_applied_versions(&private, feed_id).len()
+        };
+        phone.sync_until(|| count(&phone) == 2 && count(&laptop) == 2);
+
+        let files = of(&["Both", "New"]);
+        jobs(&phone, files).run_due_jobs(JobTrigger::Synced);
+        let is_right = |home| list_titles(home) == ["Both", "New"] && count(home) == 1;
+        phone.sync_until(|| is_right(&phone) && is_right(&laptop));
+        let before = list_private(&phone);
+        assert!(before[0].loaded_version.is_some());
+        jobs(&laptop, of(&[])).merge_inbox();
+        assert_eq!(list_private(&laptop), before, "nothing to fetch again");
+    }
+
+    #[test]
+    fn the_same_content_fetched_twice_is_taken_over_once() {
+        let (phone, laptop, _) = two_own_devices();
+        for home in [&phone, &laptop] {
+            home.session.forget_private_area();
+            home.jobs_without_partners(of(&["Session"]), JobTrigger::Synced);
+            assert_eq!(waiting(home).len(), 1);
+        }
+        phone.sync_until(|| waiting(&phone).len() == 2 && waiting(&laptop).len() == 2);
+        let before = list_private(&phone);
+        let mut app = phone.device.launch_app(&phone.session);
+        app.start();
+        app.unlock_app(PIN).unwrap();
+        jobs(&phone, of(&[])).merge_inbox();
+        assert_eq!(list_titles(&phone), ["Session"]);
+        assert_eq!(waiting(&phone), []);
+        assert_eq!(list_private(&phone), before, "nothing to fetch again");
+    }
+
+    #[test]
+    fn what_cannot_be_read_goes_with_its_feed() {
+        let fixture = subscribed(&["Session"]);
+        fixture.lock();
+        fixture.jobs.run_due_jobs(JobTrigger::Synced);
+        let area_id = background(&fixture.home).key.area_id;
+        let mut entry = waiting(&fixture.home).remove(0);
+        entry.source = EventSource::Unknown;
+        fixture.change(area_id, |area| {
+            area.document = InboxDocumentMapper::write(area.document.clone(), &[entry]);
+        });
+        fixture.jobs.merge_inbox();
+        assert_eq!(waiting(&fixture.home).len(), 1);
+        fixture.open();
+        let id = fixture.feed_id.to_string();
+        fixture.feeds.remove_feed(&id).unwrap();
+        assert_eq!(waiting(&fixture.home), []);
     }
 
     /// Anybody who has the public half of the key can seal. Another member
@@ -472,24 +614,64 @@ mod tests {
         fixture.jobs.merge_inbox();
         assert_eq!(list_titles(&fixture.home), before);
         assert_eq!(waiting(&fixture.home), []);
+    }
 
-        // A shared feed and job with the identifier of the private one.
-        let (family, _) = fixture.home.open_areas();
-        fixture.change(family.key.area_id, |area| {
+    /// Another member writes a job with the identifier of the private feed
+    /// into the family area, and later a shared feed as well.
+    #[test]
+    fn a_hostile_member_learns_nothing_through_a_job() {
+        let fixture = subscribed(&["Session"]);
+        fixture.files.put(OTHER_LINK, Ok(&file(&["Trap"])));
+        fixture.jobs.run_due_jobs(JobTrigger::Synced);
+        let private = fixture.loaded().unwrap();
+        let job_id = JobFactory::find_feed_job(fixture.feed_id);
+        let family = || fixture.home.open_areas().0;
+        let now = Timestamp { unix_millis: 0 };
+        fixture.change(family().key.area_id, |area| {
+            let job = JobFactory::create_for_feed(fixture.feed_id, now);
+            area.document = JobDocumentMapper::write(area.document.clone(), &job);
+        });
+        // Without the clean-up that would remove the job first.
+        let due = DueJob {
+            job: JobDocumentMapper::find(&family().document, job_id)
+                .unwrap()
+                .job,
+            area_id: family().key.area_id,
+        };
+        assert!(fixture.jobs.run_job(&due));
+        let result = JobDocumentMapper::find(&family().document, job_id).unwrap();
+        let outcome = result.job.last_run.unwrap().outcome;
+        assert_eq!(outcome, JobOutcome::Cancelled);
+
+        fixture.change(family().key.area_id, |area| {
             let feed = Feed {
                 visibility: Visibility::Shared,
                 name: "Made up".into(),
-                ..fixture.loaded().unwrap()
+                url: OTHER_LINK.into(),
+                loaded_version: None,
+                ..private.clone()
             };
-            let now = mentalibra_core::household::Timestamp { unix_millis: 0 };
-            let job = JobFactory::create_for_feed(feed.feed_id, now);
-            let document = FeedDocumentMapper::write(area.document.clone(), &feed);
-            area.document = JobDocumentMapper::write(document, &job);
+            area.document = FeedDocumentMapper::write(area.document.clone(), &feed);
         });
         fixture.load(&["Secret"]);
-        let (family, _) = fixture.home.open_areas();
-        let events = EventDocumentMapper::list(&family.document, Visibility::Shared);
-        assert!(events.iter().all(|entry| entry.event.title != "Secret"));
+        let events = EventDocumentMapper::list(&family().document, Visibility::Shared);
+        let titles = events.iter().map(|entry| entry.event.title.as_str());
+        assert_eq!(titles.collect::<Vec<_>>(), ["Trap"]);
+        assert_eq!(list_titles(&fixture.home), ["Secret", "Trap"]);
+        let trap = list_events(&fixture.home).remove(1);
+        assert_eq!(trap.feed_name, None, "nor the name of the private one");
+        let rows = fixture.jobs.show_background_work().rows;
+        let names = rows.iter().map(|row| row.name.as_deref());
+        assert_eq!(names.collect::<Vec<_>>(), [Some("Therapy"), None]);
+
+        // Only the private one can be seen and removed.
+        let shown = fixture.feeds.show_feeds().feeds;
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].name, "Therapy");
+        let id = fixture.feed_id.to_string();
+        fixture.feeds.remove_feed(&id).unwrap();
+        assert_eq!(fixture.loaded(), None);
+        assert_eq!(list_titles(&fixture.home), ["Trap"]);
     }
 
     #[test]

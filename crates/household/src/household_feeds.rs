@@ -42,14 +42,19 @@ impl HouseholdFeeds {
         open.map(|open| Self::list_from(&open)).unwrap_or_default()
     }
 
-    /// The private ones first, then the shared ones.
+    /// The private ones first, then the shared ones. Without a shared one that
+    /// has the identifier of a private one: only a changed app of another
+    /// member can do that, and nothing of the private one may follow it.
     pub fn list_from(open: &OpenHousehold) -> Vec<Feed> {
         let background = find_background(open);
         let private = background.map(|area| FeedDocumentMapper::list(area, Visibility::Private));
+        let mut feeds = private.unwrap_or_default();
+        let private_ids: BTreeSet<_> = feeds.iter().map(|feed| feed.feed_id).collect();
         let family = find_document(open, open.keyring.family_key.area_id);
         let shared = family.map(|area| FeedDocumentMapper::list(area, Visibility::Shared));
-        let private = private.into_iter().flatten();
-        private.chain(shared.into_iter().flatten()).collect()
+        let shared = shared.into_iter().flatten();
+        feeds.extend(shared.filter(|feed| !private_ids.contains(&feed.feed_id)));
+        feeds
     }
 
     /// The private ones with what the private area has of them. `None` while
@@ -64,11 +69,27 @@ impl HouseholdFeeds {
         Some(feeds.collect())
     }
 
-    /// If another member used the identifier of a private one for a shared
-    /// one, the private one counts.
     pub fn find(&self, feed_id: FeedId) -> Option<Feed> {
         let mut feeds = self.list().into_iter();
         feeds.find(|feed| feed.feed_id == feed_id)
+    }
+
+    /// Only the one in the same area as its job. Other members can write any
+    /// identifier into the family area.
+    pub fn find_in_area(&self, feed_id: FeedId, area_id: AreaId) -> Option<Feed> {
+        let open = self.session.read_syncable_household()?;
+        let mut visibilities = [Visibility::Private, Visibility::Shared].into_iter();
+        let visibility =
+            visibilities.find(|visibility| Self::find_area(&open, *visibility) == Some(area_id))?;
+        FeedDocumentMapper::find(find_document(&open, area_id)?, feed_id, visibility)
+    }
+
+    /// Where feeds and their jobs are kept.
+    pub fn find_area(open: &OpenHousehold, visibility: Visibility) -> Option<AreaId> {
+        match visibility {
+            Visibility::Shared => Some(open.keyring.family_key.area_id),
+            Visibility::Private => Some(open.keyring.background.as_ref()?.area_key.area_id),
+        }
     }
 
     /// Loads it at once, also after a change: the link or the persons may be
@@ -92,9 +113,8 @@ impl HouseholdFeeds {
         )
     }
 
-    /// Whether the feed had no events at all, and which version waits in the
-    /// inbox or was taken over from there. The others need not hurry to hear
-    /// of it. Returns whether the feed still was as in `before`. If not,
+    /// Whether the feed had no events at all. The others need not hurry to
+    /// hear of it. Returns whether the feed still was as in `before`. If not,
     /// nothing is noted: what was loaded may be the wrong calendar.
     pub fn note_loaded(&self, before: &Feed, loaded: &Feed) -> Result<bool, SaveError> {
         let mut is_same = false;
@@ -112,19 +132,16 @@ impl HouseholdFeeds {
     }
 
     /// Lets private feeds be fetched as if for the first time, the next time
-    /// that any own device looks for work.
-    pub fn request_again(
-        &self,
-        feed_ids: &BTreeSet<FeedId>,
-        now: Timestamp,
-    ) -> Result<(), SaveError> {
-        if feed_ids.is_empty() {
+    /// that any own device looks for work. Not one that is different from what
+    /// it is in `outdated` by now: it was changed or loaded in the meantime.
+    pub fn request_again(&self, outdated: &[Feed], now: Timestamp) -> Result<(), SaveError> {
+        if outdated.is_empty() {
             return Ok(());
         }
         self.area_changes.save_quietly(|open| {
             let KeyedArea { mut document, key } = open.into_background_area()?;
             let mut feeds = FeedDocumentMapper::list(&document, Visibility::Private);
-            feeds.retain(|feed| feed_ids.contains(&feed.feed_id));
+            feeds.retain(|feed| outdated.contains(feed));
             for feed in feeds {
                 let feed = Feed {
                     loaded_version: None,
@@ -175,7 +192,7 @@ fn choose_area(open: OpenHousehold, visibility: Visibility) -> Option<KeyedArea>
 }
 
 fn find_background(open: &OpenHousehold) -> Option<&AreaDocument> {
-    find_document(open, open.keyring.background.as_ref()?.area_key.area_id)
+    find_document(open, HouseholdFeeds::find_area(open, Visibility::Private)?)
 }
 
 fn find_document(open: &OpenHousehold, area_id: AreaId) -> Option<&AreaDocument> {

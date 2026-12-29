@@ -5,6 +5,9 @@ use std::collections::BTreeSet;
 use crate::{
     event::{Event, EventSource},
     household::FeedId,
+    inbox::WaitingEntry,
+    inbox_identifiers::InboxIdentifiers,
+    job::{Job, JobKind},
     visibility::Visibility,
 };
 
@@ -28,6 +31,28 @@ impl LeftoverRules {
         matches!(event.source, EventSource::Feed(feed_id) if removed_ids.contains(&feed_id))
     }
 
+    /// Whether what waits in the inbox was fetched for a feed that is not
+    /// there any more. What cannot be read tells only by its place whose it
+    /// was: that goes once the feed was removed for sure.
+    pub fn is_waiting_for_nobody(
+        entry: &WaitingEntry,
+        feed_ids: &BTreeSet<FeedId>,
+        removed_ids: &BTreeSet<FeedId>,
+    ) -> bool {
+        match entry.sealed.as_ref().map(|sealed| sealed.source) {
+            Some(EventSource::Feed(feed_id)) => !feed_ids.contains(&feed_id),
+            Some(EventSource::Mentalibra | EventSource::Unknown) | None => {
+                let mut removed_ids = removed_ids.iter();
+                removed_ids.any(|id| InboxIdentifiers::from_feed(*id) == entry.entry_id)
+            }
+        }
+    }
+
+    /// Whether the job loads a feed that is not in the same area.
+    pub fn is_job_without_feed(job: &Job, feed_ids: &BTreeSet<FeedId>) -> bool {
+        matches!(job.kind, JobKind::Feed(feed_id) if !feed_ids.contains(&feed_id))
+    }
+
     /// Whether the event is in a backup without the feed it came from. Nobody
     /// could change or delete it after a restore.
     pub const fn is_without_feed_in_backup(event: &Event, visibility: Visibility) -> bool {
@@ -41,7 +66,12 @@ impl LeftoverRules {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{event::test_data::plain_event, feed::test_data::FEED_ID};
+    use crate::{
+        event::test_data::plain_event,
+        feed::test_data::FEED_ID,
+        inbox::{ObjectState, SealedEntry, test_data::sealed_entry},
+        job::test_data::new_job,
+    };
 
     #[test]
     fn only_events_of_a_feed_that_is_gone_are_left_over() {
@@ -58,6 +88,47 @@ mod tests {
             };
             assert_eq!(LeftoverRules::is_left_over(&event, &known), expected);
         }
+    }
+
+    #[test]
+    fn whatever_waits_for_a_feed_that_is_gone_waits_for_nobody() {
+        let known = BTreeSet::from([FEED_ID]);
+        let gone = FeedId::from_bytes([6; 16]);
+        let entry = |place: FeedId, source: Option<EventSource>| WaitingEntry {
+            entry_id: InboxIdentifiers::from_feed(place),
+            sealed: source.map(|source| SealedEntry {
+                source,
+                ..sealed_entry(ObjectState::Gone)
+            }),
+        };
+        let is_for_nobody = |entry: &WaitingEntry, removed: &[FeedId]| {
+            let removed = removed.iter().copied().collect();
+            LeftoverRules::is_waiting_for_nobody(entry, &known, &removed)
+        };
+        assert!(!is_for_nobody(
+            &entry(FEED_ID, Some(EventSource::Feed(FEED_ID))),
+            &[gone]
+        ));
+        assert!(is_for_nobody(
+            &entry(gone, Some(EventSource::Feed(gone))),
+            &[]
+        ));
+        for source in [None, Some(EventSource::Unknown)] {
+            let entry = entry(gone, source);
+            assert!(!is_for_nobody(&entry, &[]));
+            assert!(!is_for_nobody(&entry, &[FEED_ID]));
+            assert!(is_for_nobody(&entry, &[FEED_ID, gone]));
+        }
+    }
+
+    #[test]
+    fn a_job_needs_its_feed() {
+        let known = BTreeSet::from([FEED_ID]);
+        let of = |kind| Job { kind, ..new_job() };
+        let is_without = |kind| LeftoverRules::is_job_without_feed(&of(kind), &known);
+        assert!(!is_without(JobKind::Feed(FEED_ID)));
+        assert!(!is_without(JobKind::Unknown));
+        assert!(is_without(JobKind::Feed(FeedId::from_bytes([6; 16]))));
     }
 
     #[test]

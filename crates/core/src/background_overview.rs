@@ -51,7 +51,7 @@ fn build_row(
     BackgroundRow {
         job_id: job.job_id.to_string(),
         name: names
-            .find(|name| name.job_id == job.job_id)
+            .find(|name| (name.job_id, name.area_id) == (job.job_id, entry.area_id))
             .map(|name| name.name.clone()),
         last_success_at: last_run.and_then(|last_run| last_run.last_success_at),
         device_name: device_name.map(|device| device.name.clone()),
@@ -93,6 +93,7 @@ mod tests {
         });
         let names = [JobName {
             job_id: JOB,
+            area_id: FAMILY,
             name: "Holidays".into(),
         }];
         let mut summary =
@@ -179,6 +180,7 @@ mod tests {
         ];
         let names = [(2, "school"), (3, "Club")].map(|(number, name)| JobName {
             job_id: JobId::from_bytes([number; 16]),
+            area_id: FAMILY,
             name: name.into(),
         });
         let summary = BackgroundOverview::build(&jobs, &[], &[], &names, NOON);

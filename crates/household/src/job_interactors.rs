@@ -66,7 +66,7 @@ impl JobInteractors {
             feeds.clone(),
             FeedFile::new(files),
             events.clone(),
-            PrivateImport::new(inbox.clone()),
+            PrivateImport::new(changes.clone()),
         );
         let claims = JobClaims::new(session.clone(), changes.clone(), partner_sync.clone());
         Self {
@@ -138,9 +138,12 @@ impl JobInteractors {
         let mut feeds = HouseholdFeeds::list_from(&open);
         feeds.retain(|feed| is_private_area_open || feed.visibility == Visibility::Shared);
         let feeds = feeds.into_iter();
-        let names = feeds.map(|feed| JobName {
-            job_id: JobFactory::find_feed_job(feed.feed_id),
-            name: feed.name,
+        let names = feeds.filter_map(|feed| {
+            Some(JobName {
+                job_id: JobFactory::find_feed_job(feed.feed_id),
+                area_id: HouseholdFeeds::find_area(&open, feed.visibility)?,
+                name: feed.name,
+            })
         });
         let names: Vec<_> = names.collect();
         let (jobs, statuses) = HouseholdJobs::list(open);
@@ -473,9 +476,16 @@ mod tests {
         !FeedDocumentMapper::list(&family.document, Visibility::Shared).is_empty()
     }
 
+    impl JobInteractors {
+        /// Whether there is a result.
+        pub(crate) fn run_job(&self, due: &DueJob) -> bool {
+            self.execution.run(due)
+        }
+    }
+
     impl TestHome {
         /// As if no other device could be reached.
-        fn jobs_without_partners(&self, files: Arc<MemoryFiles>, trigger: JobTrigger) {
+        pub(crate) fn jobs_without_partners(&self, files: Arc<MemoryFiles>, trigger: JobTrigger) {
             let apart = TestHome::new(loopback_peers(1).remove(0));
             let mut jobs = jobs(self, files.clone());
             jobs.partner_sync = apart.sync.partner_sync();
@@ -489,7 +499,7 @@ mod tests {
                     HouseholdFeeds::new(self.session.clone(), self.changes()),
                     FeedFile::new(files),
                     ImportedEvents::new(self.changes()),
-                    PrivateImport::new(SealedInbox::new(self.changes())),
+                    PrivateImport::new(self.changes()),
                 ),
             );
             jobs.run_due_jobs(trigger);

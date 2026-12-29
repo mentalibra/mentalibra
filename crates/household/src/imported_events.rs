@@ -3,7 +3,7 @@
 use mentalibra_core::{
     event_document_mapper::EventDocumentMapper,
     event_import::{EventImport, ImportResult},
-    feed::ImportBatch,
+    feed::{Feed, ImportBatch},
     feed_document_mapper::FeedDocumentMapper,
     household::{AreaDocument, Timestamp},
     visibility::Visibility,
@@ -41,22 +41,22 @@ impl ImportedEvents {
         })
     }
 
-    /// The same for what a private feed brought in this version. Returns
-    /// whether the private area has all of it now. It may have been closed
-    /// since the content was read; then nothing happens.
+    /// The same for what the private `feed` brought in this version. Returns
+    /// whether the private area has all of it now. Nothing happens if it was
+    /// closed since the content was read, or if the feed is a different one by
+    /// now: a newer version may be there already.
     pub fn save_private(
         &self,
+        feed: &Feed,
         batch: ImportBatch,
         version: &str,
         now: Timestamp,
     ) -> Result<bool, SaveError> {
         let mut is_there = false;
         self.area_changes.save_and_commit(|open| {
-            let feed_id = batch.feed_id;
             let feeds = HouseholdFeeds::list_private(&open)?;
-            let applied = feeds
-                .into_iter()
-                .find(|private| private.feed.feed_id == feed_id)?;
+            let mut feeds = feeds.into_iter();
+            let applied = feeds.find(|private| private.feed == *feed)?;
             let KeyedArea { document, key } = open.into_private_area()?;
             is_there = true;
             let stored = EventDocumentMapper::list(&document, Visibility::Private);
@@ -66,7 +66,8 @@ impl ImportedEvents {
                 return None;
             }
             let document = write_result(document, result);
-            let document = FeedDocumentMapper::write_applied_version(document, feed_id, version);
+            let document =
+                FeedDocumentMapper::write_applied_version(document, feed.feed_id, version);
             Some(KeyedArea { document, key })
         })?;
         Ok(is_there)

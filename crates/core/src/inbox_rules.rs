@@ -27,7 +27,7 @@ impl InboxRules {
 
     /// What of the inbox is what the server had last, for each private feed.
     /// Everything else that waits stays: nobody knows which of two versions
-    /// is the newer one.
+    /// is the newer one. Two devices may have sealed the same content.
     ///
     /// A feed is outdated if its events are not surely those of the version
     /// loaded last. Without such a version it is being fetched already.
@@ -49,17 +49,21 @@ impl InboxRules {
                 .collect();
             let loaded = ObjectState::Present(version.clone());
             match waiting[..] {
-                [opened] if !is_damaged && opened.content.state == loaded => {
+                [first, ..]
+                    if !is_damaged
+                        && first.content.state == loaded
+                        && waiting.iter().all(|entry| entry.content == first.content) =>
+                {
+                    let sealed = waiting.iter().map(|entry| entry.sealed.clone());
                     plan.current.push(CurrentEntry {
                         feed,
                         version,
-                        opened: opened.clone(),
+                        content: first.content.clone(),
+                        sealed: sealed.collect(),
                     });
                 }
                 [] if !is_damaged && applied_versions == [version].into() => {}
-                _ => {
-                    plan.outdated.insert(feed.feed_id);
-                }
+                _ => plan.outdated.push(feed),
             }
         }
         plan
@@ -139,12 +143,16 @@ mod tests {
             let plan = InboxRules::plan(inbox, vec![private_feed(loaded, applied)]);
             let current = plan.current.into_iter().map(|entry| {
                 assert_eq!(entry.feed.feed_id, feed().feed_id);
-                assert_eq!(entry.opened, one);
-                entry.version
+                assert_eq!(entry.content, one.content);
+                (entry.version, entry.sealed.len())
             });
             (current.collect::<Vec<_>>(), plan.outdated.len())
         };
-        let current = (vec!["v1".to_owned()], 0);
+        let current = (vec![("v1".to_owned(), 1)], 0);
+        let mut again = one.clone();
+        again.sealed.ciphertext[0] ^= 1;
+        let mut incomplete = again.clone();
+        incomplete.content.is_complete = false;
         let (fine, outdated) = ((Vec::new(), 0), (Vec::new(), 1));
         let v1 = Some("v1");
         let of_one = inbox(&[one.clone(), elsewhere]);
@@ -152,6 +160,10 @@ mod tests {
         assert_eq!(plan(&of_one, v1, &["v1"]), current);
         assert_eq!(plan(&of_one, Some("v2"), &[]), outdated);
         assert_eq!(plan(&inbox(&[one.clone(), other]), v1, &[]), outdated);
+        let twice = (vec![("v1".to_owned(), 2)], 0);
+        assert_eq!(plan(&inbox(&[one.clone(), again]), v1, &[]), twice);
+        let different = inbox(&[one.clone(), incomplete]);
+        assert_eq!(plan(&different, v1, &[]), outdated);
         let gone = opened(ObjectState::Gone);
         assert_eq!(plan(&inbox(&[gone]), v1, &[]), outdated);
         assert_eq!(plan(&damaged, v1, &["v1"]), outdated);

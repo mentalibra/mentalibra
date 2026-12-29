@@ -3,12 +3,10 @@
 use std::collections::BTreeSet;
 
 use mentalibra_core::{
-    event::EventSource,
     event_document_mapper::EventDocumentMapper,
     feed_document_mapper::FeedDocumentMapper,
     household::{AreaDocument, FeedId, InboxEntryId, JobId},
     inbox_document_mapper::InboxDocumentMapper,
-    job::JobKind,
     job_document_mapper::JobDocumentMapper,
     leftover_rules::LeftoverRules,
     visibility::Visibility,
@@ -62,10 +60,10 @@ fn remove_waiting(open: OpenHousehold) -> Option<KeyedArea> {
     let KeyedArea { document, key } = open.into_background_area()?;
     let feed_ids = list_feed_ids(&document, Visibility::Private);
     let jobs = list_jobs(&document, &feed_ids);
+    let removed_ids = FeedDocumentMapper::list_removed(&document);
     let entries = InboxDocumentMapper::list(&document).into_iter();
-    let entries = entries.filter_map(|entry| entry.sealed);
     let waiting: BTreeSet<InboxEntryId> = entries
-        .filter(|entry| matches!(entry.source, EventSource::Feed(id) if !feed_ids.contains(&id)))
+        .filter(|entry| LeftoverRules::is_waiting_for_nobody(entry, &feed_ids, &removed_ids))
         .map(|entry| entry.entry_id)
         .collect();
     if waiting.is_empty() && jobs.is_empty() {
@@ -106,7 +104,7 @@ fn list_feed_ids(area: &AreaDocument, visibility: Visibility) -> BTreeSet<FeedId
 /// The jobs of feeds that are not there.
 fn list_jobs(area: &AreaDocument, feed_ids: &BTreeSet<FeedId>) -> Vec<JobId> {
     let jobs = JobDocumentMapper::list(area).into_iter();
-    jobs.filter(|entry| matches!(entry.job.kind, JobKind::Feed(id) if !feed_ids.contains(&id)))
+    jobs.filter(|entry| LeftoverRules::is_job_without_feed(&entry.job, feed_ids))
         .map(|entry| entry.job.job_id)
         .collect()
 }

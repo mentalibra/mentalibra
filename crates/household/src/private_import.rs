@@ -2,40 +2,67 @@
 
 use mentalibra_core::{
     feed::{Feed, ImportBatch},
+    feed_document_mapper::FeedDocumentMapper,
     inbox::ObjectState,
     inbox_content_factory::InboxContentFactory,
 };
-use mentalibra_store::save_error::SaveError;
+use mentalibra_store::{keys::KeyedArea, save_error::SaveError};
 
-use crate::sealed_inbox::SealedInbox;
+use crate::{area_changes::AreaChanges, sealed_inbox::SealedInbox};
 
 /// Puts the events of a private feed into the inbox, whether the private area
 /// is open or not. With a second way there would be two places where they
 /// could leak.
 #[derive(Debug, Clone)]
 pub struct PrivateImport {
-    inbox: SealedInbox,
+    area_changes: AreaChanges,
 }
 
 impl PrivateImport {
-    pub const fn new(inbox: SealedInbox) -> Self {
-        Self { inbox }
+    pub const fn new(area_changes: AreaChanges) -> Self {
+        Self { area_changes }
     }
 
-    /// Only if it differs from what was put there last: the inbox keeps its
-    /// history. Returns the version that is there now.
+    /// The events and `loaded` with their version, both at once. The events
+    /// only if they differ from what was put there last: the inbox keeps its
+    /// history.
     ///
-    /// Whoever calls it notes the version afterwards. If that fails, the feed
-    /// is fetched again.
-    pub fn save(&self, feed: &Feed, batch: &ImportBatch) -> Result<Option<String>, SaveError> {
+    /// Returns whether the feed still was as in `before`. If not, nothing is
+    /// saved: a slow device must not replace what a faster one brought.
+    pub fn save(
+        &self,
+        before: &Feed,
+        loaded: Feed,
+        batch: &ImportBatch,
+    ) -> Result<bool, SaveError> {
         let content = InboxContentFactory::create(batch);
-        let ObjectState::Present(version) = content.state.clone() else {
-            return Ok(None);
+        let loaded_version = match &content.state {
+            ObjectState::Present(version) => Some(version.clone()),
+            ObjectState::Gone => None,
         };
-        if feed.loaded_version.as_ref() == Some(&version) {
-            return Ok(Some(version));
-        }
-        let is_kept = self.inbox.add(&[content])?;
-        Ok(is_kept.then_some(version))
+        let loaded = Feed {
+            loaded_version,
+            ..loaded
+        };
+        let mut is_same = false;
+        self.area_changes.save_quietly(|open| {
+            // From the keyring, never from a document.
+            let keys = open.keyring.background.clone()?;
+            let KeyedArea { document, key } = open.into_background_area()?;
+            let stored = FeedDocumentMapper::find(&document, before.feed_id, before.visibility);
+            is_same = stored.as_ref() == Some(before);
+            if !is_same || *before == loaded {
+                return None;
+            }
+            let is_new = before.loaded_version != loaded.loaded_version;
+            let document = FeedDocumentMapper::write(document, &loaded);
+            let document = if is_new {
+                SealedInbox::write(document, &keys, &[content])
+            } else {
+                document
+            };
+            Some(vec![KeyedArea { document, key }])
+        })?;
+        Ok(is_same)
     }
 }
