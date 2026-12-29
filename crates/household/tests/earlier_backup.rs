@@ -149,6 +149,7 @@ fn write_backup() {
         ("Buy a present", Visibility::Private),
     ] {
         let task = TaskInput {
+            question: None,
             next_steps: Vec::new(),
             notes: String::new(),
             title: title.into(),

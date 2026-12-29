@@ -139,6 +139,7 @@ fn without_next_steps(task: &Task) -> Task {
     let mut task = task.clone();
     for completion in &mut task.completions {
         completion.next_steps.clear();
+        completion.answer = None;
     }
     task
 }

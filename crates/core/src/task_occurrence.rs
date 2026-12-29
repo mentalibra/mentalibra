@@ -23,6 +23,9 @@ pub struct TaskOccurrence {
     pub completions: Vec<Completion>,
     /// Whether the last of them can be undone.
     pub can_reopen: bool,
+    /// The different answers to the first occurrence that has some. Somebody
+    /// has to choose.
+    pub disputed: Vec<Completion>,
 }
 
 /// When something is due, as the clock of this device shows it.

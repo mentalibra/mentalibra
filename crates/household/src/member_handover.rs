@@ -144,6 +144,7 @@ mod tests {
             open_number: None,
             last_date: None,
             completions: Vec::new(),
+            question: None,
             next_steps: Vec::new(),
             origin: None,
             created_at: Timestamp { unix_millis: 1 },

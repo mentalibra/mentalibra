@@ -130,13 +130,17 @@
                 {/if}
                 <small>{since(row)}</small>
               </span>
-              <button
-                class="quiet"
-                aria-label={removeText(name, row)}
-                onclick={() => remove(personId, row)}
-              >
-                {t(locale, "feedRemove")}
-              </button>
+              {#if row.is_from_answer}
+                <small>{t(locale, "sizeFromAnswer")}</small>
+              {:else}
+                <button
+                  class="quiet"
+                  aria-label={removeText(name, row)}
+                  onclick={() => remove(personId, row)}
+                >
+                  {t(locale, "feedRemove")}
+                </button>
+              {/if}
             </li>
           {/each}
         </ul>

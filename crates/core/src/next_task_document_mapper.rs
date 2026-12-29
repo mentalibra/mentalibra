@@ -78,7 +78,7 @@ impl NextTaskDocumentMapper {
         let entries = TaskDocumentMapper::list(&area, Visibility::Shared);
         let entry = TaskEntries::find(entries, task_id);
         for step in entry.iter().flat_map(|entry| NextSteps::list(&entry.task)) {
-            let next_id = TaskIdentifiers::from_origin(step.origin, step.template.step_id);
+            let next_id = own_id_of(&step);
             let key = format!("{}{}", schema::next_task_prefix(next_id), schema::DETACHED);
             let origin = NextTaskCodec::encode_origin(&step);
             put(&mut area.document, &ROOT, &key, origin);
@@ -94,10 +94,15 @@ fn list_detached(document: &AutoCommit) -> Vec<StepAfterCompletion> {
         let task_id = TaskId::parse(id)?;
         let fields = EntryFields::read(document, &schema::next_task_prefix(task_id));
         let step = NextTaskCodec::decode_origin(fields.get(schema::DETACHED)?.as_str()?)?;
-        let own_id = TaskIdentifiers::from_origin(step.origin, step.template.step_id);
+        let own_id = own_id_of(&step);
         (own_id == task_id).then_some(step)
     });
     steps.collect()
+}
+
+fn own_id_of(step: &StepAfterCompletion) -> TaskId {
+    let answer = step.completion.answer.as_ref();
+    TaskIdentifiers::from_origin(step.origin, step.template.step_id, answer)
 }
 
 fn read_changes(document: &AutoCommit, mut task: Task, visibility: Visibility) -> TaskEntry {
@@ -128,6 +133,11 @@ fn read_changes(document: &AutoCommit, mut task: Task, visibility: Visibility) -
     if let Some(steps) = text(schema::NEXT_STEPS) {
         task.next_steps = NextStepCodec::decode(steps).unwrap_or_default();
     }
+    let question = text(schema::QUESTION).map(NextTaskCodec::decode_question);
+    let has_unreadable_question = question == Some(None);
+    if let Some(question) = question {
+        task.question = question.flatten();
+    }
     let number = text(schema::NUMBER).and_then(|number| number.parse().ok());
     task.open_number = number.filter(|number| *number > 0);
     let trashed_at = fields.get(schema::TRASHED_AT).and_then(ScalarValue::as_i64);
@@ -145,6 +155,7 @@ fn read_changes(document: &AutoCommit, mut task: Task, visibility: Visibility) -
         responsibility: None,
         is_ended: false,
         has_unreadable_due,
+        has_unreadable_question,
     }
 }
 
@@ -152,7 +163,7 @@ fn read_changes(document: &AutoCommit, mut task: Task, visibility: Visibility) -
 fn list_changes(stored: &Task, task: &Task) -> Vec<(String, Option<ScalarValue>)> {
     let assignment = NextTaskCodec::encode_assignment(task);
     let trashed_at = task.trashed_at.map(|at| at.unix_millis.into());
-    let parts: [(bool, &str, Option<ScalarValue>); 8] = [
+    let parts: [(bool, &str, Option<ScalarValue>); 9] = [
         (
             stored.title != task.title,
             schema::TITLE,
@@ -182,6 +193,11 @@ fn list_changes(stored: &Task, task: &Task) -> Vec<(String, Option<ScalarValue>)
             stored.next_steps != task.next_steps,
             schema::NEXT_STEPS,
             Some(NextStepCodec::encode(&task.next_steps).into()),
+        ),
+        (
+            stored.question != task.question,
+            schema::QUESTION,
+            Some(NextTaskCodec::encode_question(task.question.as_ref()).into()),
         ),
         (
             stored.open_number != task.open_number,
@@ -231,6 +247,11 @@ mod tests {
             NextStep, TaskTemplate,
             test_data::{after_listing, template},
         },
+        question::{
+            Answer, Question,
+            test_data::{new_size, shoes_fit, sold},
+        },
+        size_entries::SizeEntries,
         task::{Completion, DueTime, Recurrence, Rhythm, Substitute, test_data::completion},
         task_completions::TaskCompletions,
         task_draft::test_data::task_entry,
@@ -458,8 +479,12 @@ mod tests {
                 ..due
             }),
             open_number: Some(2),
+            question: Some(shoes_fit()),
             next_steps: after_listing(),
-            completions: vec![completion(1, LISTED_ON)],
+            completions: vec![Completion {
+                answer: Some(new_size("31")),
+                ..completion(1, LISTED_ON)
+            }],
             trashed_at: Some(Timestamp { unix_millis: 77 }),
             ..before.clone()
         };
@@ -608,8 +633,10 @@ mod tests {
             &format!("{prefix}next_steps"),
             "odd",
         );
+        let key = format!("{prefix}question");
+        put(&mut area.document, &ROOT, &key, "odd");
         let found = find(&area, "Extend the ad");
-        assert!(found.has_unreadable_due);
+        assert!(found.has_unreadable_due && found.has_unreadable_question);
         assert_eq!((found.task.due, found.task.assignee), (None, None));
         assert_eq!(found.task.next_steps, []);
     }
@@ -644,5 +671,113 @@ mod tests {
             });
             assert_eq!(find(&area, "Sold?").task.completions, completions);
         }
+    }
+
+    fn answer(
+        area: AreaDocument,
+        title: &str,
+        answer: &Answer,
+        day: Date,
+        device_id: DeviceId,
+    ) -> AreaDocument {
+        let entry = find(&area, title);
+        let number = TaskOccurrences::find(entry.clone(), &on(day)).number;
+        let task = TaskCompletions::answer(entry, number, answer, &on(day), SAM, device_id);
+        Mapper::write(area, &task.unwrap())
+    }
+
+    fn asking(question: Question) -> AreaDocument {
+        family(&Task {
+            question: Some(question),
+            ..with_steps(Vec::new())
+        })
+    }
+
+    fn sizes(area: &AreaDocument) -> Vec<String> {
+        let sizes = SizeEntries::merge(Vec::new(), &list(area)).into_iter();
+        sizes.map(|size| size.value).collect()
+    }
+
+    #[test]
+    fn a_new_size_is_remembered_and_brings_a_task() {
+        let area = answer(
+            asking(shoes_fit()),
+            "List the bike",
+            &new_size("31"),
+            LISTED_ON,
+            PHONE,
+        );
+        assert_eq!(sizes(&area), ["31"]);
+        let expected = ("Buy shoes in 31".to_owned(), Some(date(2026, 3, 4)));
+        assert_eq!(open(&area), [expected]);
+        // Taken back, all of it is gone.
+        let area = reopen(area, "List the bike", 1);
+        assert_eq!(sizes(&area), Vec::<String>::new());
+        assert_eq!(list(&area).len(), 1);
+        let fits = answer(area, "List the bike", &Answer::SizeFits, LISTED_ON, PHONE);
+        assert_eq!((sizes(&fits).len(), open(&fits)), (0, vec![]));
+    }
+
+    #[test]
+    fn while_two_answers_differ_nothing_follows_until_somebody_chooses() {
+        let mut start = asking(shoes_fit());
+        let other = fork(&mut start);
+        let one = answer(start, "List the bike", &new_size("31"), LISTED_ON, PHONE);
+        let one = change(one, "Buy shoes in 31", |task| Task {
+            notes: "Blue".to_owned(),
+            ..task
+        });
+        let other = answer(
+            other,
+            "List the bike",
+            &new_size("32"),
+            date(2026, 3, 2),
+            LAPTOP,
+        );
+        let mut area = merged(one, other);
+        assert_eq!((list(&area).len(), sizes(&area).len()), (1, 0));
+        // Both choose at once, first the same and then something else.
+        let settle = |area: AreaDocument, chosen, by| {
+            let occurrence = TaskOccurrences::find(find(&area, "List the bike"), &on(LISTED_ON));
+            let chosen = occurrence.disputed.iter().find(|it| it.device_id == chosen);
+            let chosen = chosen.unwrap().clone();
+            Mapper::write(area, &TaskUpdate::settle(occurrence.entry.task, chosen, by))
+        };
+        let other = fork(&mut area);
+        let agreed = merged(
+            settle(fork(&mut area), PHONE, PHONE),
+            settle(fork(&mut area), PHONE, LAPTOP),
+        );
+        assert_eq!(sizes(&agreed), ["31"]);
+        assert_eq!(find(&agreed, "Buy shoes in 31").task.notes, "Blue");
+        // The day stays that of the later answer.
+        let due = find(&agreed, "Buy shoes in 31").task.due.unwrap();
+        assert_eq!(due.date, date(2026, 3, 5));
+        let differing = merged(settle(area, PHONE, PHONE), settle(other, LAPTOP, LAPTOP));
+        assert_eq!((list(&differing).len(), sizes(&differing).len()), (1, 0));
+        let settled = settle(differing, LAPTOP, PHONE);
+        assert_eq!(sizes(&settled), ["32"]);
+    }
+
+    #[test]
+    fn a_question_can_follow_and_end_all_of_it() {
+        let ask = TaskTemplate {
+            question: Some(sold()),
+            repeat_every_days: NonZeroU16::new(7),
+            ..template(1, "Sold?", 7)
+        };
+        let steps = vec![
+            NextStep::CreateTask(ask),
+            NextStep::CreateTask(template(2, "Extend", 50)),
+        ];
+        let done = |area| complete(area, "List the bike", LISTED_ON, PHONE);
+        let area = done(family(&with_steps(steps)));
+        let area = answer(area, "Sold?", &Answer::No, date(2026, 3, 8), PHONE);
+        let titles: Vec<_> = open(&area).into_iter().map(|(title, _)| title).collect();
+        assert_eq!(titles, ["Lower the price", "Sold?", "Extend"]);
+        let area = answer(area, "Sold?", &Answer::Yes, date(2026, 3, 15), PHONE);
+        let left: Vec<_> = open(&area).into_iter().map(|(title, _)| title).collect();
+        // It came from an earlier answer and is a matter of its own.
+        assert_eq!(left, ["Lower the price"]);
     }
 }

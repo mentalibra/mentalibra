@@ -218,7 +218,7 @@ impl ListInteractors {
         if let Err(problem) = TaskRules::check(&draft) {
             return Ok(TurnIntoTaskOutcome::Invalid(problem));
         }
-        draft.next_steps = name_steps(&[], draft.next_steps);
+        name_steps(None, &mut draft);
         let local_time = ClockProvider::read_local_time();
         let due = draft.due.as_ref();
         let due = due.map(|due| DueFactory::create(due, FIRST, &local_time));
@@ -341,6 +341,7 @@ mod tests {
 
     fn task(title: &str) -> TaskInput {
         TaskInput {
+            question: None,
             next_steps: Vec::new(),
             notes: String::new(),
             title: title.into(),

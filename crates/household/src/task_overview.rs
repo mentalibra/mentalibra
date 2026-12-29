@@ -10,8 +10,10 @@ use mentalibra_core::{
     hand_over::HandOverStep,
     household::MemberId,
     local_time::LocalTime,
+    next_step::NextStep,
     offer_wait::OfferWait,
     responsibility::USUAL_FOLLOW_UP_DAYS,
+    task::Completion,
     task_draft::{AssignmentScope, TaskAssignment},
     task_occurrence::TaskOccurrence,
     task_offer_rules::TaskOfferRules,
@@ -20,8 +22,8 @@ use mentalibra_core::{
 
 use crate::{
     dialog::{
-        AssignmentChoice, CompletionSummary, OfferKind, PersonName, TaskFilter, TaskGroup,
-        TaskOfferSummary, TaskRow,
+        AnswerDispute, AssignmentChoice, CompletionSummary, GivenAnswer, OfferKind, PersonName,
+        TaskFilter, TaskGroup, TaskOfferSummary, TaskRow,
     },
     hand_over_mapping::shorten_note,
     member_names::MemberNames,
@@ -129,6 +131,7 @@ fn list_done(
                 completion: Some(CompletionSummary {
                     on: done.on,
                     completed_by: completed_by.map(|person| person.name.clone()),
+                    answer: done.answer.as_ref().map(Into::into),
                     can_reopen: is_last && occurrence.can_reopen,
                 }),
                 offer: None,
@@ -156,8 +159,10 @@ fn matches(filter: TaskFilter, occurrence: &TaskOccurrence, me: MemberId) -> boo
     if entry.task.trashed_at.is_some() != (filter == TaskFilter::Trash) {
         return false;
     }
+    // Somebody still has to say what is right.
+    let is_settled = occurrence.is_done && occurrence.disputed.is_empty();
     match filter {
-        TaskFilter::Mine | TaskFilter::All | TaskFilter::Private if occurrence.is_done => false,
+        TaskFilter::Mine | TaskFilter::All | TaskFilter::Private if is_settled => false,
         TaskFilter::Mine => occurrence.assignee == Some(me),
         TaskFilter::All | TaskFilter::Done | TaskFilter::Trash => true,
         TaskFilter::Private => entry.visibility == Visibility::Private,
@@ -191,11 +196,35 @@ fn create_row(occurrence: &TaskOccurrence, names: &Names<'_>, local_time: &Local
             .map(|person| person.name.clone())
             .collect(),
         has_unreadable_due: entry.has_unreadable_due,
+        has_unreadable_question: entry.has_unreadable_question,
+        latest_size: None,
+        dispute: describe_dispute(&occurrence.disputed, names),
         completion: None,
         list: None,
         offer: summarize(occurrence, names.members, local_time),
         choices: list_choices(occurrence, names.members),
     }
+}
+
+/// `None` while everybody agrees.
+fn describe_dispute(disputed: &[Completion], names: &Names<'_>) -> Option<AnswerDispute> {
+    let answers = disputed.iter().filter_map(|completion| {
+        let person = find_person(names, completion.completed_by);
+        let titles = completion.next_steps.iter().filter_map(|step| match step {
+            NextStep::CreateTask(template) => Some(template.title.clone()),
+            NextStep::EndSeries | NextStep::EndGroup => None,
+        });
+        Some(GivenAnswer {
+            device_id: completion.device_id.to_string(),
+            answered_by: person.map(|person| person.name.clone()),
+            answer: completion.answer.as_ref()?.into(),
+            next_titles: titles.collect(),
+        })
+    });
+    Some(AnswerDispute {
+        number: disputed.first()?.number,
+        answers: answers.collect(),
+    })
 }
 
 /// `None` if it is between others, or if I already said that I would rather
@@ -328,9 +357,12 @@ mod tests {
 
     fn task(title: &str, visibility: Visibility, assignee: Option<MemberId>) -> TaskOccurrence {
         TaskOccurrence {
+            disputed: Vec::new(),
             entry: TaskEntry {
+                has_unreadable_question: false,
                 is_ended: false,
                 task: Task {
+                    question: None,
                     last_date: None,
                     next_steps: Vec::new(),
                     origin: None,
@@ -458,6 +490,7 @@ mod tests {
     #[test]
     fn done_shows_each_occurrence_of_the_last_30_days_the_latest_first() {
         let done = |number, on, at, completed_by| Completion {
+            answer: None,
             next_steps: Vec::new(),
             number,
             device_id: DeviceId::from_bytes([1; 16]),
@@ -510,6 +543,7 @@ mod tests {
             .map(|row| (row.title, row.number, row.date, row.completion.unwrap()))
             .collect();
         let summary = |on, by: Option<&str>, can_reopen| CompletionSummary {
+            answer: None,
             on,
             completed_by: by.map(Into::into),
             can_reopen,
@@ -550,6 +584,7 @@ mod tests {
     fn done_shows_the_last_one_of_a_series_that_ended_however_old_it_is() {
         let old = date(2020, 1, 1);
         let done = |number| Completion {
+            answer: None,
             next_steps: Vec::new(),
             number,
             device_id: DeviceId::from_bytes([1; 16]),

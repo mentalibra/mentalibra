@@ -1,12 +1,16 @@
 import { describe, expect, it } from "vitest";
+import type { SizeKind } from "../sizes/sizes.ts";
 import {
   adSteps,
   daysText,
   newTaskFields,
+  toAfter,
+  toAfterFields,
   toFields,
   toSteps,
   type NextStep,
   type NextTask,
+  type Question,
 } from "./nextSteps.ts";
 
 const task = (changes: Partial<NextTask> = {}): NextStep => ({
@@ -17,6 +21,7 @@ const task = (changes: Partial<NextTask> = {}): NextStep => ({
     after_days: 50,
     repeat_every_days: 50,
     ends_after_days: 200,
+    question: null,
     next_steps: [],
     ...changes,
   },
@@ -35,6 +40,23 @@ describe("the fields of what follows", () => {
     ];
     expect(toSteps(toFields(steps))).toEqual(steps);
     expect(toSteps(toFields([]))).toEqual([]);
+  });
+
+  it("give back every question", () => {
+    const size = (size: SizeKind): Question => ({
+      kind: "Size",
+      value: { person_id: "aa", size, on_new: [task()] },
+    });
+    for (const question of [
+      { kind: "YesNo", value: { on_yes: [task()], on_no: [] } } as Question,
+      size({ kind: "Shoes" }),
+      size({ kind: "Other", value: "Helmet" }),
+    ]) {
+      const given = toAfter(toAfterFields(question, []));
+      expect(given).toEqual({ question, next_steps: [] });
+      const later = [task({ question, next_steps: [] })];
+      expect(toSteps(toFields(later))).toEqual(later);
+    }
   });
 
   it("know that the end of all is also the end of one", () => {
@@ -74,7 +96,13 @@ it("asks whether it is sold, and then all of it is over", () => {
   const steps = toSteps(adSteps("en"));
   expect(steps).toHaveLength(3);
   expect(steps[0]).toMatchObject({
-    value: { repeat_every_days: 7, next_steps: [{ kind: "EndGroup" }] },
+    value: {
+      repeat_every_days: 7,
+      question: { kind: "YesNo", value: { on_yes: [{ kind: "EndGroup" }] } },
+    },
+  });
+  expect(steps[1]).toMatchObject({
+    value: { question: { value: { on_yes: [{ kind: "CreateTask" }] } } },
   });
 });
 

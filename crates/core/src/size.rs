@@ -27,6 +27,8 @@ pub struct SizeEntry {
     pub value: String,
     pub measured_on: Date,
     pub created_at: Timestamp,
+    /// Then it goes with the answer and cannot be removed on its own.
+    pub is_from_answer: bool,
 }
 
 /// A size as it was typed.
@@ -83,6 +85,7 @@ pub(crate) mod test_data {
             value: draft.value,
             measured_on: draft.measured_on,
             created_at: today().now,
+            is_from_answer: false,
         }
     }
 }

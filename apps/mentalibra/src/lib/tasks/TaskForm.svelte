@@ -14,8 +14,8 @@
   } from "#lib/responsibilities/responsibilities.ts";
   import AssigneeSelect from "./AssigneeSelect.svelte";
   import { firstDate, isPossibleEvery, rhythmText } from "./rhythm.ts";
-  import { adSteps, toFields, toSteps } from "./nextSteps.ts";
-  import NextStepsFields from "./NextStepsFields.svelte";
+  import { adSteps, toAfter, toAfterFields } from "./nextSteps.ts";
+  import AfterDoneFields from "./AfterDoneFields.svelte";
   import RhythmFields from "./RhythmFields.svelte";
   import SeasonFields from "./SeasonFields.svelte";
   import {
@@ -64,6 +64,8 @@
     TooManySteps: "taskTooManySteps",
     StepTitleUnusable: "taskStepTitleUnusable",
     StepDaysOutOfRange: "taskStepDaysOutOfRange",
+    SizeLabelUnusable: "sizeLabelMissing",
+    SizeQuestionPrivate: "taskSizeQuestionPrivate",
     FollowsAnother: "taskFollowsAnother",
   };
   // The form keeps what it began with, whatever a sync brings meanwhile.
@@ -84,8 +86,10 @@
   let responsibilities = $state.raw<ResponsibilityRow[]>([]);
   let assignee = $state(before.assignee ?? "");
   let personIds = $state(before.person_ids);
-  let nextSteps = $state(toFields(before.next_steps));
-  let isPlanning = $state(before.next_steps.length > 0);
+  let nextSteps = $state(toAfterFields(before.question, before.next_steps));
+  let isPlanning = $state(
+    before.question !== null || before.next_steps.length > 0,
+  );
   let isPrivate = $state(before.visibility === "Private");
   let problem = $state<TaskProblem | null>(null);
   let failure = $state<
@@ -129,7 +133,7 @@
           rhythm: typedRhythm,
         }
       : null,
-    next_steps: toSteps(nextSteps),
+    ...toAfter(nextSteps),
   });
   const followed = $derived(
     responsibilities.find((row) => row.responsibility_id === responsibilityId),
@@ -192,7 +196,7 @@
 
   function planAd() {
     title ||= t(locale, "nextAdTitle");
-    nextSteps = adSteps(locale);
+    nextSteps.done = adSteps(locale);
   }
 
   async function save() {
@@ -326,14 +330,15 @@
     <fieldset>
       <legend>{t(locale, "nextTitle")}</legend>
       <p class="hint">{t(locale, "nextHint")}</p>
-      {#if nextSteps.tasks.length === 0}
+      {#if !nextSteps.asks && nextSteps.done.tasks.length === 0}
         <button type="button" class="quiet" onclick={planAd}>
           {t(locale, "nextAd")}
         </button>
       {/if}
-      <NextStepsFields
+      <AfterDoneFields
         bind:value={nextSteps}
-        canEnd={edited?.follows_task ?? false}
+        {persons}
+        endings={edited?.follows_task ? ["EndSeries", "EndGroup"] : []}
         levels={2}
       />
     </fieldset>

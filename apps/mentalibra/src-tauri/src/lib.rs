@@ -246,6 +246,8 @@ pub fn run() {
             calendar::show_calendar,
             calendar::show_deleted_events,
             tasks::complete_task,
+            tasks::answer_task,
+            tasks::choose_answer,
             tasks::create_task,
             tasks::delete_task,
             tasks::reopen_task,

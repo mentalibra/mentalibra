@@ -4,8 +4,9 @@
   import type { ListKey } from "#lib/lists/lists.ts";
   import NotesView from "./NotesView.svelte";
   import { rhythmText } from "./rhythm.ts";
+  import QuestionView from "./QuestionView.svelte";
   import TaskOfferView from "./TaskOfferView.svelte";
-  import { dueText, type TaskRow } from "./tasks.ts";
+  import { answerText, dueText, isQuestion, type TaskRow } from "./tasks.ts";
 
   type Props = {
     row: TaskRow;
@@ -18,6 +19,8 @@
     onopenlist?: (list: ListKey) => void;
     /** Shows the offer, so that it can be answered here. */
     onoffer?: () => void;
+    /** Shows the answers, and reads the tasks again after one. */
+    onanswered?: () => Promise<void> | void;
     children?: Snippet;
   };
 
@@ -29,6 +32,7 @@
     isWanted = false,
     onopenlist,
     onoffer,
+    onanswered,
     children,
   }: Props = $props();
 
@@ -55,6 +59,7 @@
   );
   const details = $derived(
     [
+      row.completion?.answer && answerText(locale, row.completion.answer),
       doneText ?? dueText(locale, row, new Date()),
       !row.completion &&
         row.draft.due?.rhythm &&
@@ -109,6 +114,11 @@
       <NotesView notes={row.draft.notes} />
     {/if}
   </div>
+  {#if row.has_unreadable_question && !row.completion}
+    <span>{t(locale, "unreadableQuestion")}</span>
+  {:else if onanswered && isQuestion(row) && !row.completion}
+    <QuestionView {row} {onanswered} />
+  {/if}
   {@render children?.()}
   {#if onoffer && row.offer}
     <div class="offer">

@@ -4,12 +4,12 @@ use std::path::Path;
 
 use jiff::civil::Date;
 use mentalibra_core::{
+    answer_rules::{AnswerProblem, AnswerRules},
     due_factory::DueFactory,
     hand_over::HandOverStep,
-    household::{OfferId, TaskId},
+    household::{DeviceId, OfferId, TaskId},
     local_time::LocalTime,
     membership::Membership,
-    next_step::NextStep,
     next_step_update::NextStepUpdate,
     responsibility::Refusal,
     season::SeasonChoice,
@@ -41,17 +41,20 @@ use crate::{
     area_changes::AreaChanges,
     clock_provider::ClockProvider,
     dialog::{
-        AssignTaskOutcome, AssignmentInput, OccurrenceKey, PostponeTaskOutcome, TaskEditInput,
-        TaskFilter, TaskInput, TaskOfferAnswerInput, TaskOfferKey, TasksSummary,
+        AnswerChoiceInput, AnswerInput, AnswerTaskOutcome, AssignTaskOutcome, AssignmentInput,
+        OccurrenceKey, PostponeTaskOutcome, TaskEditInput, TaskFilter, TaskInput,
+        TaskOfferAnswerInput, TaskOfferKey, TasksSummary,
     },
     hand_over_mapping::shorten_note,
     household_follow_ups::HouseholdFollowUps,
     household_lists::HouseholdLists,
     household_persons::HouseholdPersons,
+    household_sizes::HouseholdSizes,
     household_tasks::{ChangeTaskOutcome, EditTaskOutcome, HouseholdTasks, SaveTaskOutcome},
     list_overview::ListOverview,
     member_names::MemberNames,
     session::Session,
+    size_overview::SizeOverview,
     sync_notices::SyncNotices,
     sync_queue::SyncQueue,
     task_overview::TaskOverview,
@@ -72,6 +75,25 @@ pub enum CreateTaskOutcome {
     ResponsibilityMissing,
 }
 
+impl From<ChangeTaskOutcome> for AnswerTaskOutcome {
+    fn from(outcome: ChangeTaskOutcome) -> Self {
+        match outcome {
+            ChangeTaskOutcome::Saved => Self::Saved,
+            ChangeTaskOutcome::Missing => Self::Missing,
+        }
+    }
+}
+
+impl From<AnswerProblem> for AnswerTaskOutcome {
+    fn from(problem: AnswerProblem) -> Self {
+        match problem {
+            AnswerProblem::Missing => Self::Missing,
+            AnswerProblem::OutOfDate => Self::OutOfDate,
+            AnswerProblem::Invalid(problem) => Self::Invalid(problem),
+        }
+    }
+}
+
 /// Shows, creates, completes and deletes tasks.
 #[derive(Debug)]
 pub struct TaskInteractors {
@@ -79,6 +101,7 @@ pub struct TaskInteractors {
     persons: HouseholdPersons,
     tasks: HouseholdTasks,
     lists: HouseholdLists,
+    sizes: HouseholdSizes,
     follow_ups: HouseholdFollowUps,
 }
 
@@ -95,6 +118,7 @@ impl TaskInteractors {
         Self {
             persons: HouseholdPersons::new(session.clone(), area_changes.clone()),
             tasks: HouseholdTasks::new(session.clone(), area_changes.clone()),
+            sizes: HouseholdSizes::new(session.clone(), area_changes.clone()),
             lists: HouseholdLists::new(session.clone(), area_changes.clone()),
             follow_ups: HouseholdFollowUps::new(area_changes),
             session,
@@ -124,6 +148,7 @@ impl TaskInteractors {
         for row in &mut rows {
             row.list = origins.remove(&row.task_id);
         }
+        SizeOverview::name_latest(rows.iter_mut(), &self.sizes.list());
         TasksSummary {
             filter,
             rows,
@@ -139,7 +164,7 @@ impl TaskInteractors {
         if let Err(problem) = TaskRules::check(&draft) {
             return Ok(CreateTaskOutcome::Invalid(problem));
         }
-        draft.next_steps = name_steps(&[], draft.next_steps);
+        name_steps(None, &mut draft);
         let local_time = ClockProvider::read_local_time();
         let due = draft.due.as_ref();
         let due = due.map(|due| DueFactory::create(due, FIRST, &local_time));
@@ -182,7 +207,7 @@ impl TaskInteractors {
             before: before.into(),
             after: after.into(),
         };
-        edit.after.next_steps = name_steps(&edit.before.next_steps, edit.after.next_steps);
+        name_steps(Some(&edit.before), &mut edit.after);
         let local_time = ClockProvider::read_local_time();
         let membership = self.persons.find_membership();
         let mut others = membership.member_ids.clone();
@@ -229,6 +254,51 @@ impl TaskInteractors {
         change_task(&self.tasks, key, |entry| {
             TaskCompletions::complete(entry, key.number, &local_time, me, device_id)
         })
+    }
+
+    /// Answers the question of a task as the page showed it. What follows is
+    /// kept with the answer.
+    ///
+    /// # Panics
+    /// If the household does not know this device. It cannot be open then.
+    pub fn answer_task(&self, input: AnswerInput) -> Result<AnswerTaskOutcome, SaveError> {
+        let key = input.key.clone();
+        let Some((shown, answer)) = input.into() else {
+            return Ok(AnswerTaskOutcome::OutOfDate);
+        };
+        let local_time = ClockProvider::read_local_time();
+        let me = self.persons.find_own();
+        let device_id = self.session.read_locked_keyring().device_id;
+        let mut refused = None;
+        let outcome = change_task(&self.tasks, &key, |entry| {
+            let occurrence = TaskOccurrences::find(entry.clone(), &local_time);
+            let checked = AnswerRules::check(&occurrence, key.number, &shown, &answer);
+            checked.map_err(|problem| refused = Some(problem)).ok()?;
+            TaskCompletions::answer(entry, key.number, &answer, &local_time, me, device_id)
+        })?;
+        Ok(refused.map_or_else(|| outcome.into(), Into::into))
+    }
+
+    /// Decides which of several answers is right, also for an earlier
+    /// occurrence.
+    pub fn choose_answer(&self, input: &AnswerChoiceInput) -> Result<AnswerTaskOutcome, SaveError> {
+        let AnswerChoiceInput { key, .. } = input;
+        let Some(chosen) = DeviceId::parse(&input.device_id) else {
+            return Ok(AnswerTaskOutcome::Missing);
+        };
+        let shown = input.shown_device_ids.iter();
+        let shown: Vec<_> = shown.filter_map(|id| DeviceId::parse(id)).collect();
+        let local_time = ClockProvider::read_local_time();
+        let device_id = self.session.read_locked_keyring().device_id;
+        let mut refused = None;
+        let outcome = change_task(&self.tasks, key, |entry| {
+            let occurrence = TaskOccurrences::find(entry, &local_time);
+            let chosen = AnswerRules::check_choice(&occurrence, key.number, chosen, &shown);
+            let chosen = chosen.cloned();
+            let chosen = chosen.map_err(|problem| refused = Some(problem)).ok()?;
+            Some(TaskUpdate::settle(occurrence.entry.task, chosen, device_id))
+        })?;
+        Ok(refused.map_or_else(|| outcome.into(), Into::into))
     }
 
     /// Takes back that this occurrence was done.
@@ -381,12 +451,18 @@ impl TaskInteractors {
 /// Finds an offer for an occurrence.
 type FindTaskOffer = for<'a> fn(&'a TaskOccurrence, OfferId, &Membership) -> Option<&'a TaskOffer>;
 
-/// The page hands back what it was given. Anything else is no task.
 /// Steps that were changed or are new get a name of their own.
-pub(crate) fn name_steps(before: &[NextStep], after: Vec<NextStep>) -> Vec<NextStep> {
-    NextStepUpdate::renew(before, after, &mut SecretProvider::draw_next_step_id)
+pub(crate) fn name_steps(before: Option<&TaskDraft>, after: &mut TaskDraft) {
+    let draw_id = &mut SecretProvider::draw_next_step_id;
+    let steps = std::mem::take(&mut after.next_steps);
+    let former = before.map_or(&[][..], |before| &before.next_steps);
+    after.next_steps = NextStepUpdate::renew(former, steps, draw_id);
+    let former = before.and_then(|before| before.question.as_ref());
+    let question = after.question.take();
+    after.question = question.map(|it| NextStepUpdate::renew_question(former, it, draw_id));
 }
 
+/// The page hands back what it was given. Anything else is no task.
 fn change_task(
     tasks: &HouseholdTasks,
     key: &OccurrenceKey,
@@ -410,14 +486,20 @@ mod tests {
     use jiff::civil::{date, time};
     use mentalibra_core::{
         household::Timestamp,
+        next_step::NextStep,
+        question::{Answer, Question},
         season::Season,
-        task::{Recurrence, Rhythm, TaskDue},
+        size::{SizeKind, SizeProblem},
+        task::{Completion, Recurrence, Rhythm, TaskDue},
         task_draft::AssignmentScope,
     };
 
     use super::*;
     use crate::{
-        dialog::{DueInput, NextStepInput, NextTaskInput, RhythmInput, RhythmUnit, TaskGroup},
+        dialog::{
+            AnswerValue, DueInput, NextStepInput, NextTaskInput, QuestionInput, RhythmInput,
+            RhythmUnit, TaskGroup,
+        },
         setup_interactors::test_data::*,
     };
 
@@ -448,6 +530,7 @@ mod tests {
 
     fn input(title: &str, visibility: Visibility) -> TaskInput {
         TaskInput {
+            question: None,
             notes: String::new(),
             title: title.into(),
             visibility,
@@ -506,8 +589,9 @@ mod tests {
         let typed = r#"{"title":"Buy shoes","visibility":"Shared","assignee":null,"notes":"Size 31",
             "person_ids":[],"due":{"date":"2026-12-24","time":"17:30",
             "rhythm":{"every":2,"unit":"Weeks","weekdays":[1,4]}},
+            "question":{"kind":"YesNo","value":{"on_yes":[{"kind":"EndSeries"}],"on_no":[]}},
             "next_steps":[{"kind":"CreateTask","value":{"step_id":null,"title":"Sold?",
-            "after_days":7,"repeat_every_days":7,"ends_after_days":null,
+            "after_days":7,"repeat_every_days":7,"ends_after_days":null,"question":null,
             "next_steps":[{"kind":"EndGroup"}]}}]}"#;
         let typed: TaskInput = serde_json::from_str(typed).unwrap();
         let due = DueInput {
@@ -522,6 +606,11 @@ mod tests {
         assert_eq!(typed.due, Some(due));
         assert_eq!(typed.notes, "Size 31");
         assert_eq!(typed.next_steps, [ask_whether_sold()]);
+        let question = QuestionInput::YesNo {
+            on_yes: vec![NextStepInput::EndSeries],
+            on_no: Vec::new(),
+        };
+        assert_eq!(typed.question, Some(question));
     }
 
     fn ask_whether_sold() -> NextStepInput {
@@ -531,8 +620,125 @@ mod tests {
             after_days: 7,
             repeat_every_days: NonZeroU16::new(7),
             ends_after_days: None,
+            question: None,
             next_steps: vec![NextStepInput::EndGroup],
         })
+    }
+
+    #[test]
+    fn a_question_about_a_size_is_answered_as_it_was_shown() {
+        let (_device, _session, interactors) = founded();
+        let me = interactors.show_tasks(TaskFilter::All).persons.remove(0);
+        let NextStepInput::CreateTask(buy) = ask_whether_sold() else {
+            unreachable!()
+        };
+        let buy = NextTaskInput {
+            title: "Buy shoes in {value}".into(),
+            next_steps: Vec::new(),
+            ..buy
+        };
+        let question = QuestionInput::Size {
+            person_id: me.person_id,
+            size: SizeKind::Shoes,
+            on_new: vec![NextStepInput::CreateTask(buy)],
+        };
+        let typed = TaskInput {
+            question: Some(question.clone()),
+            ..input("Do the shoes fit?", Visibility::Shared)
+        };
+        interactors.create_task(typed.clone()).unwrap();
+        let private = TaskInput {
+            visibility: Visibility::Private,
+            ..typed
+        };
+        let outcome = interactors.create_task(private).unwrap();
+        let expected = CreateTaskOutcome::Invalid(TaskProblem::SizeQuestionPrivate);
+        assert_eq!(outcome, expected);
+
+        let row = interactors.show_tasks(TaskFilter::All).rows.remove(0);
+        assert_eq!((&row.latest_size, &row.dispute), (&None, &None));
+        let answer = |shown: &QuestionInput, value: &str| {
+            let input = AnswerInput {
+                key: key(&row.task_id, 1),
+                shown: shown.clone(),
+                answer: AnswerValue::NewSize(value.into()),
+            };
+            interactors.answer_task(input).unwrap()
+        };
+        // A step has a name by now, so this is no longer what it was.
+        assert_eq!(answer(&question, "31"), AnswerTaskOutcome::OutOfDate);
+        let yes_no = QuestionInput::YesNo {
+            on_yes: Vec::new(),
+            on_no: Vec::new(),
+        };
+        assert_eq!(answer(&yes_no, "31"), AnswerTaskOutcome::OutOfDate);
+        let shown = row.draft.question.clone().unwrap();
+        let missing = AnswerTaskOutcome::Invalid(SizeProblem::ValueMissing);
+        assert_eq!(answer(&shown, " "), missing);
+        let ticked = interactors.complete_task(&key(&row.task_id, 1)).unwrap();
+        assert_eq!(ticked, ChangeTaskOutcome::Missing);
+        assert_eq!(answer(&shown, " 31 "), AnswerTaskOutcome::Saved);
+        assert_eq!(answer(&shown, "32"), AnswerTaskOutcome::Missing);
+
+        let rows = interactors.show_tasks(TaskFilter::All).rows;
+        assert_eq!(rows[0].title, "Buy shoes in 31");
+        let done = interactors.show_tasks(TaskFilter::Done).rows.remove(0);
+        let said = Some(AnswerValue::NewSize("31".into()));
+        assert_eq!(done.completion.unwrap().answer, said);
+        assert_eq!(done.latest_size.as_deref(), Some("31"));
+    }
+
+    #[test]
+    fn somebody_chooses_between_two_answers() {
+        let (_device, _session, interactors) = founded();
+        let task_id = TaskId::from_bytes([7; 16]);
+        let me = interactors.persons.find_own();
+        let said = |device: u8, answer, next_steps| Completion {
+            number: 1,
+            device_id: DeviceId::from_bytes([device; 16]),
+            due: None,
+            at: Timestamp { unix_millis: 5 },
+            on: date(2026, 12, 1),
+            completed_by: me,
+            answer: Some(answer),
+            next_steps,
+        };
+        let mut entry = recurring(Visibility::Shared);
+        entry.task.task_id = task_id;
+        entry.task.due = None;
+        entry.task.question = Some(Question::YesNo {
+            on_yes: Vec::new(),
+            on_no: Vec::new(),
+        });
+        entry.task.completions = vec![
+            said(1, Answer::Yes, vec![NextStep::EndSeries]),
+            said(2, Answer::No, vec![]),
+        ];
+        interactors.tasks.save(&entry).unwrap();
+        let rows = || interactors.show_tasks(TaskFilter::All).rows;
+        let dispute = rows()[0].dispute.clone().unwrap();
+        assert_eq!(dispute.number, 1);
+        let answers = dispute.answers.iter().map(|it| it.answer.clone());
+        let expected = [AnswerValue::Yes, AnswerValue::No];
+        assert_eq!(answers.collect::<Vec<_>>(), expected);
+        assert!(dispute.answers.iter().all(|it| it.answered_by.is_some()));
+        let ids = dispute.answers.iter().map(|it| it.device_id.clone());
+        let ids: Vec<_> = ids.collect();
+        let choose = |device_id: &str, shown: &[String]| {
+            let input = AnswerChoiceInput {
+                key: key(&task_id.to_string(), 1),
+                device_id: device_id.into(),
+                shown_device_ids: shown.to_vec(),
+            };
+            interactors.choose_answer(&input).unwrap()
+        };
+        assert_eq!(choose("odd", &ids), AnswerTaskOutcome::Missing);
+        assert_eq!(choose(&ids[1], &ids[1..]), AnswerTaskOutcome::OutOfDate);
+        assert_eq!(choose(&ids[1], &ids), AnswerTaskOutcome::Saved);
+        assert_eq!(rows(), []);
+        assert_eq!(choose(&ids[1], &ids), AnswerTaskOutcome::Missing);
+        let done = interactors.show_tasks(TaskFilter::Done).rows.remove(0);
+        assert_eq!(done.completion.unwrap().answer, Some(AnswerValue::No));
     }
 
     #[test]
@@ -865,8 +1071,10 @@ mod tests {
     fn recurring(visibility: Visibility) -> TaskEntry {
         let day = date(9990, 1, 1);
         TaskEntry {
+            has_unreadable_question: false,
             is_ended: false,
             task: Task {
+                question: None,
                 last_date: None,
                 next_steps: Vec::new(),
                 origin: None,

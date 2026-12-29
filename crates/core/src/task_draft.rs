@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     household::{MemberId, ResponsibilityId},
     next_step::NextStep,
+    question::Question,
     responsibility::Responsibility,
     task::{Rhythm, Task},
     visibility::Visibility,
@@ -24,6 +25,7 @@ pub struct TaskDraft {
     /// Whom the task is for.
     pub person_ids: Vec<MemberId>,
     pub due: Option<TaskDueDraft>,
+    pub question: Option<Question>,
     /// What follows whenever it is done.
     pub next_steps: Vec<NextStep>,
 }
@@ -115,6 +117,10 @@ pub enum TaskProblem {
     /// The title of something that follows is missing or too long.
     StepTitleUnusable,
     StepDaysOutOfRange,
+    /// It asks for a size of something without a usable name.
+    SizeLabelUnusable,
+    /// Everybody can see sizes, so a private task cannot ask for one.
+    SizeQuestionPrivate,
     /// It follows from another task and has to stay where that one is.
     FollowsAnother,
 }
@@ -130,6 +136,9 @@ pub struct TaskEntry {
     pub is_ended: bool,
     /// Another app wrote a due date that this one cannot read.
     pub has_unreadable_due: bool,
+    /// Another app wrote a question that this one cannot read. Then it cannot
+    /// be done here: nothing would follow.
+    pub has_unreadable_question: bool,
 }
 
 #[cfg(test)]
@@ -142,8 +151,10 @@ pub(crate) mod test_data {
     /// A task with nothing but a title.
     pub fn task_entry(number: u8, visibility: Visibility) -> TaskEntry {
         TaskEntry {
+            has_unreadable_question: false,
             is_ended: false,
             task: Task {
+                question: None,
                 last_date: None,
                 next_steps: Vec::new(),
                 origin: None,

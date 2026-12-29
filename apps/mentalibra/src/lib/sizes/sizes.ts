@@ -12,6 +12,8 @@ export type SizeRow = {
   value: string;
   /** Like 2026-12-24. */
   measured_on: string;
+  /** Then it goes with the answer to a question. */
+  is_from_answer: boolean;
   /** The one to buy. */
   is_latest: boolean;
 };

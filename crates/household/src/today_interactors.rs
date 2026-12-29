@@ -8,7 +8,8 @@ use crate::{
     area_changes::AreaChanges, clock_provider::ClockProvider, dialog::TodaySummary,
     household_feeds::HouseholdFeeds, household_persons::HouseholdPersons,
     household_responsibilities::HouseholdResponsibilities, household_schedule::HouseholdSchedule,
-    member_names::MemberNames, responsibility_overview::ResponsibilityOverview, session::Session,
+    household_sizes::HouseholdSizes, member_names::MemberNames,
+    responsibility_overview::ResponsibilityOverview, session::Session, size_overview::SizeOverview,
     sync_notices::SyncNotices, sync_queue::SyncQueue, today_overview::TodayOverview,
 };
 
@@ -16,6 +17,7 @@ use crate::{
 #[derive(Debug)]
 pub struct TodayInteractors {
     session: Session,
+    sizes: HouseholdSizes,
     persons: HouseholdPersons,
     feeds: HouseholdFeeds,
     responsibilities: HouseholdResponsibilities,
@@ -33,6 +35,7 @@ impl TodayInteractors {
         let area_changes = AreaChanges::new(session.clone(), areas, sync_queue, notices);
         Self {
             persons: HouseholdPersons::new(session.clone(), area_changes.clone()),
+            sizes: HouseholdSizes::new(session.clone(), area_changes.clone()),
             feeds: HouseholdFeeds::new(session.clone(), area_changes.clone()),
             responsibilities: HouseholdResponsibilities::new(session.clone(), area_changes),
             session,
@@ -59,7 +62,16 @@ impl TodayInteractors {
             &local_time,
         );
         let feeds = self.feeds.list();
-        TodayOverview::build(items, names, &feeds, offers, &local_time)
+        let mut today = TodayOverview::build(items, names, &feeds, offers, &local_time);
+        let rows = [
+            &mut today.task_offers,
+            &mut today.follow_ups,
+            &mut today.due_today,
+            &mut today.still_open,
+            &mut today.unassigned,
+        ];
+        SizeOverview::name_latest(rows.into_iter().flatten(), &self.sizes.list());
+        today
     }
 }
 
@@ -87,6 +99,7 @@ mod tests {
         let before = today.show_today();
         assert!(before.persons[0].is_me);
         let input = TaskInput {
+            question: None,
             next_steps: Vec::new(),
             notes: String::new(),
             responsibility_id: None,

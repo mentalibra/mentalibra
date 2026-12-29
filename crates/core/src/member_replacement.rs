@@ -8,7 +8,9 @@ use crate::{
     document_fields::{child, delete, new_map, put, scalar, text, values},
     follow_up_document_mapper::FollowUpDocumentMapper,
     household::{AreaDocument, Member, MemberId},
+    next_step_codec::NextStepCodec,
     next_task_codec::NextTaskCodec,
+    question_codec::QuestionCodec,
     responsibility_codec::ResponsibilityCodec,
     task_assignment_codec::TaskAssignmentCodec,
     task_offer_codec::TaskOfferCodec,
@@ -131,14 +133,32 @@ impl Renaming<'_> {
         self.replace_texts(&task, schema::OFFER, |text| {
             TaskOfferCodec::replace_member(text, former, new)
         });
+        self.replace_questions(&task);
         if let Some(persons) = child(self.document, &task, schema::PERSONS) {
             self.replace_key(&persons, "");
         }
         if let Some(completions) = child(self.document, &task, schema::COMPLETIONS) {
             for completion in self.keys(&completions) {
                 self.replace_in_child(&completions, &completion, schema::BY);
+                if let Some(completion) = child(self.document, &completions, &completion) {
+                    self.replace_questions(&completion);
+                    self.replace_texts(&completion, schema::ANSWER, |text| {
+                        QuestionCodec::replace_answer_member(text, former, new)
+                    });
+                }
             }
         }
+    }
+
+    /// Whoever is asked about, now or in something that follows.
+    fn replace_questions(&mut self, map: &ObjId) {
+        let (former, new) = (self.former, self.new);
+        self.replace_texts(map, schema::QUESTION, |text| {
+            QuestionCodec::replace_member(text, former, new)
+        });
+        self.replace_texts(map, schema::NEXT_STEPS, |text| {
+            NextStepCodec::replace_member(text, former, new)
+        });
     }
 
     /// Each part is a text of its own at the root.
@@ -155,6 +175,14 @@ impl Renaming<'_> {
         } else if field == schema::OFFER {
             self.replace_texts(&ROOT, key, |text| {
                 TaskOfferCodec::replace_member(text, former, new)
+            });
+        } else if field == schema::QUESTION {
+            self.replace_texts(&ROOT, key, |text| {
+                QuestionCodec::replace_member(text, former, new)
+            });
+        } else if field == schema::NEXT_STEPS {
+            self.replace_texts(&ROOT, key, |text| {
+                NextStepCodec::replace_member(text, former, new)
             });
         } else if [schema::PERSONS, schema::ASSIGNMENT, schema::DETACHED].contains(&field) {
             self.replace_texts(&ROOT, key, |text| {
@@ -269,10 +297,11 @@ mod tests {
         list::{ItemDone, ListItem},
         list_document_mapper::ListDocumentMapper,
         list_draft::test_data as lists,
-        next_step::test_data::after_listing,
+        next_step::{NextStep, TaskTemplate, test_data::template},
         next_task_document_mapper::NextTaskDocumentMapper,
         person::CaredForPerson,
         person_document_mapper::PersonDocumentMapper,
+        question::{Answer, Question},
         reminder::{ReminderPreferences, USUAL_PREFERENCES},
         reminder_document_mapper::ReminderDocumentMapper,
         responsibility::{
@@ -285,7 +314,7 @@ mod tests {
             test_data::{evening, step},
         },
         routine_document_mapper::RoutineDocumentMapper,
-        size::{SizeEntry, test_data as sizes},
+        size::{SizeEntry, SizeKind, test_data as sizes},
         size_document_mapper::SizeDocumentMapper,
         task::{Substitute, Task, test_data::completion},
         task_document_mapper::TaskDocumentMapper,
@@ -367,26 +396,48 @@ mod tests {
         let first = Task {
             task_id: TaskId::from_bytes([22; 16]),
             offers: Vec::new(),
-            completions: vec![crate::task::Completion {
-                next_steps: after_listing(),
-                ..task(by).completions.remove(0)
-            }],
-            ..task(by)
+            ..answered(by)
         };
         let area = TaskDocumentMapper::write(area, &first);
-        let next = tasks_after(&area, "Lower the price");
+        let next = tasks_after(&area, "Buy shoes in 31");
         let changed = Task {
             task_id: next.task_id,
             person_ids: BTreeSet::from([by]),
-            next_steps: next.next_steps,
-            completions: vec![crate::task::Completion {
-                next_steps: after_listing(),
-                ..task(by).completions.remove(0)
-            }],
-            ..task(by)
+            origin: next.origin,
+            ..answered(by)
         };
         let area = TaskDocumentMapper::write(area, &changed);
         NextTaskDocumentMapper::detach(area, first.task_id)
+    }
+
+    /// Asks about the size of somebody, now and later, and was answered.
+    fn answered(by: MemberId) -> Task {
+        let ask = |on_new| Question::Size {
+            person_id: by,
+            kind: SizeKind::Shoes,
+            on_new,
+        };
+        let buy = |number, question| {
+            NextStep::CreateTask(TaskTemplate {
+                question,
+                ..template(number, "Buy shoes in {value}", 3)
+            })
+        };
+        let steps = vec![buy(1, Some(ask(Vec::new()))), buy(2, None)];
+        Task {
+            question: Some(ask(steps.clone())),
+            next_steps: steps.clone(),
+            completions: vec![crate::task::Completion {
+                answer: Some(Answer::NewSize {
+                    person_id: by,
+                    kind: SizeKind::Shoes,
+                    value: "31".into(),
+                }),
+                next_steps: steps,
+                ..task(by).completions.remove(0)
+            }],
+            ..task(by)
+        }
     }
 
     fn tasks_after(area: &AreaDocument, title: &str) -> Task {
@@ -553,8 +604,8 @@ mod tests {
         let list = |area: &AreaDocument| TaskDocumentMapper::list(area, Visibility::Shared);
         let area = replaced(done_with_next(start(), former()));
         let expected = done_with_next(start(), NEW);
-        // What was done brings three more, twice.
-        assert_eq!(list(&area).len(), 7);
+        // What was done brings two more, twice.
+        assert_eq!(list(&area).len(), 5);
         assert_eq!(list(&area), list(&expected));
         // Even without the task before.
         let without_first = |mut area: AreaDocument| {
@@ -563,7 +614,7 @@ mod tests {
             list(&area)
         };
         let next = without_first(area);
-        assert_eq!(next.len(), 6);
+        assert_eq!(next.len(), 4);
         assert_eq!(next, without_first(expected));
     }
 

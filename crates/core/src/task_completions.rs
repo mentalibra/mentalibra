@@ -1,11 +1,15 @@
 //! Doing occurrences of a task and undoing it.
 
+use jiff::civil::Date;
+
 use crate::{
     completion_factory::CompletionFactory,
     completion_rules::{CompletionRules, OccurrenceState},
     household::{DeviceId, MemberId},
     local_time::LocalTime,
-    task::Task,
+    next_steps::NextSteps,
+    question::Answer,
+    task::{Completion, Task},
     task_draft::TaskEntry,
     task_occurrences::TaskOccurrences,
     task_update::TaskUpdate,
@@ -22,6 +26,8 @@ impl TaskCompletions {
     ///
     /// An occurrence that is known to be done stays as it is: a second tap
     /// days later must not move the next date.
+    ///
+    /// A question has to be answered instead.
     pub fn complete(
         entry: TaskEntry,
         number: u32,
@@ -31,27 +37,48 @@ impl TaskCompletions {
     ) -> Option<Task> {
         let occurrence = TaskOccurrences::find(entry, local_time);
         let state = CompletionRules::find_state(&occurrence, number);
-        let task = occurrence.entry.task;
+        let TaskEntry {
+            task,
+            has_unreadable_question,
+            ..
+        } = occurrence.entry;
+        let is_question = has_unreadable_question || task.question.is_some();
+        let by = (completed_by, device_id);
         match state {
             OccurrenceState::Unknown => None,
             OccurrenceState::Done => Some(task),
+            OccurrenceState::Open if is_question => None,
             OccurrenceState::Open => {
-                let time = task.due.as_ref().and_then(|due| due.time.as_ref());
-                let day_there = time.and_then(|time| {
-                    TimeZoneConversion::to_date(local_time.now, &time.time_zone).ok()
-                });
-                let completion = CompletionFactory::create(
-                    number,
-                    occurrence.date,
-                    local_time,
-                    day_there,
-                    completed_by,
-                    device_id,
-                    task.next_steps.clone(),
-                );
+                let next_steps = task.next_steps.clone();
+                let done = create(&task, occurrence.date, number, local_time, by);
+                let completion = Completion { next_steps, ..done };
                 Some(TaskUpdate::complete(task, completion))
             }
         }
+    }
+
+    /// The task with this answer to its question. `None` if the occurrence is
+    /// not open any more. Whoever calls this has checked the answer.
+    pub fn answer(
+        entry: TaskEntry,
+        number: u32,
+        answer: &Answer,
+        local_time: &LocalTime,
+        completed_by: MemberId,
+        device_id: DeviceId,
+    ) -> Option<Task> {
+        let occurrence = TaskOccurrences::find(entry, local_time);
+        let state = CompletionRules::find_state(&occurrence, number);
+        let task = occurrence.entry.task;
+        let question = task.question.as_ref()?;
+        let next_steps = NextSteps::choose(question, answer);
+        let by = (completed_by, device_id);
+        let completion = Completion {
+            answer: Some(answer.clone()),
+            next_steps,
+            ..create(&task, occurrence.date, number, local_time, by)
+        };
+        (state == OccurrenceState::Open).then(|| TaskUpdate::complete(task, completion))
     }
 
     /// The task with this occurrence open again. What another device
@@ -65,6 +92,20 @@ impl TaskCompletions {
     }
 }
 
+/// The day is that of the place the task is due at, if it is due at a time.
+fn create(
+    task: &Task,
+    due: Option<Date>,
+    number: u32,
+    local_time: &LocalTime,
+    (completed_by, device_id): (MemberId, DeviceId),
+) -> Completion {
+    let time = task.due.as_ref().and_then(|due| due.time.as_ref());
+    let day_there =
+        time.and_then(|time| TimeZoneConversion::to_date(local_time.now, &time.time_zone).ok());
+    CompletionFactory::create(number, due, local_time, day_there, completed_by, device_id)
+}
+
 #[cfg(test)]
 mod tests {
     use std::num::NonZeroU16;
@@ -75,6 +116,8 @@ mod tests {
     use super::*;
     use crate::{
         household::{AreaDocument, AreaId, Timestamp},
+        next_step::NextStep,
+        question::test_data::sold,
         task::{
             Completion, DueTime, Recurrence, Rhythm, TaskDue,
             test_data::{completion, once},
@@ -418,6 +461,32 @@ mod tests {
             entry.task.completions = vec![completion(0, DAY)];
             assert_eq!(open(&entry), open(&before));
         }
+    }
+
+    #[test]
+    fn a_question_is_answered_and_not_ticked_off() {
+        let mut entry = with(None);
+        entry.task.question = Some(sold());
+        let today = noon(DAY);
+        let complete =
+            |entry: &TaskEntry| TaskCompletions::complete(entry.clone(), 1, &today, ALEX, PHONE);
+        let answer = |entry: &TaskEntry, number| {
+            let entry = entry.clone();
+            TaskCompletions::answer(entry, number, &Answer::Yes, &today, ALEX, PHONE)
+        };
+        assert_eq!(complete(&entry), None);
+        let answered = answer(&entry, 1).unwrap();
+        assert_eq!(answered.completions[0].answer, Some(Answer::Yes));
+        assert_eq!(answered.completions[0].next_steps, [NextStep::EndGroup]);
+        assert_eq!(answer(&entry, 2), None);
+        let mut done = entry.clone();
+        done.task = answered.clone();
+        assert_eq!(answer(&done, 1), None);
+        assert_eq!(complete(&done), Some(answered));
+        assert_eq!(answer(&with(None), 1), None);
+        let mut unreadable = with(None);
+        unreadable.has_unreadable_question = true;
+        assert_eq!(complete(&unreadable), None);
     }
 
     #[test]

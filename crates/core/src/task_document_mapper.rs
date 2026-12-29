@@ -17,6 +17,8 @@ use crate::{
     next_step::NextStep,
     next_step_codec::NextStepCodec,
     next_task_document_mapper::NextTaskDocumentMapper,
+    question::Question,
+    question_codec::QuestionCodec,
     responsibility::Refusal,
     responsibility_codec::ResponsibilityCodec,
     schema_version_update::SchemaVersionUpdate,
@@ -95,6 +97,7 @@ impl TaskDocumentMapper {
         write_due(document, &entry, task.due.as_ref());
         write_completions(document, &entry, &task.completions);
         write_next_steps(document, &entry, &task.next_steps);
+        write_question(document, &entry, task.question.as_ref());
         if open_number_in(document, &entry) != task.open_number {
             match task.open_number {
                 Some(number) => put(document, &entry, schema::NUMBER, number.to_string()),
@@ -289,6 +292,10 @@ fn write_completions(document: &mut AutoCommit, entry: &ObjId, completions: &[Co
                 let steps = NextStepCodec::encode(&completion.next_steps);
                 put(document, &done, schema::NEXT_STEPS, steps);
             }
+            if let Some(answer) = &completion.answer {
+                let answer = QuestionCodec::encode_answer(answer);
+                put(document, &done, schema::ANSWER, answer);
+            }
         }
     }
 }
@@ -300,6 +307,16 @@ fn write_next_steps(document: &mut AutoCommit, entry: &ObjId, steps: &[NextStep]
         SchemaVersionUpdate::raise(document);
         let steps = (!steps.is_empty()).then(|| NextStepCodec::encode(steps));
         put_or_delete(document, entry, schema::NEXT_STEPS, steps);
+    }
+}
+
+/// The same reason as for the steps. One that this app cannot read stays unless
+/// it gets another one.
+fn write_question(document: &mut AutoCommit, entry: &ObjId, question: Option<&Question>) {
+    if question_in(document, entry).flatten().as_ref() != question {
+        SchemaVersionUpdate::raise(document);
+        let question = question.map(QuestionCodec::encode);
+        put_or_delete(document, entry, schema::QUESTION, question);
     }
 }
 
@@ -332,7 +349,9 @@ fn task_in(
         Visibility::Shared => assignment_in(document, entry),
         Visibility::Private => older_assignment_in(document, entry),
     };
+    let question = question_in(document, entry);
     Some(TaskEntry {
+        has_unreadable_question: question.is_none(),
         responsibility: None,
         is_ended: false,
         has_unreadable_due: due == StoredDue::Unreadable,
@@ -356,6 +375,7 @@ fn task_in(
             },
             open_number: open_number_in(document, entry),
             completions: completions_in(document, entry),
+            question: question.flatten(),
             next_steps: next_steps_in(document, entry),
             last_date: None,
             origin: None,
@@ -454,6 +474,15 @@ fn next_steps_in(document: &AutoCommit, entry: &ObjId) -> Vec<NextStep> {
     steps.unwrap_or_default()
 }
 
+/// `None` if it cannot be read, `Some(None)` if nothing is asked.
+fn question_in(document: &AutoCommit, entry: &ObjId) -> Option<Option<Question>> {
+    if !matches!(document.get(entry, schema::QUESTION), Ok(Some(_))) {
+        return Some(None);
+    }
+    let text = text(document, entry, schema::QUESTION)?;
+    QuestionCodec::decode(&text).map(Some)
+}
+
 fn open_number_in(document: &AutoCommit, entry: &ObjId) -> Option<u32> {
     decode_number(&text(document, entry, schema::NUMBER)?)
 }
@@ -510,7 +539,9 @@ fn decode_completion(document: &AutoCommit, map: &ObjId, key: &str) -> Option<Co
     let done = child(document, map, key)?;
     let next_steps = text(document, &done, schema::NEXT_STEPS);
     let next_steps = next_steps.map(|text| NextStepCodec::decode(&text));
-    if next_steps == Some(None) {
+    let answer = text(document, &done, schema::ANSWER);
+    let answer = answer.map(|text| QuestionCodec::decode_answer(&text));
+    if next_steps == Some(None) || answer == Some(None) {
         return None;
     }
     Some(Completion {
@@ -522,6 +553,7 @@ fn decode_completion(document: &AutoCommit, map: &ObjId, key: &str) -> Option<Co
         on: text(document, &done, schema::ON)?.parse().ok()?,
         completed_by: MemberId::parse(&text(document, &done, schema::BY)?)?,
         due: text(document, &done, schema::DUE).and_then(|due| due.parse().ok()),
+        answer: answer.flatten(),
         next_steps: next_steps.flatten().unwrap_or_default(),
     })
 }
@@ -537,6 +569,10 @@ mod tests {
         household::DeviceId,
         household_document_mapper::{HouseholdDocumentMapper, test_data::*},
         next_step::test_data::after_listing,
+        question::{
+            Answer,
+            test_data::{new_size, shoes_fit},
+        },
         task::{DueTime, Recurrence, Rhythm, test_data::completion},
         task_draft::test_data::task_entry,
         task_offer::test_data::task_offer,
@@ -1121,6 +1157,49 @@ mod tests {
         assert_eq!((tasks(&area), version(&area)), (vec![with_steps], Some(1)));
         let area = Mapper::write(area, &task(1));
         assert_eq!(tasks(&area), [task(1)]);
+        let area = Mapper::write(family(), &task(1));
+        let mut asking = Task {
+            question: Some(shoes_fit()),
+            ..task(1)
+        };
+        asking.completions = vec![Completion {
+            answer: Some(new_size("31")),
+            ..done(1)
+        }];
+        let area = Mapper::write(area, &asking);
+        assert_eq!((tasks(&area), version(&area)), (vec![asking], Some(1)));
+        let area = Mapper::write(area, &task(1));
+        assert_eq!(tasks(&area), [task(1)]);
+    }
+
+    #[test]
+    fn a_question_of_a_newer_app_is_kept_but_cannot_be_answered() {
+        let mut area = Mapper::write(family(), &task(1));
+        let entry = entry_of(&area, 1);
+        put(&mut area.document, &entry, schema::QUESTION, "how much?");
+        let found = Mapper::list(&area, Visibility::Shared).remove(0);
+        assert!(found.has_unreadable_question);
+        assert_eq!(found.task, task(1));
+        let area = Mapper::write(area, &task(1));
+        let kept = text(&area.document, &entry, schema::QUESTION);
+        assert_eq!(kept.as_deref(), Some("how much?"));
+        // The same for the answer.
+        let mut area = Mapper::write(area, &with_answer(Answer::Yes));
+        let map = child(&area.document, &entry, schema::COMPLETIONS).unwrap();
+        let key = CompletionCodec::encode_key(&done(1));
+        let stored = child(&area.document, &map, &key).unwrap();
+        put(&mut area.document, &stored, schema::ANSWER, "perhaps");
+        assert_eq!(tasks(&area)[0].completions, []);
+    }
+
+    fn with_answer(answer: Answer) -> Task {
+        Task {
+            completions: vec![Completion {
+                answer: Some(answer),
+                ..done(1)
+            }],
+            ..task(1)
+        }
     }
 
     #[test]

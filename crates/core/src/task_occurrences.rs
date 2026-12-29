@@ -30,6 +30,8 @@ impl TaskOccurrences {
             true => Vec::new(),
             false => CompletionRules::select_valid(&entry.task.completions),
         };
+        let disputed = CompletionRules::list_disputed(&entry.task.completions);
+        let disputed = disputed.into_iter().next().unwrap_or_default();
         let due = entry.task.due.as_ref();
         let last = completions.last();
         let current = due.map(|due| RecurrenceSchedule::find_current(due, &completions));
@@ -59,6 +61,7 @@ impl TaskOccurrences {
                 }),
             can_reopen: CompletionRules::can_reopen(first_open, last),
             completions,
+            disputed,
             entry,
         }
     }

@@ -35,6 +35,12 @@ impl TaskRules {
             Err(TaskProblem::NotesTooLong)
         } else {
             NextStepRules::check(&draft.next_steps)?;
+            let question = draft.question.as_ref();
+            question.map_or(Ok(()), NextStepRules::check_question)?;
+            let is_private = draft.visibility == Visibility::Private;
+            if is_private && NextStepRules::asks_for_size(question, &draft.next_steps) {
+                return Err(TaskProblem::SizeQuestionPrivate);
+            }
             let rhythm = draft.due.as_ref().and_then(|due| due.rhythm.as_ref());
             rhythm.map_or(Ok(()), check_rhythm)
         }
@@ -89,9 +95,12 @@ impl TaskRules {
         let has_other_notes = before.notes != after.notes && before.notes != current.notes;
         let has_other_steps =
             before.next_steps != after.next_steps && before.next_steps != current.next_steps;
+        let has_other_question =
+            before.question != after.question && before.question != current.question;
         if entry.visibility != before.visibility
             || has_other_notes
             || has_other_steps
+            || has_other_question
             || (before.due != after.due && !is_same_date)
             || (is_shared_now && before != current)
             || (has_new_owner && is_linked_elsewhere)
@@ -168,6 +177,10 @@ mod tests {
     use crate::{
         household::{ResponsibilityId, TaskId, Timestamp},
         next_step::{NextStep, TaskOrigin, test_data::after_listing},
+        question::{
+            Question,
+            test_data::{shoes_fit, sold},
+        },
         reminder::test_data::{PARTNER, task},
         responsibility::{
             PartOwner, Responsibility,
@@ -179,6 +192,7 @@ mod tests {
 
     fn check(title: &str) -> Result<(), TaskProblem> {
         TaskRules::check(&TaskDraft {
+            question: None,
             next_steps: Vec::new(),
             notes: String::new(),
             title: title.into(),
@@ -200,6 +214,7 @@ mod tests {
 
     fn occurrence(visibility: Visibility, is_done: bool) -> TaskOccurrence {
         TaskOccurrence {
+            disputed: Vec::new(),
             entry: task_entry(1, visibility),
             number: 2,
             date: None,
@@ -220,6 +235,7 @@ mod tests {
 
     fn edit(before: Visibility, after: Visibility, has_new_due: bool) -> TaskEdit {
         let draft = |visibility| TaskDraft {
+            question: None,
             next_steps: Vec::new(),
             notes: String::new(),
             title: "Buy shoes".into(),
@@ -348,6 +364,40 @@ mod tests {
             check_shown(&occurrence(SHARED, false), &too_many, &edit.before),
             invalid
         );
+    }
+
+    #[test]
+    fn a_question_somebody_else_changed_is_not_overwritten() {
+        let mut edit = edit(SHARED, SHARED, false);
+        edit.after.question = Some(shoes_fit());
+        let check = |edit: &TaskEdit, current: &TaskDraft| {
+            check_shown(&occurrence(edit.before.visibility, false), edit, current)
+        };
+        assert_eq!(check(&edit, &edit.before), APPLY);
+        let other = TaskDraft {
+            question: Some(sold()),
+            ..edit.before.clone()
+        };
+        assert_eq!(check(&edit, &other), Err(EditProblem::OutOfDate));
+        let untouched = TaskEdit {
+            after: edit.before.clone(),
+            ..edit.clone()
+        };
+        assert_eq!(check(&untouched, &other), APPLY);
+        // Everybody sees sizes, so nobody asks for them in private.
+        for draft in [&mut edit.before, &mut edit.after] {
+            draft.visibility = PRIVATE;
+        }
+        let private = EditProblem::Invalid(TaskProblem::SizeQuestionPrivate);
+        assert_eq!(check(&edit, &edit.before), Err(private));
+        edit.after.question = Some(sold());
+        assert_eq!(check(&edit, &edit.before), APPLY);
+        let Question::YesNo { on_yes, .. } = edit.after.question.as_mut().unwrap() else {
+            unreachable!()
+        };
+        *on_yes = vec![NextStep::EndSeries; 6];
+        let too_many = EditProblem::Invalid(TaskProblem::TooManySteps);
+        assert_eq!(check(&edit, &edit.before), Err(too_many));
     }
 
     #[test]

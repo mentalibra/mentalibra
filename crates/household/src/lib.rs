@@ -96,6 +96,7 @@ mod private_recovery;
 pub mod private_reminders;
 pub mod push_provider;
 pub mod qr_code;
+mod question_mapping;
 pub mod received_wake_signals;
 mod recent_runs;
 pub mod recovered_device;

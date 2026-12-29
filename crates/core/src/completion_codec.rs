@@ -6,6 +6,7 @@ use crate::{
     event_time_codec::{from_json, to_json},
     household::{DeviceId, MemberId, Timestamp},
     next_step_codec::NextStepCodec,
+    question_codec::{QuestionCodec, replace_in_answer, replace_in_steps},
     task::Completion,
 };
 
@@ -24,6 +25,8 @@ struct StoredCompletion {
     due: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     next_steps: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    answer: Option<String>,
 }
 
 impl CompletionCodec {
@@ -47,6 +50,7 @@ impl CompletionCodec {
             by: completion.completed_by.to_string(),
             due: completion.due.map(|due| due.to_string()),
             next_steps: (!steps.is_empty()).then(|| NextStepCodec::encode(steps)),
+            answer: completion.answer.as_ref().map(QuestionCodec::encode_answer),
         })
     }
 
@@ -71,6 +75,10 @@ impl CompletionCodec {
                 Some(steps) => NextStepCodec::decode(&steps)?,
                 None => Vec::new(),
             },
+            answer: match stored.answer {
+                Some(answer) => Some(QuestionCodec::decode_answer(&answer)?),
+                None => None,
+            },
         })
     }
 
@@ -85,6 +93,10 @@ impl CompletionCodec {
         if completion.completed_by == former {
             completion.completed_by = new;
         }
+        replace_in_steps(&mut completion.next_steps, former, new);
+        if let Some(answer) = &mut completion.answer {
+            replace_in_answer(answer, former, new);
+        }
         Some(Self::encode(&completion))
     }
 }
@@ -94,7 +106,10 @@ mod tests {
     use jiff::civil::date;
 
     use super::*;
-    use crate::{next_step::test_data::after_listing, task::test_data::completion};
+    use crate::{
+        next_step::test_data::after_listing, question::test_data::new_size,
+        task::test_data::completion,
+    };
 
     #[test]
     fn a_completion_is_read_as_it_was_written() {
@@ -102,6 +117,7 @@ mod tests {
         let full = Completion {
             due: Some(date(2026, 2, 28)),
             next_steps: after_listing(),
+            answer: Some(new_size("31")),
             ..plain.clone()
         };
         for completion in [plain, full] {
@@ -116,6 +132,7 @@ mod tests {
         let completion = Completion {
             due: Some(date(2026, 2, 28)),
             next_steps: after_listing(),
+            answer: Some(new_size("31")),
             ..completion(3, date(2026, 3, 1))
         };
         let key = CompletionCodec::encode_key(&completion);
@@ -128,6 +145,7 @@ mod tests {
             ("2026-02-28", "soon"),
             ("2026-03-01", "soon"),
             ("create", "eat"),
+            ("new_size", "old_size"),
         ] {
             assert_eq!(decode(&key, &text.replace(good, bad)), None, "{bad}");
         }

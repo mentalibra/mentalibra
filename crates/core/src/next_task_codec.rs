@@ -11,6 +11,8 @@ use crate::{
     next_step::{NextStep, StepAfterCompletion, TaskOrigin},
     next_step_codec::{StoredTemplate, decode_template, encode_template},
     next_step_rules::NextStepRules,
+    question::Question,
+    question_codec::{QuestionCodec, encode_question, replace_in_answer, replace_in_steps},
     task::{Substitute, Task, TaskDue},
     task_assignment_codec::TaskAssignmentCodec,
     task_due_codec::TaskDueCodec,
@@ -18,6 +20,9 @@ use crate::{
 
 /// Far more than any of it needs. Another device can write anything.
 const MOST_BYTES: usize = 100_000;
+
+/// Somebody took the question away.
+const NO_QUESTION: &str = "null";
 
 /// Writes each part as one JSON text at the root: two devices can change the
 /// same task before either of them has stored anything about it.
@@ -67,6 +72,18 @@ impl NextTaskCodec {
             Some(fields) => TaskDueCodec::decode(&fields).map(Some),
             None => Some(None),
         }
+    }
+
+    pub fn encode_question(question: Option<&Question>) -> String {
+        to_json(&question.map(encode_question))
+    }
+
+    /// `None` if it cannot be read, `Some(None)` if nothing is asked.
+    pub fn decode_question(text: &str) -> Option<Option<Question>> {
+        if text == NO_QUESTION {
+            return Some(None);
+        }
+        QuestionCodec::decode(text).map(Some)
     }
 
     pub fn encode_assignment(task: &Task) -> String {
@@ -147,6 +164,16 @@ impl NextTaskCodec {
             step.assignee.iter_mut().for_each(replace);
             replace(&mut step.completion.completed_by);
             step.person_ids = replace_all(step.person_ids);
+            replace_in_steps(&mut step.completion.next_steps, former, new);
+            if let Some(answer) = &mut step.completion.answer {
+                replace_in_answer(answer, former, new);
+            }
+            let mut steps = [NextStep::CreateTask(step.template)];
+            replace_in_steps(&mut steps, former, new);
+            let [NextStep::CreateTask(template)] = steps else {
+                return None;
+            };
+            step.template = template;
             return Some(Self::encode_origin(&step));
         }
         let mut stored: StoredAssignment = from_json(text)?;

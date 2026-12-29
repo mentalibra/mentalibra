@@ -5,9 +5,13 @@ use jiff::{ToSpan, civil::Date};
 use crate::{
     household::Timestamp,
     next_step::StepAfterCompletion,
+    question::Answer,
     task::{Recurrence, Rhythm, Task, TaskDue},
     task_identifiers::TaskIdentifiers,
 };
+
+/// Stands for the new size in a title.
+const VALUE: &str = "{value}";
 
 /// Creates the same task on every device, as it is before anybody changes it.
 #[derive(Debug)]
@@ -33,10 +37,15 @@ impl NextTaskFactory {
             every,
             rhythm: Rhythm::Days,
         });
+        let answer = completion.answer.as_ref();
+        let title = match answer {
+            Some(Answer::NewSize { value, .. }) => template.title.replace(VALUE, value),
+            _ => template.title.clone(),
+        };
         let unix_millis = completion.at.unix_millis;
         Some(Task {
-            task_id: TaskIdentifiers::from_origin(*origin, template.step_id),
-            title: template.title.clone(),
+            task_id: TaskIdentifiers::from_origin(*origin, template.step_id, answer),
+            title,
             responsibility_id: *responsibility_id,
             assignee: assignee.filter(|_| responsibility_id.is_none()),
             assignment_id: None,
@@ -54,6 +63,7 @@ impl NextTaskFactory {
             open_number: None,
             last_date,
             completions: Vec::new(),
+            question: template.question.clone(),
             next_steps: template.next_steps.clone(),
             origin: Some(*origin),
             created_at: Timestamp { unix_millis },
@@ -76,6 +86,7 @@ mod tests {
     use crate::{
         household::{MemberId, ResponsibilityId, TaskId},
         next_step::{NextStep, TaskOrigin, TaskTemplate, test_data::template},
+        question::test_data::{new_size, sold},
         task::test_data::completion,
     };
 
@@ -115,6 +126,21 @@ mod tests {
         assert_eq!((due.number, due.date, due.rhythm_date), (1, day, day));
         let recurrence = due.recurrence.unwrap();
         assert_eq!((recurrence.start, recurrence.every.get()), (day, 50));
+    }
+
+    #[test]
+    fn the_new_size_stands_in_the_title() {
+        let mut step = step();
+        step.template.title = "Buy shoes in {value}".to_owned();
+        step.template.question = Some(sold());
+        step.completion.answer = Some(new_size("31"));
+        let task = NextTaskFactory::create(&step).unwrap();
+        assert_eq!(task.title, "Buy shoes in 31");
+        assert_eq!(task.question, Some(sold()));
+        step.completion.answer = Some(Answer::SizeFits);
+        let other = NextTaskFactory::create(&step).unwrap();
+        assert_eq!(other.title, "Buy shoes in {value}");
+        assert_ne!(other.task_id, task.task_id);
     }
 
     #[test]

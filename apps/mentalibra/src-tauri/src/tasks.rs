@@ -4,8 +4,9 @@ use jiff::civil::Date;
 use mentalibra_core::season::SeasonChoice;
 use mentalibra_household::{
     dialog::{
-        AssignTaskOutcome, AssignmentInput, OccurrenceKey, PostponeTaskOutcome, TaskEditInput,
-        TaskFilter, TaskInput, TaskOfferAnswerInput, TaskOfferKey, TasksSummary,
+        AnswerChoiceInput, AnswerInput, AnswerTaskOutcome, AssignTaskOutcome, AssignmentInput,
+        OccurrenceKey, PostponeTaskOutcome, TaskEditInput, TaskFilter, TaskInput,
+        TaskOfferAnswerInput, TaskOfferKey, TasksSummary,
     },
     household_tasks::{ChangeTaskOutcome, EditTaskOutcome},
     task_interactors::CreateTaskOutcome,
@@ -64,6 +65,28 @@ pub fn complete_task(
 ) -> Result<ChangeTaskOutcome, String> {
     interactors
         .run(&app, |interactors| interactors.tasks.complete_task(&key))
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(async)]
+pub fn answer_task(
+    app: AppHandle,
+    interactors: State<'_, SharedInteractors>,
+    input: AnswerInput,
+) -> Result<AnswerTaskOutcome, String> {
+    interactors
+        .run(&app, |interactors| interactors.tasks.answer_task(input))
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(async)]
+pub fn choose_answer(
+    app: AppHandle,
+    interactors: State<'_, SharedInteractors>,
+    input: AnswerChoiceInput,
+) -> Result<AnswerTaskOutcome, String> {
+    interactors
+        .run(&app, |interactors| interactors.tasks.choose_answer(&input))
         .map_err(|error| error.to_string())
 }
 

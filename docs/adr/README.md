@@ -35,4 +35,5 @@ Every important decision lives in its own short file: context, decision, consequ
 | [0029](0029-single-tasks-are-offered-too.md) | Single tasks are offered, too | accepted |
 | [0030](0030-asking-again-stays-private.md) | Asking again stays private | accepted |
 | [0031](0031-what-follows-is-worked-out.md) | What follows from a task is worked out, not stored | accepted |
+| [0032](0032-a-question-with-two-answers-waits.md) | A question with different answers waits for somebody | accepted |
 | [0034](0034-split-a-series-with-one-plan.md) | Split a series with one plan for all of its sections | accepted |

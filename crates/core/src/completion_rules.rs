@@ -1,5 +1,7 @@
 //! Which completions of a task count.
 
+use std::collections::BTreeMap;
+
 use crate::{task::Completion, task_occurrence::TaskOccurrence};
 
 /// How far a task is with one of its occurrences.
@@ -31,6 +33,34 @@ impl CompletionRules {
         completions
     }
 
+    /// The occurrences to which there are different answers, with all of
+    /// them. The same answer is another one if something else follows from it.
+    pub fn list_disputed(completions: &[Completion]) -> Vec<Vec<Completion>> {
+        let mut answered: BTreeMap<u32, Vec<Completion>> = BTreeMap::new();
+        for completion in completions {
+            if completion.number > 0 && completion.answer.is_some() {
+                let same = answered.entry(completion.number).or_default();
+                same.push(completion.clone());
+            }
+        }
+        let has_others = |same: &Vec<Completion>| {
+            let meaning = |it: &Completion| (it.answer.clone(), it.next_steps.clone());
+            same.iter().any(|it| meaning(it) != meaning(&same[0]))
+        };
+        answered.into_values().filter(has_others).collect()
+    }
+
+    /// The valid ones from which something follows. Until somebody has chosen,
+    /// nothing follows from a disputed one: maybe a wrong clock decided which
+    /// is valid.
+    pub fn select_settled(completions: &[Completion]) -> Vec<Completion> {
+        let disputed = Self::list_disputed(completions);
+        let is_disputed = |number| disputed.iter().any(|same| same[0].number == number);
+        let mut valid = Self::select_valid(completions);
+        valid.retain(|completion| !is_disputed(completion.number));
+        valid
+    }
+
     /// Only the last occurrence can be undone, and not once the one after it
     /// was given a date of its own.
     pub fn can_reopen(first_open: u32, last: Option<&Completion>) -> bool {
@@ -60,6 +90,8 @@ mod tests {
     use super::*;
     use crate::{
         household::{DeviceId, Timestamp},
+        next_step::NextStep,
+        question::Answer,
         task::test_data::completion,
     };
 
@@ -87,6 +119,41 @@ mod tests {
                 assert_eq!(valid, std::slice::from_ref(&winner));
             }
         }
+    }
+
+    #[test]
+    fn different_answers_to_the_same_occurrence_are_disputed() {
+        let said = |number, device, answer, next_steps| Completion {
+            device_id: DeviceId::from_bytes([device; 16]),
+            answer,
+            next_steps,
+            ..completion(number, date(2026, 12, 22))
+        };
+        let [yes, no] = [Answer::Yes, Answer::No].map(Some);
+        let list = |completions: &[Completion]| CompletionRules::list_disputed(completions);
+        let agreed = [
+            said(1, 1, yes.clone(), vec![]),
+            said(1, 2, yes.clone(), vec![]),
+            // Done by an app that asked nothing.
+            said(1, 3, None, vec![]),
+        ];
+        assert_eq!(list(&agreed), Vec::<Vec<_>>::new());
+        assert_eq!(CompletionRules::select_settled(&agreed).len(), 1);
+        for (answer, steps) in [
+            (no.clone(), vec![]),
+            (yes.clone(), vec![NextStep::EndSeries]),
+        ] {
+            let mut all = agreed.to_vec();
+            all.push(said(1, 4, answer, steps));
+            all.push(said(2, 1, no.clone(), vec![]));
+            let mut expected = all[..2].to_vec();
+            expected.push(all[3].clone());
+            assert_eq!(list(&all), [expected]);
+            let settled = CompletionRules::select_settled(&all);
+            assert_eq!(settled, [said(2, 1, no.clone(), vec![])]);
+        }
+        let before_the_first = [said(0, 1, yes, vec![]), said(0, 2, no, vec![])];
+        assert_eq!(list(&before_the_first), Vec::<Vec<_>>::new());
     }
 
     #[test]

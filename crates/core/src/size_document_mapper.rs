@@ -75,6 +75,7 @@ fn size_in(document: &AutoCommit, entry: &ObjId, size_id: SizeId) -> Option<Size
         value: text(document, entry, schema::VALUE)?,
         measured_on: text(document, entry, schema::ON)?.parse().ok()?,
         created_at: Timestamp { unix_millis },
+        is_from_answer: false,
     })
 }
 

@@ -35,10 +35,12 @@ use crate::{
     household_follow_ups::HouseholdFollowUps,
     household_persons::HouseholdPersons,
     household_responsibilities::{ChangeResponsibilityOutcome, HouseholdResponsibilities},
+    household_sizes::HouseholdSizes,
     household_tasks::HouseholdTasks,
     member_names::MemberNames,
     responsibility_overview::ResponsibilityOverview,
     session::Session,
+    size_overview::SizeOverview,
     sync_notices::SyncNotices,
     sync_queue::SyncQueue,
 };
@@ -51,6 +53,7 @@ pub struct ResponsibilityInteractors {
     persons: HouseholdPersons,
     responsibilities: HouseholdResponsibilities,
     tasks: HouseholdTasks,
+    sizes: HouseholdSizes,
 }
 
 impl ResponsibilityInteractors {
@@ -67,6 +70,7 @@ impl ResponsibilityInteractors {
             persons: HouseholdPersons::new(session.clone(), area_changes.clone()),
             responsibilities: HouseholdResponsibilities::new(session.clone(), area_changes.clone()),
             follow_ups: HouseholdFollowUps::new(area_changes.clone()),
+            sizes: HouseholdSizes::new(session.clone(), area_changes.clone()),
             tasks: HouseholdTasks::new(session.clone(), area_changes),
             session,
         }
@@ -122,13 +126,14 @@ impl ResponsibilityInteractors {
         };
         let occurrences = TaskOccurrences::list(self.tasks.list(), &local_time);
         let private = HouseholdFollowUps::list_from(&self.session.read_open_household());
-        let details = ResponsibilityOverview::describe(
+        let mut details = ResponsibilityOverview::describe(
             &responsibility,
             &occurrences,
             private.as_ref(),
             names,
             &local_time,
         );
+        SizeOverview::name_latest(details.tasks.iter_mut(), &self.sizes.list());
         ShowResponsibilityOutcome::Found(Box::new(details))
     }
 
@@ -426,6 +431,7 @@ mod tests {
 
         fn add_task(&self, title: &str, responsibility_id: &str) {
             let input = TaskInput {
+                question: None,
                 next_steps: Vec::new(),
                 notes: String::new(),
                 title: title.into(),

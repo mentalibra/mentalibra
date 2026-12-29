@@ -320,6 +320,7 @@ mod tests {
         visibility: Visibility,
     ) {
         let task = TaskInput {
+            question: None,
             next_steps: Vec::new(),
             notes: String::new(),
             title: title.into(),
@@ -367,6 +368,7 @@ mod tests {
             notes: String::new(),
             person_ids: vec![robin.clone()],
             due: None,
+            question: None,
             next_steps: Vec::new(),
         };
         tasks(&app.device, &app.session)

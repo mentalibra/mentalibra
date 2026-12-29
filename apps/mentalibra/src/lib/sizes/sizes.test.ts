@@ -13,6 +13,7 @@ const row = (value: string, is_latest: boolean): SizeRow => ({
   value,
   measured_on: "2026-12-24",
   is_latest,
+  is_from_answer: false,
 });
 
 const person = (person_id: string, is_member: boolean) => ({

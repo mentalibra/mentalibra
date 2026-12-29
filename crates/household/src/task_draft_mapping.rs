@@ -32,7 +32,8 @@ impl From<TaskInput> for TaskDraft {
             assignee: input.assignee.and_then(|id| MemberId::parse(&id)),
             person_ids: person_ids.into_iter().collect(),
             due: input.due.map(Into::into),
-            next_steps: input.next_steps.into_iter().map(Into::into).collect(),
+            question: input.question.and_then(Into::into),
+            next_steps: to_steps(input.next_steps),
         }
     }
 }
@@ -71,9 +72,18 @@ impl From<&TaskOccurrence> for TaskInput {
                 time,
                 rhythm: recurrence.map(Into::into),
             }),
-            next_steps: task.next_steps.iter().map(Into::into).collect(),
+            question: task.question.as_ref().map(Into::into),
+            next_steps: to_inputs(&task.next_steps),
         }
     }
+}
+
+pub(crate) fn to_steps(inputs: Vec<NextStepInput>) -> Vec<NextStep> {
+    inputs.into_iter().map(Into::into).collect()
+}
+
+pub(crate) fn to_inputs(steps: &[NextStep]) -> Vec<NextStepInput> {
+    steps.iter().map(Into::into).collect()
 }
 
 /// A new step has no name yet: whoever saves it draws one.
@@ -91,7 +101,8 @@ impl From<NextStepInput> for NextStep {
             after_days: template.after_days,
             repeat_every_days: template.repeat_every_days,
             ends_after_days: template.ends_after_days,
-            next_steps: template.next_steps.into_iter().map(Into::into).collect(),
+            question: template.question.and_then(Into::into),
+            next_steps: to_steps(template.next_steps),
         })
     }
 }
@@ -109,7 +120,8 @@ impl From<&NextStep> for NextStepInput {
             after_days: template.after_days,
             repeat_every_days: template.repeat_every_days,
             ends_after_days: template.ends_after_days,
-            next_steps: template.next_steps.iter().map(Into::into).collect(),
+            question: template.question.as_ref().map(Into::into),
+            next_steps: to_inputs(&template.next_steps),
         })
     }
 }

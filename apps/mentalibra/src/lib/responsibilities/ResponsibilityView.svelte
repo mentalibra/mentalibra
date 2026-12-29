@@ -7,6 +7,7 @@
   import TaskRowView from "#lib/tasks/TaskRowView.svelte";
   import {
     completeTask,
+    isQuestion,
     newDraft,
     rowKey,
     type PersonName,
@@ -161,9 +162,9 @@
     <h2>{t(locale, "responsibilityTasks")}</h2>
     <ul>
       {#each tasks as task (rowKey(task))}
-        <TaskRowView row={task}>
+        <TaskRowView row={task} onanswered={load}>
           {#snippet before()}
-            {#if !task.has_unreadable_due}
+            {#if !task.has_unreadable_due && !isQuestion(task)}
               <DoneButton
                 title={task.title}
                 isDone={false}

@@ -13,7 +13,10 @@ import {
   type TaskGroup,
   type TaskOffer,
   type TaskRow,
+  answerText,
+  isQuestion,
 } from "./tasks";
+import type { Question } from "./nextSteps.ts";
 
 const row = (title: string, group: TaskGroup, is_private = false): TaskRow => ({
   task_id: title,
@@ -35,11 +38,15 @@ const row = (title: string, group: TaskGroup, is_private = false): TaskRow => ({
     notes: "",
     person_ids: [],
     due: null,
+    question: null,
     next_steps: [],
   },
   assignee_name: null,
   person_names: [],
   has_unreadable_due: false,
+  has_unreadable_question: false,
+  latest_size: null,
+  dispute: null,
   completion: null,
   list: null,
   offer: null,
@@ -218,5 +225,29 @@ describe("typedTime", () => {
     expect(fieldTime(null)).toBe("");
     expect(typedTime("", "08:15:30")).toBeNull();
     expect(typedTime("", undefined)).toBeNull();
+  });
+});
+
+describe("questions", () => {
+  it("cannot be ticked off, whatever tells that they are one", () => {
+    const question: Question = {
+      kind: "YesNo",
+      value: { on_yes: [], on_no: [] },
+    };
+    const task = row("Sold?", "Today");
+    expect(isQuestion(task)).toBe(false);
+    for (const asking of [
+      { ...task, draft: { ...task.draft, question } },
+      { ...task, has_unreadable_question: true },
+      { ...task, dispute: { number: 1, answers: [] } },
+    ]) {
+      expect(isQuestion(asking)).toBe(true);
+    }
+  });
+
+  it("say what was answered", () => {
+    expect(answerText("en", { kind: "Yes" })).toBe("Yes");
+    expect(answerText("de", { kind: "SizeFits" })).toBe("Passt noch");
+    expect(answerText("de", { kind: "NewSize", value: "32" })).toBe("32");
   });
 });

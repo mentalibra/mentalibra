@@ -4,6 +4,7 @@ use std::{collections::BTreeSet, num::NonZeroU16};
 
 use crate::{
     household::{MemberId, NextStepId, ResponsibilityId, TaskId},
+    question::Question,
     task::Completion,
 };
 
@@ -32,6 +33,8 @@ pub struct TaskTemplate {
     /// Counted from the day the task before was done. Missing if it comes back
     /// until somebody ends it.
     pub ends_after_days: Option<u16>,
+    /// Then its steps are those of the answers.
+    pub question: Option<Question>,
     pub next_steps: Vec<NextStep>,
 }
 
@@ -67,6 +70,7 @@ pub(crate) mod test_data {
             after_days,
             repeat_every_days: None,
             ends_after_days: None,
+            question: None,
             next_steps: Vec::new(),
         }
     }

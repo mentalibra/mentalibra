@@ -19,6 +19,7 @@ impl SizeFactory {
             value: draft.value,
             measured_on: draft.measured_on,
             created_at: local_time.now,
+            is_from_answer: false,
         }
     }
 }

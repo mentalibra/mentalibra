@@ -2,6 +2,7 @@
 
 use mentalibra_core::{
     household::SizeId, size::SizeEntry, size_document_mapper::SizeDocumentMapper,
+    size_entries::SizeEntries, task_document_mapper::TaskDocumentMapper, visibility::Visibility,
 };
 use mentalibra_store::save_error::SaveError;
 
@@ -22,11 +23,14 @@ impl HouseholdSizes {
         }
     }
 
+    /// Those somebody typed and those from answers.
+    ///
     /// # Panics
     /// If the household is locked.
     pub fn list(&self) -> Vec<SizeEntry> {
         let family = self.session.read_open_household().into_family_area();
-        SizeDocumentMapper::list(&family.document)
+        let tasks = TaskDocumentMapper::list(&family.document, Visibility::Shared);
+        SizeEntries::merge(SizeDocumentMapper::list(&family.document), &tasks)
     }
 
     /// Saves a new size.

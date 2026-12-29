@@ -23,10 +23,12 @@
 //!                the family area that this one replaces or that replaces it
 //!                next_steps (JSON, also in a completion: what followed
 //!                then). Needs version 1
+//!                question (JSON), in a completion answer (JSON). Needs
+//!                version 1, too
 //!   next_task:<id>:<field>
 //!              Only what was changed about a task that follows from a
 //!              completion: title, notes, persons, assignment, due,
-//!              next_steps, completion:<number>:<device> (each JSON),
+//!              question, next_steps, completion:<number>:<device> (each JSON),
 //!              offer (JSON), number, trashed_at. detached (JSON): all it
 //!              began with, once the task before is gone from this area
 //!   due        { number, date, rhythm_date, time, time_zone, start, every,
@@ -271,6 +273,8 @@ pub(crate) const OFFER: &str = "offer";
 /// Starts the key of what became of an offer for a task.
 pub(crate) const TASK_OFFER: &str = "task_offer:";
 pub(crate) const NEXT_STEPS: &str = "next_steps";
+pub(crate) const QUESTION: &str = "question";
+pub(crate) const ANSWER: &str = "answer";
 /// Starts the keys of what was changed about a task that follows another.
 pub(crate) const NEXT_TASK: &str = "next_task:";
 pub(crate) const ASSIGNMENT: &str = "assignment";

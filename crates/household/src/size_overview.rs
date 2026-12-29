@@ -2,9 +2,13 @@
 
 use std::{cmp::Reverse, collections::BTreeSet};
 
-use mentalibra_core::size::{SizeEntry, SizeKind};
+use mentalibra_core::{
+    household::MemberId,
+    size::{SizeEntry, SizeKind},
+    size_entries::SizeEntries,
+};
 
-use crate::dialog::{PersonName, PersonSizes, SizeRow};
+use crate::dialog::{PersonName, PersonSizes, QuestionInput, SizeRow, TaskRow};
 
 /// Sorts sizes the way somebody in a shop looks for them.
 #[derive(Debug)]
@@ -24,6 +28,21 @@ impl SizeOverview {
         });
         persons.filter(|person| !person.rows.is_empty()).collect()
     }
+
+    /// Says beside each question for a size which one is known by now.
+    pub fn name_latest<'a>(rows: impl Iterator<Item = &'a mut TaskRow>, sizes: &[SizeEntry]) {
+        for row in rows {
+            let Some(QuestionInput::Size {
+                person_id, size, ..
+            }) = &row.draft.question
+            else {
+                continue;
+            };
+            let person_id = MemberId::parse(person_id);
+            let latest = person_id.and_then(|id| SizeEntries::find_latest(sizes, id, size));
+            row.latest_size = latest.map(|size| size.value.clone());
+        }
+    }
 }
 
 fn list_rows(sizes: &[SizeEntry], person_id: &str) -> Vec<SizeRow> {
@@ -35,6 +54,7 @@ fn list_rows(sizes: &[SizeEntry], person_id: &str) -> Vec<SizeRow> {
         kind: size.kind.clone(),
         value: size.value.clone(),
         measured_on: size.measured_on,
+        is_from_answer: size.is_from_answer,
         is_latest: seen.insert(&size.kind),
     })
     .collect()
@@ -43,7 +63,7 @@ fn list_rows(sizes: &[SizeEntry], person_id: &str) -> Vec<SizeRow> {
 #[cfg(test)]
 mod tests {
     use jiff::civil::date;
-    use mentalibra_core::household::{MemberId, SizeId, Timestamp};
+    use mentalibra_core::household::{SizeId, Timestamp};
 
     use super::*;
 
@@ -62,6 +82,7 @@ mod tests {
     /// Created in the order of their numbers.
     fn size(number: u8, kind: SizeKind, value: &str, month: i8) -> SizeEntry {
         SizeEntry {
+            is_from_answer: false,
             size_id: SizeId::from_bytes([9 - number; 16]),
             person_id: MIA,
             kind,

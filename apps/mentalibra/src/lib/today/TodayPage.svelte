@@ -34,6 +34,7 @@
     assignTask,
     completeTask,
     findTakingOn,
+    isQuestion,
     reopenTask,
     rowKey,
     type AssignTaskOutcome,
@@ -305,16 +306,22 @@
               (done) => rowKey(done.row) === rowKey(row),
             )}
             {@const takingOn = findTakingOn(row, today?.persons ?? [])}
-            <TaskRowView {row} crossedOut={isDone}>
+            <TaskRowView
+              {row}
+              crossedOut={isDone}
+              onanswered={isDone ? undefined : load}
+            >
               {#snippet before()}
-                <DoneButton
-                  title={row.title}
-                  {isDone}
-                  onclick={() =>
-                    isDone
-                      ? reopen(section, row)
-                      : complete(section, row, index)}
-                />
+                {#if !isQuestion(row)}
+                  <DoneButton
+                    title={row.title}
+                    {isDone}
+                    onclick={() =>
+                      isDone
+                        ? reopen(section, row)
+                        : complete(section, row, index)}
+                  />
+                {/if}
               {/snippet}
               {#if isDone}
                 <button class="quiet" onclick={() => reopen(section, row)}>

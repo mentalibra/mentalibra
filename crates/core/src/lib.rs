@@ -3,6 +3,7 @@
 //! This crate performs no I/O and contains no AI. Everything here must be
 //! deterministic and run on every device, including cheap phones.
 
+pub mod answer_rules;
 pub mod area_codec;
 pub mod area_fingerprint;
 pub mod area_history;
@@ -116,6 +117,8 @@ pub mod plan_symbol_rules;
 mod planned_reminders;
 pub mod private_entry_copy;
 pub mod private_times;
+pub mod question;
+mod question_codec;
 mod quiet_hours;
 pub mod received_area_rules;
 pub mod recovery_request_codec;
@@ -167,6 +170,7 @@ pub mod series_update;
 pub mod server_problem;
 pub mod size;
 pub mod size_document_mapper;
+pub mod size_entries;
 pub mod size_factory;
 pub mod size_rules;
 pub mod task;

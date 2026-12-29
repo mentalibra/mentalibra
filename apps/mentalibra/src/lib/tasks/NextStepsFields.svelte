@@ -1,28 +1,35 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import Field from "#lib/household/Field.svelte";
-  import { pickLocale, t } from "#lib/i18n.ts";
-  import NextStepsFields from "./NextStepsFields.svelte";
+  import { pickLocale, t, type MessageKey } from "#lib/i18n.ts";
+  import AfterDoneFields from "./AfterDoneFields.svelte";
+  import type { PersonName } from "./tasks.ts";
   import {
     daysText,
     mostSteps,
     newTaskFields,
+    type Ending,
     type StepFields,
     type TaskFields,
   } from "./nextSteps.ts";
 
   type Props = {
     value: StepFields;
-    /** Doing the task can end what comes back. */
-    canEnd: boolean;
+    persons: PersonName[];
+    /** What can end then. */
+    endings: Ending[];
     /** How many times something can follow from here on. */
     levels: number;
   };
 
-  let { value = $bindable(), canEnd, levels }: Props = $props();
+  let { value = $bindable(), persons, endings, levels }: Props = $props();
 
   const locale = pickLocale(navigator.language);
   const id = $props.id();
+  const endingLabels: Record<Ending, MessageKey> = {
+    EndSeries: "nextEndSeries",
+    EndGroup: "nextEndGroup",
+  };
 
   /** Only at first, not again with every letter that is typed. */
   const openIfNew = (details: HTMLDetailsElement, task: TaskFields) =>
@@ -69,7 +76,12 @@
         bind:value={task.ends_after_days}
       />
     {/if}
-    <NextStepsFields bind:value={task.next} canEnd levels={levels - 1} />
+    <AfterDoneFields
+      bind:value={task.after}
+      {persons}
+      endings={["EndSeries", "EndGroup"]}
+      levels={levels - 1}
+    />
     <button
       type="button"
       class="quiet"
@@ -79,13 +91,14 @@
     </button>
   </details>
 {/each}
-{#if canEnd}
+{#if endings.length > 0}
   <div>
     <label for={id}>{t(locale, "nextEnding")}</label>
     <select {id} bind:value={value.ending}>
       <option value="">{t(locale, "nextEndNothing")}</option>
-      <option value="EndSeries">{t(locale, "nextEndSeries")}</option>
-      <option value="EndGroup">{t(locale, "nextEndGroup")}</option>
+      {#each endings as ending (ending)}
+        <option value={ending}>{t(locale, endingLabels[ending])}</option>
+      {/each}
     </select>
   </div>
 {/if}

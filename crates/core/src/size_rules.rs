@@ -15,24 +15,32 @@ pub struct SizeRules;
 impl SizeRules {
     /// Finds the first problem of a draft without spaces around its texts.
     pub fn check(draft: &SizeDraft, local_time: &LocalTime) -> Result<(), SizeProblem> {
-        if let SizeKind::Other(label) = &draft.kind {
-            if label.is_empty() {
-                return Err(SizeProblem::LabelMissing);
-            }
-            if label.chars().count() > MAX_LABEL_CHARS {
-                return Err(SizeProblem::LabelTooLong);
-            }
-        }
-        if draft.value.is_empty() {
-            return Err(SizeProblem::ValueMissing);
-        }
-        if draft.value.chars().count() > MAX_VALUE_CHARS {
-            return Err(SizeProblem::ValueTooLong);
-        }
+        Self::check_kind(&draft.kind)?;
+        Self::check_value(&draft.value)?;
         if draft.measured_on > local_time.today {
             return Err(SizeProblem::DateInFuture);
         }
         Ok(())
+    }
+
+    pub fn check_kind(kind: &SizeKind) -> Result<(), SizeProblem> {
+        match kind {
+            SizeKind::Other(label) if label.trim().is_empty() => Err(SizeProblem::LabelMissing),
+            SizeKind::Other(label) if label.chars().count() > MAX_LABEL_CHARS => {
+                Err(SizeProblem::LabelTooLong)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    pub fn check_value(value: &str) -> Result<(), SizeProblem> {
+        if value.trim().is_empty() {
+            Err(SizeProblem::ValueMissing)
+        } else if value.chars().count() > MAX_VALUE_CHARS {
+            Err(SizeProblem::ValueTooLong)
+        } else {
+            Ok(())
+        }
     }
 }
 
