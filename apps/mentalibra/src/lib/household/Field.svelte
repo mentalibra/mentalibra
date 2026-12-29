@@ -38,8 +38,8 @@
     box-sizing: border-box;
     font: inherit;
     padding: 0.7rem;
-    border: 1px solid #7c878b;
-    border-radius: 0.4rem;
+    border: 1px solid var(--field-line);
+    border-radius: var(--radius);
     background: transparent;
     color: inherit;
   }

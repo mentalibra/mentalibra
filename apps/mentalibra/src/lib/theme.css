@@ -1,30 +1,76 @@
 /* Colours, spacing and sizes of the whole app. Light and dark follow the
    system. */
+@font-face {
+  font-family: "Familjen Grotesk";
+  font-weight: 400;
+  src: url("/fonts/familjen-grotesk-latin-400-normal.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Familjen Grotesk";
+  font-weight: 500;
+  src: url("/fonts/familjen-grotesk-latin-500-normal.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Familjen Grotesk";
+  font-weight: 700;
+  src: url("/fonts/familjen-grotesk-latin-700-normal.woff2") format("woff2");
+}
+
 :root {
-  --text: #1f2a2e;
-  --ground: #f6f5f1;
+  --text: #33213f;
+  --ground: #fff6ee;
   --raised: #ffffff;
-  --accent: #24515c;
+  /* What is chosen or belongs to today. */
+  --accent: #5a3566;
   --on-accent: #ffffff;
-  --line: color-mix(in srgb, var(--text) 18%, transparent);
+  /* The one thing to do next. */
+  --main: #ff7a5c;
+  --on-main: #33213f;
+  --soft: #fbe3d3;
+  --line: #f0dccd;
+  --field-line: #8f7a86;
+
+  /* The top of every page and the light in it. */
+  --sky: #ffd9bd;
+  --on-sky: #33213f;
+  --light-1: #ffc861;
+  --light-2: #ff9a7a;
+  --light-3: #ffb98f;
 
   --content-width: 45rem;
   --space: 1rem;
   --touch-size: max(3rem, 48px);
-  --radius: 0.4rem;
+  --radius: 0.9rem;
+  --radius-card: 1.25rem;
 
-  font-family: system-ui, sans-serif;
+  font-family: "Familjen Grotesk", system-ui, sans-serif;
   color: var(--text);
   background: var(--ground);
 }
 
+body {
+  margin: 0;
+}
+
 @media (prefers-color-scheme: dark) {
   :root {
-    --text: #e8eaea;
-    --ground: #161a1c;
-    --raised: #1f2527;
-    --accent: #9fcdd8;
-    --on-accent: #10181a;
+    --text: #f7ebe4;
+    --ground: #1f1526;
+    --raised: #2d2036;
+    --accent: #f3c6a5;
+    --on-accent: #2a1a33;
+    --main: #ff8a6e;
+    --on-main: #2a1a33;
+    --soft: #43304d;
+    --line: #43304d;
+    --field-line: #a592ad;
+    --sky: #3d2549;
+    --on-sky: #fff1e4;
+    --light-1: #ffb84d;
+    --light-2: #e8654a;
+    --light-3: #8a4465;
 
     color-scheme: dark;
   }
