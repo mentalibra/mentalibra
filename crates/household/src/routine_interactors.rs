@@ -545,6 +545,21 @@ mod tests {
     }
 
     #[test]
+    fn a_run_counts_from_the_day_before_it() {
+        let fixture = founded();
+        fixture.create(fixture.input("Evening"));
+        fixture.tap(0, 0, 45);
+        let routines = fixture.routines.routines.list();
+        let today = ClockProvider::read_local_time().today;
+        let count = |days_later: i32| {
+            let day = today.checked_add(days_later.days()).unwrap();
+            fixture.routines.runs.list_recent(&routines, day).len()
+        };
+        // Elsewhere it may be the next day already.
+        assert_eq!([-2, -1, 0, 56, 57].map(count), [0, 1, 1, 1, 0]);
+    }
+
+    #[test]
     fn a_later_start_is_suggested_with_the_goal_it_leads_to() {
         let fixture = founded();
         fixture.create(fixture.input("Evening"));
