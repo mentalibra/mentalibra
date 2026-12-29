@@ -7,7 +7,7 @@ use std::fmt;
 
 use crate::{
     event::EventSource,
-    feed::{Feed, ImportedEvent},
+    feed::{Feed, ImportBatch, ImportedEvent},
     household::InboxEntryId,
 };
 
@@ -100,9 +100,9 @@ pub struct OpenedInbox {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CurrentEntry {
     pub feed: Feed,
-    /// That of the content.
+    /// That of the batch.
     pub version: String,
-    pub content: InboxContent,
+    pub batch: ImportBatch,
     /// Several if own devices fetched the same at the same time.
     pub sealed: Vec<SealedEntry>,
 }

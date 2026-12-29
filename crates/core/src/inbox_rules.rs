@@ -3,12 +3,14 @@
 use std::collections::BTreeSet;
 
 use crate::{
-    feed::PrivateFeed,
+    feed::{ImportBatch, PrivateFeed},
     household::InboxEntryId,
+    import_batch_factory::ImportBatchFactory,
     inbox::{
         CurrentEntry, InboxPlaintext, InboxPlan, ObjectState, OpenedInbox, SealedEntry,
         WaitingEntry,
     },
+    inbox_content_factory::InboxContentFactory,
     inbox_identifiers::InboxIdentifiers,
 };
 
@@ -29,6 +31,9 @@ impl InboxRules {
     /// Everything else that waits stays: nobody knows which of two versions
     /// is the newer one. Two devices may have sealed the same content.
     ///
+    /// The version is worked out once more: what an entry says about itself
+    /// may be wrong, and the feed may be about other persons by now.
+    ///
     /// A feed is outdated if its events are not surely those of the version
     /// loaded last. Without such a version it is being fetched already.
     pub fn plan(inbox: &OpenedInbox, feeds: Vec<PrivateFeed>) -> InboxPlan {
@@ -47,22 +52,26 @@ impl InboxRules {
             let waiting: Vec<_> = entries
                 .filter(|entry| entry.sealed.entry_id == entry_id)
                 .collect();
-            let loaded = ObjectState::Present(version.clone());
-            match waiting[..] {
-                [first, ..]
-                    if !is_damaged
-                        && first.content.state == loaded
-                        && waiting.iter().all(|entry| entry.content == first.content) =>
-                {
+            let is_loaded = |batch: &ImportBatch| {
+                let content = InboxContentFactory::create(batch);
+                content.state == ObjectState::Present(version.clone())
+                    && waiting.iter().all(|entry| entry.content == content)
+            };
+            let batch = waiting
+                .first()
+                .map(|first| ImportBatchFactory::create(&feed, first.content.clone()));
+            match batch {
+                _ if is_damaged => plan.outdated.push(feed),
+                Some(batch) if is_loaded(&batch) => {
                     let sealed = waiting.iter().map(|entry| entry.sealed.clone());
                     plan.current.push(CurrentEntry {
+                        sealed: sealed.collect(),
                         feed,
                         version,
-                        content: first.content.clone(),
-                        sealed: sealed.collect(),
+                        batch,
                     });
                 }
-                [] if !is_damaged && applied_versions == [version].into() => {}
+                None if applied_versions == [version].into() => {}
                 _ => plan.outdated.push(feed),
             }
         }
@@ -97,84 +106,131 @@ mod tests {
         inbox::{InboxContent, OpenedEntry, test_data::*},
     };
 
-    fn private_feed(loaded_version: Option<&str>, applied: &[&str]) -> PrivateFeed {
+    fn content(title: &str) -> InboxContent {
+        let mut content = inbox_content(ObjectState::Gone);
+        content.events[0].content.title = title.into();
+        InboxContentFactory::create(&ImportBatchFactory::create(&feed(), content))
+    }
+
+    fn version_of(content: &InboxContent) -> String {
+        match &content.state {
+            ObjectState::Present(version) => version.clone(),
+            ObjectState::Gone => panic!("the content is there"),
+        }
+    }
+
+    fn opened(content: InboxContent) -> OpenedEntry {
+        OpenedEntry {
+            sealed: SealedEntry {
+                entry_id: InboxIdentifiers::from_feed(feed().feed_id),
+                ..sealed_entry(content.state.clone())
+            },
+            content,
+        }
+    }
+
+    fn private_feed(loaded: Option<&str>, applied: &[&str]) -> PrivateFeed {
         PrivateFeed {
             feed: Feed {
-                loaded_version: loaded_version.map(Into::into),
+                loaded_version: loaded.map(Into::into),
                 ..feed()
             },
             applied_versions: applied.iter().map(|&version| version.into()).collect(),
         }
     }
 
-    fn opened(state: ObjectState) -> OpenedEntry {
-        OpenedEntry {
-            content: InboxContent {
-                href: String::new(),
-                ..inbox_content(state.clone())
-            },
-            sealed: SealedEntry {
-                entry_id: InboxIdentifiers::from_feed(feed().feed_id),
-                ..sealed_entry(state)
-            },
+    fn inbox(entries: &[OpenedEntry]) -> OpenedInbox {
+        OpenedInbox {
+            entries: entries.to_vec(),
+            damaged_entry_ids: Vec::new(),
         }
     }
 
+    /// How many entries may be taken over, and how many feeds are outdated.
+    fn plan(inbox: &OpenedInbox, private: PrivateFeed) -> (usize, usize) {
+        let plan = InboxRules::plan(inbox, vec![private.clone()]);
+        for entry in &plan.current {
+            assert_eq!(entry.feed, private.feed);
+            assert_eq!(Some(&entry.version), private.feed.loaded_version.as_ref());
+            assert_eq!(entry.batch.events, content("a").events);
+        }
+        let current = plan.current.iter().map(|entry| entry.sealed.len());
+        (current.sum(), plan.outdated.len())
+    }
+
+    const FINE: (usize, usize) = (0, 0);
+    const CURRENT: (usize, usize) = (1, 0);
+    const OUTDATED: (usize, usize) = (0, 1);
+
     #[test]
     fn only_the_version_loaded_last_is_taken_over() {
-        let inbox = |entries: &[OpenedEntry]| OpenedInbox {
-            entries: entries.to_vec(),
-            damaged_entry_ids: Vec::new(),
-        };
-        let one = opened(present("v1"));
-        let other = opened(present("v2"));
+        let one = opened(content("a"));
+        let version = version_of(&one.content);
+        let v1 = version.as_str();
         let mut elsewhere = one.clone();
         elsewhere.sealed.entry_id = ENTRY_ID;
-        let mut damaged = inbox(std::slice::from_ref(&one));
-        damaged.damaged_entry_ids = vec![one.sealed.entry_id];
-        let all_damaged = OpenedInbox {
-            entries: Vec::new(),
-            ..damaged.clone()
-        };
-        let mut other_damaged = inbox(&[]);
-        other_damaged.damaged_entry_ids = vec![ENTRY_ID];
+        let of_one = inbox(&[one.clone(), elsewhere]);
+        assert_eq!(plan(&of_one, private_feed(Some(v1), &[])), CURRENT);
+        assert_eq!(plan(&of_one, private_feed(Some(v1), &[v1])), CURRENT);
+        assert_eq!(plan(&of_one, private_feed(Some("v2"), &[])), OUTDATED);
+        // It is being fetched already.
+        assert_eq!(plan(&of_one, private_feed(None, &[])), FINE);
 
-        let plan = |inbox: &OpenedInbox, loaded, applied: &[&str]| {
-            let plan = InboxRules::plan(inbox, vec![private_feed(loaded, applied)]);
-            let current = plan.current.into_iter().map(|entry| {
-                assert_eq!(entry.feed.feed_id, feed().feed_id);
-                assert_eq!(entry.content, one.content);
-                (entry.version, entry.sealed.len())
-            });
-            (current.collect::<Vec<_>>(), plan.outdated.len())
-        };
-        let current = (vec![("v1".to_owned(), 1)], 0);
+        let none = inbox(&[]);
+        assert_eq!(plan(&none, private_feed(Some(v1), &[v1])), FINE);
+        assert_eq!(plan(&none, private_feed(Some(v1), &[v1, "v2"])), OUTDATED);
+        assert_eq!(plan(&none, private_feed(Some(v1), &[])), OUTDATED);
+    }
+
+    #[test]
+    fn two_entries_count_as_one_only_if_they_are_the_same() {
+        let one = opened(content("a"));
+        let version = version_of(&one.content);
         let mut again = one.clone();
         again.sealed.ciphertext[0] ^= 1;
-        let mut incomplete = again.clone();
-        incomplete.content.is_complete = false;
-        let (fine, outdated) = ((Vec::new(), 0), (Vec::new(), 1));
-        let v1 = Some("v1");
-        let of_one = inbox(&[one.clone(), elsewhere]);
-        assert_eq!(plan(&of_one, v1, &[]), current);
-        assert_eq!(plan(&of_one, v1, &["v1"]), current);
-        assert_eq!(plan(&of_one, Some("v2"), &[]), outdated);
-        assert_eq!(plan(&inbox(&[one.clone(), other]), v1, &[]), outdated);
-        let twice = (vec![("v1".to_owned(), 2)], 0);
-        assert_eq!(plan(&inbox(&[one.clone(), again]), v1, &[]), twice);
-        let different = inbox(&[one.clone(), incomplete]);
-        assert_eq!(plan(&different, v1, &[]), outdated);
-        let gone = opened(ObjectState::Gone);
-        assert_eq!(plan(&inbox(&[gone]), v1, &[]), outdated);
-        assert_eq!(plan(&damaged, v1, &["v1"]), outdated);
-        assert_eq!(plan(&all_damaged, v1, &["v1"]), outdated);
-        assert_eq!(plan(&other_damaged, v1, &["v1"]), fine);
-        assert_eq!(plan(&inbox(&[]), v1, &["v1"]), fine);
-        assert_eq!(plan(&inbox(&[]), v1, &["v1", "v2"]), outdated);
-        assert_eq!(plan(&inbox(&[]), v1, &[]), outdated);
-        // It is being fetched already.
-        assert_eq!(plan(&all_damaged, None, &[]), fine);
-        assert_eq!(plan(&of_one, None, &[]), fine);
+        let other = opened(content("b"));
+        let mut changed = other.clone();
+        changed.content.state = one.content.state.clone();
+        for (second, expected) in [(again, (2, 0)), (other, OUTDATED), (changed, OUTDATED)] {
+            let private = private_feed(Some(&version), &[]);
+            assert_eq!(plan(&inbox(&[one.clone(), second]), private), expected);
+        }
+    }
+
+    /// Only a changed app does the first two. The third happens if one device
+    /// fetches a feed while another one changes it.
+    #[test]
+    fn an_entry_whose_version_is_wrong_is_fetched_again() {
+        let version = version_of(&content("a"));
+        let mut relabelled = content("b");
+        relabelled.state = present(&version);
+        let gone = InboxContent {
+            state: ObjectState::Gone,
+            ..content("a")
+        };
+        for content in [relabelled, gone] {
+            let private = private_feed(Some(&version), &[]);
+            assert_eq!(plan(&inbox(&[opened(content)]), private), OUTDATED);
+        }
+        let mut private = private_feed(Some(&version), &[]);
+        private.feed.person_ids = [crate::household::MemberId::from_bytes([9; 16])].into();
+        assert_eq!(plan(&inbox(&[opened(content("a"))]), private), OUTDATED);
+    }
+
+    #[test]
+    fn a_damaged_entry_is_fetched_again() {
+        let one = opened(content("a"));
+        let version = version_of(&one.content);
+        let damaged = |entry_id, entries: &[OpenedEntry]| OpenedInbox {
+            damaged_entry_ids: vec![entry_id],
+            ..inbox(entries)
+        };
+        let private = || private_feed(Some(&version), &[&version]);
+        let place = one.sealed.entry_id;
+        assert_eq!(plan(&damaged(place, &[one]), private()), OUTDATED);
+        assert_eq!(plan(&damaged(place, &[]), private()), OUTDATED);
+        assert_eq!(plan(&damaged(ENTRY_ID, &[]), private()), FINE);
+        assert_eq!(plan(&damaged(place, &[]), private_feed(None, &[])), FINE);
     }
 
     #[test]

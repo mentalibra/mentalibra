@@ -1,9 +1,6 @@
 //! Taking over what waited in the inbox.
 
-use mentalibra_core::{
-    household::Timestamp, import_batch_factory::ImportBatchFactory, inbox::CurrentEntry,
-    inbox_rules::InboxRules,
-};
+use mentalibra_core::{household::Timestamp, inbox::CurrentEntry, inbox_rules::InboxRules};
 use mentalibra_store::save_error::SaveError;
 
 use crate::{
@@ -55,10 +52,9 @@ impl InboxMerge {
             let CurrentEntry {
                 feed,
                 version,
-                content,
+                batch,
                 sealed,
             } = entry;
-            let batch = ImportBatchFactory::create(&feed, content);
             if self.events.save_private(&feed, batch, &version, now)? {
                 taken_over.extend(sealed);
             }
@@ -384,17 +380,23 @@ mod tests {
                 area.document = InboxDocumentMapper::write(area.document.clone(), &[entry]);
             });
         };
-        // A device that was slow put an older one there.
-        let replace = |fixture: &Fixture| {
+        let put = |fixture: &Fixture, version: String| {
             fixture.add_sealed(&[InboxContent {
                 source: EventSource::Feed(fixture.feed_id),
                 href: String::new(),
-                state: ObjectState::Present("older".into()),
+                state: ObjectState::Present(version),
                 events: Vec::new(),
                 is_complete: true,
             }]);
         };
-        let changes: [&dyn Fn(&Fixture); 2] = [&damage, &replace];
+        // A device that was slow put an older one there.
+        let replace = |fixture: &Fixture| put(fixture, "older".into());
+        // A hostile one wants all events to go.
+        let forge = |fixture: &Fixture| {
+            let loaded = fixture.loaded().unwrap();
+            put(fixture, loaded.loaded_version.unwrap());
+        };
+        let changes: [&dyn Fn(&Fixture); 3] = [&damage, &replace, &forge];
         for change in changes {
             let fixture = subscribed(&["Session"]);
             fixture.lock();

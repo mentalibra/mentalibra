@@ -25,7 +25,9 @@ impl EventImport {
     /// `stored` may hold any events; only those of the feed count. What the
     /// feed does not have any more is removed, unless parts of it could not
     /// be read. It does not go to the trash: it never was an event of ours.
-    /// `visibility` is that of the feed.
+    /// An event that would take the place of somebody else's is left out: no
+    /// feed can bring one, only a changed app. `visibility` is that of the
+    /// feed.
     pub fn run(
         stored: Vec<EventEntry>,
         batch: ImportBatch,
@@ -43,13 +45,20 @@ impl EventImport {
             Visibility::Shared => EventVisibility::Shared,
             Visibility::Private => EventVisibility::Private,
         };
-        let mut stored: BTreeMap<_, _> = stored
+        let (own, others): (Vec<_>, Vec<_>) = stored
             .into_iter()
-            .filter(|entry| entry.event.source == source)
+            .partition(|entry| entry.event.source == source);
+        let others = others.into_iter().map(|entry| entry.event.event_id);
+        let others: BTreeSet<_> = others.collect();
+        let mut stored: BTreeMap<_, _> = own
+            .into_iter()
             .map(|entry| (entry.event.event_id, entry.event))
             .collect();
         let mut changed = Vec::new();
-        for ImportedEvent { event_id, content } in events {
+        let events = events.into_iter();
+        for ImportedEvent { event_id, content } in
+            events.filter(|event| !others.contains(&event.event_id))
+        {
             let before = stored.remove(&event_id);
             let created_at = before.as_ref().map_or(now, |before| before.created_at);
             let event = create(event_id, source, content, &person_ids, created_at);
@@ -173,10 +182,10 @@ mod tests {
             from(2, EventSource::Feed(FeedId::from_bytes([6; 16]))),
             from(3, EventSource::Unknown),
         ];
-        assert_eq!(
-            EventImport::run(stored, batch(&[], true), Visibility::Shared, NOW),
-            ImportResult::default()
-        );
+        let run = |batch| EventImport::run(stored.clone(), batch, Visibility::Shared, NOW);
+        assert_eq!(run(batch(&[], true)), ImportResult::default());
+        let forged = batch(&[(1, "a"), (2, "b"), (3, "c"), (4, "d")], true);
+        assert_eq!(titles(&run(forged).changed), ["d"]);
     }
 
     #[test]

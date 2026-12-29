@@ -32,20 +32,21 @@ impl LeftoverRules {
     }
 
     /// Whether what waits in the inbox was fetched for a feed that is not
-    /// there any more. What cannot be read tells only by its place whose it
-    /// was: that goes once the feed was removed for sure.
+    /// there any more. Its place tells whose it is, whatever it says about
+    /// itself. In a place that belongs to no known feed, what cannot be read
+    /// goes only once a feed was removed from there for sure.
     pub fn is_waiting_for_nobody(
         entry: &WaitingEntry,
         feed_ids: &BTreeSet<FeedId>,
         removed_ids: &BTreeSet<FeedId>,
     ) -> bool {
-        match entry.sealed.as_ref().map(|sealed| sealed.source) {
-            Some(EventSource::Feed(feed_id)) => !feed_ids.contains(&feed_id),
-            Some(EventSource::Mentalibra | EventSource::Unknown) | None => {
-                let mut removed_ids = removed_ids.iter();
-                removed_ids.any(|id| InboxIdentifiers::from_feed(*id) == entry.entry_id)
-            }
-        }
+        let is_place_of_any = |feed_ids: &BTreeSet<FeedId>| {
+            let mut feed_ids = feed_ids.iter();
+            feed_ids.any(|id| InboxIdentifiers::from_feed(*id) == entry.entry_id)
+        };
+        let sealed = entry.sealed.as_ref();
+        let is_of_feed = sealed.is_some_and(|sealed| matches!(sealed.source, EventSource::Feed(_)));
+        !is_place_of_any(feed_ids) && (is_of_feed || is_place_of_any(removed_ids))
     }
 
     /// Whether the job loads a feed that is not in the same area.
@@ -113,6 +114,11 @@ mod tests {
             &entry(gone, Some(EventSource::Feed(gone))),
             &[]
         ));
+        // Damaged on purpose: it says that it is of the other feed.
+        let of_gone = entry(FEED_ID, Some(EventSource::Feed(gone)));
+        assert!(!is_for_nobody(&of_gone, &[gone]));
+        let of_known = entry(gone, Some(EventSource::Feed(FEED_ID)));
+        assert!(is_for_nobody(&of_known, &[gone]));
         for source in [None, Some(EventSource::Unknown)] {
             let entry = entry(gone, source);
             assert!(!is_for_nobody(&entry, &[]));
