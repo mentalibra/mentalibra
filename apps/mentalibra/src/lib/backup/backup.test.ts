@@ -59,13 +59,14 @@ describe("backupProblemKey", () => {
 });
 
 describe("canBackUp", () => {
-  it("is true on Windows only", () => {
-    expect(canBackUp("Mozilla/5.0 (Windows NT 10.0; Win64; x64) Edg/140")).toBe(
-      true,
-    );
-    expect(
-      canBackUp("Mozilla/5.0 (Linux; Android 15; Test phone) Chrome/140"),
-    ).toBe(false);
+  it("is true where the app can write to a folder", () => {
+    for (const [userAgent, expected] of [
+      ["Mozilla/5.0 (Windows NT 10.0; Win64; x64) Edg/140", true],
+      ["Mozilla/5.0 (Linux; Android 15; Test phone) Chrome/140", true],
+      ["Mozilla/5.0 (X11; Linux x86_64) Chrome/140", false],
+    ] as const) {
+      expect(canBackUp(userAgent)).toBe(expected);
+    }
   });
 });
 

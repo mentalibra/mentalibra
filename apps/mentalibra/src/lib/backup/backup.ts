@@ -149,8 +149,9 @@ export const restoreHousehold = (draft: RestoreDraft, pin: string) =>
 /** No backup is larger. Anything else is not even read. */
 export const MAX_BACKUP_BYTES = 64 * 1024 * 1024;
 
-/** So far only the app for Windows can write to a folder. */
-export const canBackUp = (userAgent: string) => /windows/i.test(userAgent);
+/** Only these systems let the app write to a folder of one's choice. */
+export const canBackUp = (userAgent: string) =>
+  /windows|android/i.test(userAgent);
 
 const problemTexts: Record<BackupProblem, MessageKey> = {
   NoSheet: "backupNoSheet",
