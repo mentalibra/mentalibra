@@ -8,21 +8,23 @@ use std::{
 
 use mentalibra_core::{
     background_overview::BackgroundOverview,
-    feed_document_mapper::FeedDocumentMapper,
     household_document_mapper::HouseholdDocumentMapper,
     job::{BackgroundSummary, DeviceName, JobName, JobTrigger},
     job_factory::JobFactory,
+    visibility::Visibility,
 };
 use mentalibra_dav::{feed_file::FeedFile, web_file_provider::WebFileProvider};
 use mentalibra_store::{area_store::AreaStore, household_file_provider::HouseholdFileProvider};
+use tracing::warn;
 
 use crate::{
     area_changes::AreaChanges, clock_provider::ClockProvider,
     device_capabilities::DeviceCapabilities, device_provider::DeviceProvider,
     dropped_calendars::DroppedCalendars, feed_sync::FeedSync, household_devices::HouseholdDevices,
     household_feeds::HouseholdFeeds, household_jobs::HouseholdJobs,
-    imported_events::ImportedEvents, job_claims::JobClaims, job_execution::JobExecution,
-    partner_sync::PartnerSync, recent_runs::RecentRuns, session::Session,
+    imported_events::ImportedEvents, inbox_merge::InboxMerge, job_claims::JobClaims,
+    job_execution::JobExecution, partner_sync::PartnerSync, private_import::PrivateImport,
+    recent_runs::RecentRuns, sealed_inbox::SealedInbox, session::Session,
     sync_notices::SyncNotices, sync_queue::SyncQueue,
 };
 
@@ -34,6 +36,7 @@ const JOBS_PER_RUN: usize = 20;
 pub struct JobInteractors {
     session: Session,
     dropped: DroppedCalendars,
+    inbox_merge: InboxMerge,
     capabilities: DeviceCapabilities,
     jobs: HouseholdJobs,
     execution: JobExecution,
@@ -56,14 +59,19 @@ impl JobInteractors {
     ) -> Self {
         let areas = AreaStore::new(HouseholdFileProvider::new(folder));
         let changes = AreaChanges::new(session.clone(), areas, sync_queue, notices);
+        let feeds = HouseholdFeeds::new(session.clone(), changes.clone());
+        let inbox = SealedInbox::new(changes.clone());
+        let events = ImportedEvents::new(changes.clone());
         let feed_sync = FeedSync::new(
-            HouseholdFeeds::new(session.clone(), changes.clone()),
+            feeds.clone(),
             FeedFile::new(files),
-            ImportedEvents::new(changes.clone()),
+            events.clone(),
+            PrivateImport::new(inbox.clone()),
         );
         let claims = JobClaims::new(session.clone(), changes.clone(), partner_sync.clone());
         Self {
             dropped: DroppedCalendars::new(changes.clone()),
+            inbox_merge: InboxMerge::new(session.clone(), feeds, inbox, events),
             capabilities: DeviceCapabilities::new(session.clone(), changes, device),
             jobs: HouseholdJobs::new(session.clone()),
             execution: JobExecution::new(claims, feed_sync),
@@ -78,7 +86,8 @@ impl JobInteractors {
     /// while the app is locked.
     pub fn run_due_jobs(&self, trigger: JobTrigger) {
         let _running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
-        self.dropped.remove();
+        // Before the jobs: whatever does not match is fetched right away.
+        self.merge_inbox();
         let now = ClockProvider::read_clock();
         let Some(status) = self.capabilities.publish(now) else {
             return;
@@ -94,12 +103,25 @@ impl JobInteractors {
             self.recent_runs.add(&due, Instant::now());
             has_results |= self.execution.run(&due);
         }
+        self.merge_inbox();
         if has_results {
             // Otherwise the others do it again once the claim has run out.
             self.partner_sync.run();
         }
     }
 
+    /// Takes over what private calendars have brought, and removes what is
+    /// left of those that are gone. Nothing private happens unless the private
+    /// area is open. Does not wait for a job that is running.
+    pub fn merge_inbox(&self) {
+        self.dropped.remove();
+        if let Err(error) = self.inbox_merge.run(ClockProvider::read_clock()) {
+            warn!("the events of private calendars have to wait: {error}");
+        }
+    }
+
+    /// Private calendars have no name while their area is closed.
+    ///
     /// # Panics
     /// If the household is locked.
     pub fn show_background_work(&self) -> BackgroundSummary {
@@ -112,8 +134,10 @@ impl JobInteractors {
             Some(DeviceName { device_id, name })
         });
         let devices: Vec<_> = devices.collect();
-        let family = self.session.read_open_household().into_family_area();
-        let feeds = FeedDocumentMapper::list(&family.document).into_iter();
+        let is_private_area_open = self.session.is_private_area_open();
+        let mut feeds = HouseholdFeeds::list_from(&open);
+        feeds.retain(|feed| is_private_area_open || feed.visibility == Visibility::Shared);
+        let feeds = feeds.into_iter();
         let names = feeds.map(|feed| JobName {
             job_id: JobFactory::find_feed_job(feed.feed_id),
             name: feed.name,
@@ -132,6 +156,7 @@ mod tests {
         event_document_mapper::EventDocumentMapper,
         event_draft::{EventEntry, EventVisibility},
         feed::Feed,
+        feed_document_mapper::FeedDocumentMapper,
         household::{EventId, FeedId, Timestamp},
         job::{BackgroundRow, BackgroundState, DueJob, JobEntry, JobOutcome},
         job_document_mapper::JobDocumentMapper,
@@ -357,7 +382,9 @@ mod tests {
             JobDocumentMapper::list(&family).remove(0).job.last_run
         };
         assert_eq!(last_run(), Some(nonsense.clone()), "not again so soon");
-        let feed_id = FeedDocumentMapper::list(&fixture.home.open_areas().0.document)[0].feed_id;
+        let feed_id =
+            FeedDocumentMapper::list(&fixture.home.open_areas().0.document, Visibility::Shared)[0]
+                .feed_id;
         let job_id = JobFactory::find_feed_job(feed_id);
         fixture.jobs.run_due_jobs(JobTrigger::Requested(job_id));
         assert_ne!(last_run(), Some(nonsense), "somebody waits for it");
@@ -443,7 +470,7 @@ mod tests {
 
     fn has_feed(home: &TestHome) -> bool {
         let (family, _) = home.open_areas();
-        !FeedDocumentMapper::list(&family.document).is_empty()
+        !FeedDocumentMapper::list(&family.document, Visibility::Shared).is_empty()
     }
 
     impl TestHome {
@@ -462,6 +489,7 @@ mod tests {
                     HouseholdFeeds::new(self.session.clone(), self.changes()),
                     FeedFile::new(files),
                     ImportedEvents::new(self.changes()),
+                    PrivateImport::new(SealedInbox::new(self.changes())),
                 ),
             );
             jobs.run_due_jobs(trigger);
@@ -476,11 +504,13 @@ mod tests {
         change(&fixture.home, |area| {
             let feed = Feed {
                 feed_id,
+                visibility: Visibility::Shared,
                 name: "Router".into(),
                 url: "https://192.168.1.1/restart".into(),
                 person_ids: std::collections::BTreeSet::new(),
                 is_reminding: false,
                 was_empty: false,
+                loaded_version: None,
             };
             let job = JobFactory::create_for_feed(feed_id, Timestamp { unix_millis: 0 });
             let document = FeedDocumentMapper::write(area.document.clone(), &feed);

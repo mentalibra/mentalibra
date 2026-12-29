@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     event::EventContent,
     household::{EventId, FeedId, MemberId},
+    visibility::Visibility,
 };
 
 /// A calendar behind a link that anybody can offer, for example school
@@ -16,6 +17,9 @@ use crate::{
 #[derive(Clone, PartialEq, Eq)]
 pub struct Feed {
     pub feed_id: FeedId,
+    /// Follows from the area it is kept in. Nobody else hears of a private
+    /// one, not even that somebody is busy.
+    pub visibility: Visibility,
     pub name: String,
     /// Secret: it often holds a key.
     pub url: String,
@@ -24,6 +28,18 @@ pub struct Feed {
     pub is_reminding: bool,
     /// Whether it had no events at all the last time.
     pub was_empty: bool,
+    /// What was put into the inbox last. Missing for a shared one, and if all
+    /// of it is to be fetched again.
+    pub loaded_version: Option<String>,
+}
+
+/// A private feed and what the private area has of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrivateFeed {
+    pub feed: Feed,
+    /// Several if own devices took over different ones at the same time. Then
+    /// the events may be a mixture.
+    pub applied_versions: BTreeSet<String>,
 }
 
 /// Without the link, so that it never ends up in a log.
@@ -40,6 +56,8 @@ impl std::fmt::Debug for Feed {
 pub struct FeedDraft {
     /// Missing for a new one.
     pub feed_id: Option<FeedId>,
+    /// Cannot change once it is there.
+    pub visibility: Visibility,
     pub name: String,
     pub url: String,
     pub person_ids: BTreeSet<MemberId>,
@@ -129,11 +147,13 @@ pub(crate) mod test_data {
     pub fn feed() -> Feed {
         Feed {
             feed_id: FEED_ID,
+            visibility: Visibility::Shared,
             name: "School holidays".into(),
             url: "https://example.org/holidays.ics?key=secret".into(),
             person_ids: BTreeSet::from([MemberId::from_bytes([3; 16])]),
             is_reminding: false,
             was_empty: false,
+            loaded_version: None,
         }
     }
 
@@ -166,6 +186,7 @@ mod tests {
         let feed = feed();
         let draft = FeedDraft {
             feed_id: Some(FEED_ID),
+            visibility: Visibility::Private,
             name: feed.name.clone(),
             url: feed.url.clone(),
             person_ids: feed.person_ids.clone(),

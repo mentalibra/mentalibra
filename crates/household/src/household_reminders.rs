@@ -2,7 +2,6 @@
 
 use mentalibra_core::{
     device_log::{DeviceAccess, DeviceState},
-    feed_document_mapper::FeedDocumentMapper,
     household::MemberId,
     household_document_mapper::HouseholdDocumentMapper,
     local_time::LocalTime,
@@ -14,8 +13,8 @@ use mentalibra_store::save_error::SaveError;
 use tracing::warn;
 
 use crate::{
-    area_changes::AreaChanges, household_schedule::HouseholdSchedule,
-    private_reminders::PrivateReminders, session::Session,
+    area_changes::AreaChanges, household_feeds::HouseholdFeeds,
+    household_schedule::HouseholdSchedule, private_reminders::PrivateReminders, session::Session,
 };
 
 /// Collects what to remind of, and keeps how each member wants it.
@@ -63,11 +62,13 @@ impl HouseholdReminders {
         let mut documents = open.documents.iter();
         let family = documents.find(|area| area.area_id == open.keyring.family_key.area_id)?;
         let preferences = ReminderDocumentMapper::find(family, me);
-        let feeds = FeedDocumentMapper::list(family).into_iter();
+        let feeds = HouseholdFeeds::list_from(&open).into_iter();
         let reminding_feeds = feeds.filter(|feed| feed.is_reminding);
         let reminding_feeds = reminding_feeds.map(|feed| feed.feed_id).collect();
         let items = HouseholdSchedule::list(open, me, local_time);
-        let device = self.private_reminders.update(&items, local_time);
+        let device = self
+            .private_reminders
+            .update(&items, &reminding_feeds, local_time);
         let device = device
             .inspect_err(|error| warn!("reminders have to wait: {error}"))
             .ok()?;

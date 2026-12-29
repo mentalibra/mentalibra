@@ -3,6 +3,7 @@
   import { leaving } from "#lib/frame/open-form.svelte.ts";
   import { noteAutostartReason } from "#lib/settings/autostart.ts";
   import Field from "#lib/household/Field.svelte";
+  import PrivatePinForm from "#lib/household/PrivatePinForm.svelte";
   import { pickLocale, t, type MessageKey } from "#lib/i18n.ts";
   import type { PersonName } from "#lib/tasks/tasks.ts";
   import {
@@ -10,6 +11,7 @@
     previewText,
     saveFeed,
     serverProblemText,
+    type FeedDraft,
     type FeedProblem,
     type FeedSummary,
     type PreviewFeedOutcome,
@@ -37,6 +39,7 @@
   // svelte-ignore state_referenced_locally
   const before = {
     feed_id: feed?.feed_id ?? null,
+    visibility: feed?.visibility ?? ("Shared" as const),
     name: feed?.name ?? "",
     url: "",
     person_ids: feed?.person_ids ?? [],
@@ -46,6 +49,7 @@
   let name = $state(before.name);
   let personIds = $state([...before.person_ids]);
   let isReminding = $state(before.is_reminding);
+  let isPrivate = $state(before.visibility === "Private");
   /** What the link leads to, as long as it is the same link. */
   let preview = $state.raw<{
     url: string;
@@ -53,10 +57,12 @@
   } | null>(null);
   let problem = $state<FeedProblem | null>(null);
   let failure = $state<MessageKey | null>(null);
+  let needsPin = $state(false);
   let busy = $state(false);
 
-  const draft = $derived({
+  const draft = $derived<FeedDraft>({
     feed_id: before.feed_id,
+    visibility: isPrivate ? "Private" : "Shared",
     name,
     url: url.trim(),
     person_ids: personIds,
@@ -86,24 +92,34 @@
       noteAutostartReason();
       onsaved();
     } else if (outcome.kind === "Invalid") problem = outcome.value;
+    else if (outcome.kind === "PrivateAreaLocked") needsPin = true;
     else failure = "feedMissing";
   }
 
-  async function submit(event: SubmitEvent) {
-    event.preventDefault();
+  async function run(action: () => Promise<void>) {
     if (busy) return;
     busy = true;
     problem = null;
     failure = null;
+    needsPin = false;
     leaving.asked = false;
     try {
-      await (needsPreview ? look() : save());
+      await action();
     } catch {
       failure = "feedNotSaved";
     } finally {
       busy = false;
     }
   }
+
+  function submit(event: SubmitEvent) {
+    event.preventDefault();
+    void run(needsPreview ? look : save);
+  }
+
+  /** The PIN must not hide behind the tabs. */
+  const show = (question: HTMLElement) =>
+    question.scrollIntoView({ block: "nearest" });
 </script>
 
 <form
@@ -111,6 +127,7 @@
   onsubmit={submit}
   oninput={() => {
     leaving.asked = false;
+    needsPin = false;
     problem = null;
   }}
 >
@@ -142,6 +159,19 @@
         ? t(locale, problems[problem])
         : undefined}
     />
+    {#if before.feed_id}
+      <p class="hint">
+        {t(locale, isPrivate ? "feedIsPrivate" : "feedIsShared")}
+      </p>
+    {:else}
+      <label class="choice">
+        <input type="checkbox" bind:checked={isPrivate} />
+        <span>
+          {t(locale, "feedPrivate")}
+          <small>{t(locale, "feedPrivateHint")}</small>
+        </span>
+      </label>
+    {/if}
     <fieldset>
       <legend>{t(locale, "eventPersons")}</legend>
       {#each persons as person (person.person_id)}
@@ -170,19 +200,31 @@
     <p role="alert">{t(locale, failure)}</p>
   {/if}
   <DiscardQuestion {hasChanges} {onclose} />
-  <button disabled={busy || (needsPreview && !draft.url)}>
-    {#if needsPreview}
-      {t(locale, busy ? "feedLooking" : "feedLook")}
-    {:else}
-      {t(locale, before.feed_id ? "save" : "feedSubscribe")}
-    {/if}
-  </button>
+  {#if !needsPin}
+    <button disabled={busy || (needsPreview && !draft.url)}>
+      {#if needsPreview}
+        {t(locale, busy ? "feedLooking" : "feedLook")}
+      {:else}
+        {t(locale, before.feed_id ? "save" : "feedSubscribe")}
+      {/if}
+    </button>
+  {/if}
   <button type="button" class="quiet" disabled={busy} onclick={onclose}>
     {t(locale, "cancel")}
   </button>
 </form>
+{#if needsPin}
+  <div class="pin" {@attach show}>
+    <p role="alert">{t(locale, "feedNeedsPin")}</p>
+    <PrivatePinForm onopen={() => run(save)} />
+  </div>
+{/if}
 
 <style>
+  .pin {
+    scroll-margin-bottom: 7rem;
+  }
+
   .hint {
     font-size: 0.9em;
     opacity: 0.85;

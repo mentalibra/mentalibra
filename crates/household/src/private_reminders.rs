@@ -1,8 +1,10 @@
 //! What reminders know about private entries while their area is closed.
 
+use std::collections::BTreeSet;
+
 use mentalibra_core::{
-    local_time::LocalTime, private_times::PrivateTimes, reminder::DeviceReminders,
-    scheduled_items::ScheduledItems,
+    household::FeedId, local_time::LocalTime, private_times::PrivateTimes,
+    reminder::DeviceReminders, scheduled_items::ScheduledItems,
 };
 use mentalibra_store::{reminder_store::ReminderStore, save_error::SaveError};
 use tracing::warn;
@@ -22,10 +24,11 @@ impl PrivateReminders {
     pub fn update(
         &self,
         items: &ScheduledItems,
+        reminding_feeds: &BTreeSet<FeedId>,
         local_time: &LocalTime,
     ) -> Result<DeviceReminders, SaveError> {
         let mut device = self.store.load(local_time.now)?;
-        if let Some(private_times) = PrivateTimes::list(items, local_time) {
+        if let Some(private_times) = PrivateTimes::list(items, reminding_feeds, local_time) {
             device.private_times.clone_from(&private_times);
             let saved = self.store.change(local_time.now, |device| DeviceReminders {
                 private_times,

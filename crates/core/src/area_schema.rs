@@ -76,6 +76,10 @@
 //! background area, one per person, derived from the personal key
 //!   schema, area_id, kind
 //!              Every own device writes them itself, all the same
+//!   feed:<id>:<field>
+//!              as in the family area, and loaded_version
+//!   job:, device_status:
+//!              as in the family area
 //!   inbox:<id>:sealed
 //!              what a private calendar brought, sealed (bytes). See
 //!              `InboxCodec`
@@ -185,6 +189,8 @@ pub(crate) const CLAIM: &str = "claim";
 pub(crate) const LAST_RUN: &str = "last_run";
 pub(crate) const HAS_MAINS_POWER: &str = "has_mains_power";
 pub(crate) const SEEN_AT: &str = "seen_at";
+pub(crate) const LOADED_VERSION: &str = "loaded_version";
+pub(crate) const APPLIED_VERSION: &str = "applied_version";
 
 /// Starts the keys of all events.
 pub(crate) const EVENT: &str = "event:";

@@ -3,9 +3,13 @@
 //! Private calendars are fetched while the private area is closed. What they
 //! bring waits here, sealed so that only the open private area can read it.
 
-use std::fmt;
+use std::{collections::BTreeSet, fmt};
 
-use crate::{event::EventSource, feed::ImportedEvent, household::InboxEntryId};
+use crate::{
+    event::EventSource,
+    feed::{Feed, ImportedEvent},
+    household::{FeedId, InboxEntryId},
+};
 
 /// What the server said about a file the last time.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,6 +94,23 @@ pub struct OpenedInbox {
     pub entries: Vec<OpenedEntry>,
     /// Also those only a newer app can read. Once each.
     pub damaged_entry_ids: Vec<InboxEntryId>,
+}
+
+/// A content that may be taken over.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CurrentEntry {
+    pub feed: Feed,
+    /// That of the content.
+    pub version: String,
+    pub opened: OpenedEntry,
+}
+
+/// What to do with the inbox.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct InboxPlan {
+    pub current: Vec<CurrentEntry>,
+    /// To be fetched again. Until then their events stay as they are.
+    pub outdated: BTreeSet<FeedId>,
 }
 
 #[cfg(test)]

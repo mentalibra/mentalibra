@@ -1,6 +1,13 @@
 //! Identifiers of what waits in the inbox.
 
-use crate::{event::EventSource, event_identifiers::derive, household::InboxEntryId};
+use crate::{
+    event::EventSource,
+    event_identifiers::derive,
+    household::{FeedId, InboxEntryId},
+};
+
+/// A feed is one file. Where it is stays secret, and may change.
+pub(crate) const FEED_HREF: &str = "";
 
 const INBOX_ENTRY_CONTEXT: &[u8] = b"mentalibra/inbox-entry/1";
 
@@ -10,6 +17,10 @@ const INBOX_ENTRY_CONTEXT: &[u8] = b"mentalibra/inbox-entry/1";
 pub(crate) struct InboxIdentifiers;
 
 impl InboxIdentifiers {
+    pub fn from_feed(feed_id: FeedId) -> InboxEntryId {
+        Self::from_file(EventSource::Feed(feed_id), FEED_HREF)
+    }
+
     pub fn from_file(source: EventSource, href: &str) -> InboxEntryId {
         let (kind, origin) = match source {
             EventSource::Feed(feed_id) => ("feed", feed_id.to_bytes()),

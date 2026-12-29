@@ -3,15 +3,68 @@
 use std::collections::BTreeSet;
 
 use crate::{
+    feed::PrivateFeed,
     household::InboxEntryId,
-    inbox::{SealedEntry, WaitingEntry},
+    inbox::{
+        CurrentEntry, InboxPlaintext, InboxPlan, ObjectState, OpenedInbox, SealedEntry,
+        WaitingEntry,
+    },
+    inbox_identifiers::InboxIdentifiers,
 };
+
+/// Everything that ever waited stays in the history of every own device. Far
+/// more than the most events a feed may have need.
+const MAX_BYTES: usize = 2 * 1024 * 1024;
 
 /// Decides about what waits in the inbox.
 #[derive(Debug)]
 pub struct InboxRules;
 
 impl InboxRules {
+    pub const fn is_too_large(plaintext: &InboxPlaintext) -> bool {
+        plaintext.bytes.len() > MAX_BYTES
+    }
+
+    /// What of the inbox is what the server had last, for each private feed.
+    /// Everything else that waits stays: nobody knows which of two versions
+    /// is the newer one.
+    ///
+    /// A feed is outdated if its events are not surely those of the version
+    /// loaded last. Without such a version it is being fetched already.
+    pub fn plan(inbox: &OpenedInbox, feeds: Vec<PrivateFeed>) -> InboxPlan {
+        let mut plan = InboxPlan::default();
+        for private in feeds {
+            let PrivateFeed {
+                feed,
+                applied_versions,
+            } = private;
+            let Some(version) = feed.loaded_version.clone() else {
+                continue;
+            };
+            let entry_id = InboxIdentifiers::from_feed(feed.feed_id);
+            let is_damaged = inbox.damaged_entry_ids.contains(&entry_id);
+            let entries = inbox.entries.iter();
+            let waiting: Vec<_> = entries
+                .filter(|entry| entry.sealed.entry_id == entry_id)
+                .collect();
+            let loaded = ObjectState::Present(version.clone());
+            match waiting[..] {
+                [opened] if !is_damaged && opened.content.state == loaded => {
+                    plan.current.push(CurrentEntry {
+                        feed,
+                        version,
+                        opened: opened.clone(),
+                    });
+                }
+                [] if !is_damaged && applied_versions == [version].into() => {}
+                _ => {
+                    plan.outdated.insert(feed.feed_id);
+                }
+            }
+        }
+        plan
+    }
+
     /// The files of which nothing waits but exactly what was taken over. The
     /// same version sealed once more is something else: it may be complete
     /// where the first one was not.
@@ -35,7 +88,94 @@ impl InboxRules {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::inbox::{ObjectState, test_data::*};
+    use crate::{
+        feed::{Feed, test_data::feed},
+        inbox::{InboxContent, OpenedEntry, test_data::*},
+    };
+
+    fn private_feed(loaded_version: Option<&str>, applied: &[&str]) -> PrivateFeed {
+        PrivateFeed {
+            feed: Feed {
+                loaded_version: loaded_version.map(Into::into),
+                ..feed()
+            },
+            applied_versions: applied.iter().map(|&version| version.into()).collect(),
+        }
+    }
+
+    fn opened(state: ObjectState) -> OpenedEntry {
+        OpenedEntry {
+            content: InboxContent {
+                href: String::new(),
+                ..inbox_content(state.clone())
+            },
+            sealed: SealedEntry {
+                entry_id: InboxIdentifiers::from_feed(feed().feed_id),
+                ..sealed_entry(state)
+            },
+        }
+    }
+
+    #[test]
+    fn only_the_version_loaded_last_is_taken_over() {
+        let inbox = |entries: &[OpenedEntry]| OpenedInbox {
+            entries: entries.to_vec(),
+            damaged_entry_ids: Vec::new(),
+        };
+        let one = opened(present("v1"));
+        let other = opened(present("v2"));
+        let mut elsewhere = one.clone();
+        elsewhere.sealed.entry_id = ENTRY_ID;
+        let mut damaged = inbox(std::slice::from_ref(&one));
+        damaged.damaged_entry_ids = vec![one.sealed.entry_id];
+        let all_damaged = OpenedInbox {
+            entries: Vec::new(),
+            ..damaged.clone()
+        };
+        let mut other_damaged = inbox(&[]);
+        other_damaged.damaged_entry_ids = vec![ENTRY_ID];
+
+        let plan = |inbox: &OpenedInbox, loaded, applied: &[&str]| {
+            let plan = InboxRules::plan(inbox, vec![private_feed(loaded, applied)]);
+            let current = plan.current.into_iter().map(|entry| {
+                assert_eq!(entry.feed.feed_id, feed().feed_id);
+                assert_eq!(entry.opened, one);
+                entry.version
+            });
+            (current.collect::<Vec<_>>(), plan.outdated.len())
+        };
+        let current = (vec!["v1".to_owned()], 0);
+        let (fine, outdated) = ((Vec::new(), 0), (Vec::new(), 1));
+        let v1 = Some("v1");
+        let of_one = inbox(&[one.clone(), elsewhere]);
+        assert_eq!(plan(&of_one, v1, &[]), current);
+        assert_eq!(plan(&of_one, v1, &["v1"]), current);
+        assert_eq!(plan(&of_one, Some("v2"), &[]), outdated);
+        assert_eq!(plan(&inbox(&[one.clone(), other]), v1, &[]), outdated);
+        let gone = opened(ObjectState::Gone);
+        assert_eq!(plan(&inbox(&[gone]), v1, &[]), outdated);
+        assert_eq!(plan(&damaged, v1, &["v1"]), outdated);
+        assert_eq!(plan(&all_damaged, v1, &["v1"]), outdated);
+        assert_eq!(plan(&other_damaged, v1, &["v1"]), fine);
+        assert_eq!(plan(&inbox(&[]), v1, &["v1"]), fine);
+        assert_eq!(plan(&inbox(&[]), v1, &["v1", "v2"]), outdated);
+        assert_eq!(plan(&inbox(&[]), v1, &[]), outdated);
+        // It is being fetched already.
+        assert_eq!(plan(&all_damaged, None, &[]), fine);
+        assert_eq!(plan(&of_one, None, &[]), fine);
+    }
+
+    #[test]
+    fn a_content_has_at_most_two_megabytes() {
+        let of = |length| {
+            let mut plaintext =
+                crate::inbox_codec::InboxCodec::encode_content(&inbox_content(present("v1")));
+            plaintext.bytes = vec![0; length];
+            InboxRules::is_too_large(&plaintext)
+        };
+        assert!(!of(2_097_152));
+        assert!(of(2_097_153));
+    }
 
     fn waiting(sealed: &SealedEntry) -> WaitingEntry {
         WaitingEntry {

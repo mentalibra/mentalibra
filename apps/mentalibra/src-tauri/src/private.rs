@@ -16,6 +16,7 @@ pub fn open_private_area(
             let outcome = interactors.private.open_private_area(&pin);
             // Does nothing if it is still closed.
             interactors.tidy_up();
+            interactors.merge_inbox();
             // Now it is known when private entries are.
             interactors.plan_reminders();
             outcome

@@ -7,6 +7,7 @@ use crate::{
     event_draft::{EventEntry, EventVisibility},
     feed::{ImportBatch, ImportedEvent},
     household::{EventId, Timestamp},
+    visibility::Visibility,
 };
 
 /// What has to be written so that the household has the same.
@@ -24,7 +25,13 @@ impl EventImport {
     /// `stored` may hold any events; only those of the feed count. What the
     /// feed does not have any more is removed, unless parts of it could not
     /// be read. It does not go to the trash: it never was an event of ours.
-    pub fn run(stored: Vec<EventEntry>, batch: ImportBatch, now: Timestamp) -> ImportResult {
+    /// `visibility` is that of the feed.
+    pub fn run(
+        stored: Vec<EventEntry>,
+        batch: ImportBatch,
+        visibility: Visibility,
+        now: Timestamp,
+    ) -> ImportResult {
         let ImportBatch {
             feed_id,
             person_ids,
@@ -32,6 +39,10 @@ impl EventImport {
             is_complete,
         } = batch;
         let source = EventSource::Feed(feed_id);
+        let visibility = match visibility {
+            Visibility::Shared => EventVisibility::Shared,
+            Visibility::Private => EventVisibility::Private,
+        };
         let mut stored: BTreeMap<_, _> = stored
             .into_iter()
             .filter(|entry| entry.event.source == source)
@@ -43,10 +54,7 @@ impl EventImport {
             let created_at = before.as_ref().map_or(now, |before| before.created_at);
             let event = create(event_id, source, content, &person_ids, created_at);
             if before.as_ref() != Some(&event) {
-                changed.push(EventEntry {
-                    event,
-                    visibility: EventVisibility::Shared,
-                });
+                changed.push(EventEntry { event, visibility });
             }
         }
         let removed = stored.into_keys().filter(|_| is_complete).collect();
@@ -119,6 +127,7 @@ mod tests {
         let first = EventImport::run(
             Vec::new(),
             batch(&[(1, "a"), (2, "b"), (3, "c")], true),
+            Visibility::Shared,
             NOW,
         );
         assert_eq!(titles(&first.changed), ["a", "b", "c"]);
@@ -129,18 +138,22 @@ mod tests {
         assert_eq!(event.created_at, NOW);
         assert_eq!(first.changed[0].visibility, EventVisibility::Shared);
 
+        let private = batch(&[(1, "a")], true);
+        let private = EventImport::run(Vec::new(), private, Visibility::Private, NOW);
+        assert_eq!(private.changed[0].visibility, EventVisibility::Private);
+
         let stored = first.changed;
         let again = batch(&[(1, "a"), (2, "b"), (3, "c")], true);
-        let same = EventImport::run(stored.clone(), again, LATER);
+        let same = EventImport::run(stored.clone(), again, Visibility::Shared, LATER);
         assert_eq!(same, ImportResult::default());
 
         let next = batch(&[(1, "a"), (2, "new"), (4, "d")], true);
-        let next = EventImport::run(stored.clone(), next, LATER);
+        let next = EventImport::run(stored.clone(), next, Visibility::Shared, LATER);
         assert_eq!(titles(&next.changed), ["new", "d"]);
         assert_eq!(next.changed[0].event.created_at, NOW);
         assert_eq!(next.removed, [id(3)]);
 
-        let partly = EventImport::run(stored, batch(&[(4, "d")], false), LATER);
+        let partly = EventImport::run(stored, batch(&[(4, "d")], false), Visibility::Shared, LATER);
         assert_eq!(titles(&partly.changed), ["d"]);
         assert_eq!(partly.removed, []);
     }
@@ -161,19 +174,24 @@ mod tests {
             from(3, EventSource::Unknown),
         ];
         assert_eq!(
-            EventImport::run(stored, batch(&[], true), NOW),
+            EventImport::run(stored, batch(&[], true), Visibility::Shared, NOW),
             ImportResult::default()
         );
     }
 
     #[test]
     fn whom_it_is_about_follows_the_feed() {
-        let first = EventImport::run(Vec::new(), batch(&[(1, "a")], true), NOW);
+        let first = EventImport::run(
+            Vec::new(),
+            batch(&[(1, "a")], true),
+            Visibility::Shared,
+            NOW,
+        );
         let for_nobody = ImportBatch {
             person_ids: BTreeSet::new(),
             ..batch(&[(1, "a")], true)
         };
-        let next = EventImport::run(first.changed, for_nobody, NOW);
+        let next = EventImport::run(first.changed, for_nobody, Visibility::Shared, NOW);
         assert_eq!(next.changed[0].event.person_ids, BTreeSet::new());
     }
 }

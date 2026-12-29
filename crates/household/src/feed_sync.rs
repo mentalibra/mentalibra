@@ -1,14 +1,21 @@
 //! Loading what a subscribed calendar has now.
 
 use mentalibra_core::{
-    feed::ImportStep, feed_batch_factory::FeedBatchFactory, feed_rules::FeedRules,
-    household::FeedId, job::JobOutcome, server_problem::ServerProblem,
+    feed::{Feed, ImportBatch, ImportStep},
+    feed_batch_factory::FeedBatchFactory,
+    feed_rules::FeedRules,
+    household::FeedId,
+    job::JobOutcome,
+    server_problem::ServerProblem,
+    visibility::Visibility,
 };
 use mentalibra_dav::feed_file::FeedFile;
+use mentalibra_store::save_error::SaveError;
 use tracing::warn;
 
 use crate::{
-    clock_provider::ClockProvider, household_feeds::HouseholdFeeds, imported_events::ImportedEvents,
+    clock_provider::ClockProvider, household_feeds::HouseholdFeeds,
+    imported_events::ImportedEvents, private_import::PrivateImport,
 };
 
 /// Brings the events of a feed into the household.
@@ -17,14 +24,21 @@ pub struct FeedSync {
     feeds: HouseholdFeeds,
     file: FeedFile,
     events: ImportedEvents,
+    private_import: PrivateImport,
 }
 
 impl FeedSync {
-    pub const fn new(feeds: HouseholdFeeds, file: FeedFile, events: ImportedEvents) -> Self {
+    pub const fn new(
+        feeds: HouseholdFeeds,
+        file: FeedFile,
+        events: ImportedEvents,
+        private_import: PrivateImport,
+    ) -> Self {
         Self {
             feeds,
             file,
             events,
+            private_import,
         }
     }
 
@@ -49,16 +63,37 @@ impl FeedSync {
             Some(_) => {}
         }
         let was_empty = batch.events.is_empty();
-        let imported = match FeedRules::check_batch(&feed, &batch) {
+        let loaded_version = match FeedRules::check_batch(&feed, &batch) {
             ImportStep::TooLarge => return Some(JobOutcome::Failed(ServerProblem::TooLarge)),
-            ImportStep::WaitAndSee => Ok(false),
-            ImportStep::Import => self.events.save(batch, ClockProvider::read_clock()),
+            ImportStep::WaitAndSee => Ok(feed.loaded_version.clone()),
+            ImportStep::Import => self.import(&feed, batch),
         };
-        let noted = imported.and_then(|_| self.feeds.note_loaded(feed_id, was_empty));
-        if let Err(error) = noted {
-            warn!("the events of a subscribed calendar were not saved: {error}");
-            return None;
+        let noted = loaded_version.and_then(|loaded_version| {
+            let loaded = Feed {
+                was_empty,
+                loaded_version,
+                ..feed.clone()
+            };
+            self.feeds.note_loaded(&feed, &loaded)
+        });
+        match noted {
+            Ok(is_noted) => is_noted.then_some(JobOutcome::Succeeded(unreadable_count)),
+            Err(error) => {
+                warn!("the events of a subscribed calendar were not saved: {error}");
+                None
+            }
         }
-        Some(JobOutcome::Succeeded(unreadable_count))
+    }
+
+    /// Returns which version waits for the private area now, if the feed is
+    /// private.
+    fn import(&self, feed: &Feed, batch: ImportBatch) -> Result<Option<String>, SaveError> {
+        match feed.visibility {
+            Visibility::Shared => {
+                self.events.save(batch, ClockProvider::read_clock())?;
+                Ok(None)
+            }
+            Visibility::Private => self.private_import.save(feed, &batch),
+        }
     }
 }

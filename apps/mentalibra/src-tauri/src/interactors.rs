@@ -1,6 +1,9 @@
 //! Gives the commands access to the interactors.
 
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::{
+    sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError},
+    thread,
+};
 
 use mentalibra_core::job::{BackgroundSummary, JobTrigger};
 use mentalibra_household::{
@@ -200,6 +203,13 @@ impl Interactors {
         self.calendar.tidy_up();
         self.tasks.tidy_up();
         self.synced.backup.refresh_personal_key();
+    }
+
+    /// What private calendars have brought. The page does not wait for it: a
+    /// sync tells it once something is new.
+    pub fn merge_inbox(&self) {
+        let jobs = self.synced.jobs.clone();
+        thread::spawn(move || jobs.merge_inbox());
     }
 
     /// After unlocking there is more to sync than before.
