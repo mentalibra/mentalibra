@@ -35,6 +35,8 @@ export type OfferSummary = {
   note: string;
   /** What they said to it. Null unless they would rather not. */
   refusal: string | null;
+  /** They have had enough time to answer. */
+  is_unanswered: boolean;
 };
 
 export type ResponsibilityRow = {
@@ -87,7 +89,19 @@ export type ResponsibilityDetails = {
   draft: ResponsibilityInput;
   tasks: TaskRow[];
   hand_overs: HandOverChoice[];
+  /** Null if I do not do it, or if this device cannot keep the answer. */
+  relief: ReliefSummary | null;
 };
+
+/** Whom Mentalibra may ask in my name. Only my own devices know. */
+export type ReliefSummary = {
+  /** Null if nobody is to be asked. */
+  member_id: string | null;
+  choices: { member_id: string; name: string }[];
+};
+
+/** NotAvailable: this device cannot keep it yet. */
+export type AgreeOnReliefOutcome = "Saved" | "NotAllowed" | "NotAvailable";
 
 export type ShowResponsibilityOutcome =
   { kind: "Found"; value: ResponsibilityDetails } | { kind: "Missing" };
@@ -172,6 +186,14 @@ export const answerOffer = (
 export const withdrawOffer = (responsibilityId: string, offer: OfferSummary) =>
   invoke<ChangeResponsibilityOutcome>("withdraw_offer", {
     key: keyOf(responsibilityId, offer),
+  });
+
+export const agreeOnRelief = (
+  responsibility_id: string,
+  member_id: string | null,
+) =>
+  invoke<AgreeOnReliefOutcome>("agree_on_relief", {
+    input: { responsibility_id, member_id },
   });
 
 /** What the form of a new one begins with. */
@@ -272,7 +294,9 @@ export function offerText(locale: Locale, offer: OfferSummary): string {
         ? "offeredToMe"
         : offer.kind === "AskedOfMe"
           ? "askedOfMe"
-          : "offerWaiting";
+          : offer.is_unanswered
+            ? "offerUnanswered"
+            : "offerWaiting";
   const name = offer.other_name ?? t(locale, "somebody");
   return withName(locale, key, name).replace("{parts}", () =>
     partsText(locale, offer.parts),

@@ -727,6 +727,28 @@ export const messages = {
     offerUrgentHint:
       "Then the question arrives as soon as the phone can be reached, but never in the quiet hours. Otherwise it waits for the next morning overview.",
     offerPending: "{name} was asked",
+    offerPendingLong: "{name} was asked, no answer yet",
+    offerUnanswered:
+      "You have asked {name}: {parts}. No answer yet, so everything stays as it is.",
+    taskOfferUnanswered:
+      "You have asked {name}. No answer yet, so everything stays as it is.",
+    openSince: "Open since {day}",
+    followUpQuestion: "Should somebody take this off you?",
+    followUpAsk: "Yes, ask somebody",
+    followUpLater: "Later",
+    followUpDone: "It is done",
+    followUpDays: "After how many days should we ask how it is going?",
+    followUpDaysHint:
+      "Only whoever does it is asked, and the others do not hear of it.",
+    followUpDaysOutOfRange: "Please enter 1 to 30 days.",
+    reliefQuestion: "Who may be asked if you do not get round to it?",
+    reliefNobody: "Nobody",
+    reliefHint:
+      "Only you see this. If a task has waited for long and you did not react, Mentalibra asks in your name whether this person takes it on this time.",
+    reliefNotAllowed:
+      "This has changed in the meantime. You see how it is now.",
+    privateNotAvailable:
+      "This device cannot keep that yet. Please open the private area with your PIN once, then try again.",
     offerDeclined: "{name} would rather not right now: {parts}",
     offerAccept: "I’ll do it",
     offerAgree: "Yes, gladly",
@@ -1928,6 +1950,28 @@ export const messages = {
     offerUrgentHint:
       "Dann kommt die Frage an, sobald das Handy erreichbar ist, aber nie in der Ruhezeit. Sonst wartet sie auf die nächste Morgenübersicht.",
     offerPending: "{name} ist gefragt",
+    offerPendingLong: "{name} ist gefragt, noch keine Antwort",
+    offerUnanswered:
+      "Du hast {name} gefragt: {parts}. Noch keine Antwort, deshalb bleibt alles, wie es ist.",
+    taskOfferUnanswered:
+      "Du hast {name} gefragt. Noch keine Antwort, deshalb bleibt alles, wie es ist.",
+    openSince: "Offen seit {day}",
+    followUpQuestion: "Soll dich dabei jemand entlasten?",
+    followUpAsk: "Ja, jemanden bitten",
+    followUpLater: "Später",
+    followUpDone: "Hat sich erledigt",
+    followUpDays: "Nach wie vielen Tagen sollen wir nachfragen?",
+    followUpDaysHint:
+      "Gefragt wird nur, wer es erledigt. Die anderen erfahren nichts davon.",
+    followUpDaysOutOfRange: "Bitte gib 1 bis 30 Tage ein.",
+    reliefQuestion: "Wer darf gefragt werden, wenn du nicht dazu kommst?",
+    reliefNobody: "Niemand",
+    reliefHint:
+      "Das siehst nur du. Liegt eine Aufgabe lange und du reagierst nicht, fragt Mentalibra diese Person in deinem Namen, ob sie dieses Mal übernimmt.",
+    reliefNotAllowed:
+      "Hier hat sich inzwischen etwas geändert. Du siehst jetzt den neuen Stand.",
+    privateNotAvailable:
+      "Dieses Gerät kann sich das noch nicht merken. Öffne bitte einmal den privaten Bereich mit deiner PIN und versuche es dann noch einmal.",
     offerDeclined: "{name} sagt gerade nein: {parts}",
     offerAccept: "Mache ich",
     offerAgree: "Ja, gern",

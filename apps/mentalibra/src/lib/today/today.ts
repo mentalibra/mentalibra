@@ -20,6 +20,8 @@ export type TodaySummary = {
   offers: ResponsibilityRow[];
   /** The same for single tasks. */
   task_offers: TaskRow[];
+  /** Mine that have waited for long. Somebody could relieve me. */
+  follow_ups: TaskRow[];
   events: CalendarRow[];
   /** Mine. */
   due_today: TaskRow[];
@@ -78,6 +80,7 @@ export function visibleToday(
       today.routines.length === 0 &&
       today.offers.length === 0 &&
       today.task_offers.length === 0 &&
+      today.follow_ups.length === 0 &&
       events.length === 0 &&
       sections.length === 0,
   };

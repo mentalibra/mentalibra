@@ -36,6 +36,7 @@ const empty: TodaySummary = {
   routines: [],
   offers: [],
   task_offers: [],
+  follow_ups: [],
   events: [],
   due_today: [],
   still_open: [],
@@ -74,6 +75,11 @@ describe("visibleToday", () => {
     expect(visibleToday(withEvent, nothingCompleted(), true).isEmpty).toBe(
       false,
     );
+  });
+
+  it("is not empty while it asks about a task", () => {
+    const today = { ...empty, follow_ups: [task("shoes")] };
+    expect(visibleToday(today, nothingCompleted(), true).isEmpty).toBe(false);
   });
 
   it("is not empty while somebody waits for an answer", () => {

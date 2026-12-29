@@ -3,9 +3,10 @@
 
 use mentalibra_household::{
     dialog::{
-        CreateResponsibilityOutcome, HandOverInput, HandOverOutcome, OfferAnswerInput,
-        ResponsibilitiesSummary, ResponsibilityEditInput, ResponsibilityFilter,
-        ResponsibilityInput, ResponsibilityOfferKey, ShowResponsibilityOutcome,
+        AgreeOnReliefOutcome, CreateResponsibilityOutcome, HandOverInput, HandOverOutcome,
+        OfferAnswerInput, ReliefInput, ResponsibilitiesSummary, ResponsibilityEditInput,
+        ResponsibilityFilter, ResponsibilityInput, ResponsibilityOfferKey,
+        ShowResponsibilityOutcome,
     },
     household_responsibilities::ChangeResponsibilityOutcome,
 };
@@ -115,6 +116,19 @@ pub fn answer_offer(
     interactors
         .run(&app, |interactors| {
             interactors.responsibilities.answer_offer(input)
+        })
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(async)]
+pub fn agree_on_relief(
+    app: AppHandle,
+    interactors: State<'_, SharedInteractors>,
+    input: ReliefInput,
+) -> Result<AgreeOnReliefOutcome, String> {
+    interactors
+        .run(&app, |interactors| {
+            interactors.responsibilities.agree_on_relief(&input)
         })
         .map_err(|error| error.to_string())
 }

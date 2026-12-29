@@ -276,6 +276,11 @@ impl SyncedHousehold {
         }
         self.sync.check_network();
         let synced = self.sync.sync_changes(SyncTrigger::Scheduled).is_some();
+        // Now it is known what I put off elsewhere. Whoever is asked hears of
+        // it right away: Android may stop the process after this.
+        if with_context(|| self.reminders.ask_for_relief()) {
+            self.sync.sync_changes(SyncTrigger::Changed);
+        }
         // Android may stop the process right after this.
         self.jobs.run_due_jobs(JobTrigger::Scheduled);
         // This may be the only time today that anybody hears of a change.
@@ -343,6 +348,9 @@ fn sync_in_background(
         .spawn(move || {
             while let Some(trigger) = requests.wait_for_next() {
                 if let Some(household) = sync.sync_changes(trigger) {
+                    // Now it is known what I put off elsewhere. The change
+                    // itself asks for the next sync.
+                    with_context(|| reminders.ask_for_relief());
                     with_context(|| reminders.plan_reminders());
                     announce(&household);
                 }

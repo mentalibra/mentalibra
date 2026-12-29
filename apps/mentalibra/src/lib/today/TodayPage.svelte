@@ -28,6 +28,7 @@
   import RunPage from "#lib/routines/RunPage.svelte";
   import { goalText, type RunSummary } from "#lib/routines/runs.ts";
   import DoneButton from "#lib/tasks/DoneButton.svelte";
+  import FollowUpView from "#lib/tasks/FollowUpView.svelte";
   import TaskRowView from "#lib/tasks/TaskRowView.svelte";
   import {
     assignTask,
@@ -272,7 +273,7 @@
           {/each}
         </ul>
       {/if}
-      {#if today && today.offers.length + today.task_offers.length > 0}
+      {#if today && today.offers.length + today.task_offers.length + today.follow_ups.length > 0}
         <h2>{t(locale, "forYou")}</h2>
         {#each today.offers as row (row.offer?.offer_id)}
           {#if row.offer}
@@ -282,6 +283,9 @@
         <ul>
           {#each today.task_offers as row (rowKey(row))}
             <TaskRowView {row} onoffer={load} />
+          {/each}
+          {#each today.follow_ups as row (rowKey(row))}
+            <FollowUpView {row} onchanged={load} />
           {/each}
         </ul>
       {/if}

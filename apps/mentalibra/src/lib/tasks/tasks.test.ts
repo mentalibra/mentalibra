@@ -106,6 +106,7 @@ describe("taskOfferText", () => {
     note: "",
     is_urgent: false,
     refusal: null,
+    is_unanswered: false,
   };
   const text = (changes: Partial<TaskOffer>, is_recurring = false) =>
     taskOfferText("en", { is_recurring }, { ...offer, ...changes });
@@ -120,6 +121,12 @@ describe("taskOfferText", () => {
       "Robin would rather not right now.",
     );
     expect(text({ other_name: null })).toMatch(/^Somebody asks/);
+  });
+
+  it("says that an answer is missing", () => {
+    const waiting = { kind: "WaitingForOther", is_unanswered: true } as const;
+    expect(text(waiting)).toContain("No answer yet");
+    expect(text({ ...waiting, refusal: "" })).toMatch(/rather not/);
   });
 
   it("says for how long if there is another time", () => {

@@ -74,6 +74,8 @@ export type TaskOffer = {
   is_urgent: boolean;
   /** What they said to it. Null while it waits. */
   refusal: string | null;
+  /** They have had enough time to answer. */
+  is_unanswered: boolean;
 };
 
 /** Somebody I can give a task to, and how it goes. */
@@ -132,6 +134,9 @@ export type EditTaskOutcome = CreateTaskOutcome | { kind: "Missing" };
 
 /** Missing: gone, private and locked by now, or no longer as shown. */
 export type ChangeTaskOutcome = "Saved" | "Missing";
+
+/** NotAvailable: this device cannot keep it yet. */
+export type PostponeTaskOutcome = ChangeTaskOutcome | "NotAvailable";
 
 /** Offered: it stays as it is until somebody agrees. */
 export type AssignTaskOutcome = ChangeTaskOutcome | "Offered";
@@ -209,6 +214,13 @@ export const completeTask = (row: TaskRow) =>
 export const reopenTask = (row: TaskRow) =>
   invoke<ChangeTaskOutcome>("reopen_task", { key: keyOf(row) });
 
+/**
+ * Asks again about it later. Nobody else sees that. Rejects if it could not be
+ * saved.
+ */
+export const postponeTask = (row: TaskRow) =>
+  invoke<PostponeTaskOutcome>("postpone_task", { key: keyOf(row) });
+
 /** Rejects if the change could not be saved. */
 export const assignTask = (
   row: TaskRow,
@@ -246,7 +258,7 @@ export const withdrawTaskOffer = (row: TaskRow, offer: TaskOffer) =>
 export function taskOfferText(
   locale: Locale,
   { is_recurring }: Pick<TaskRow, "is_recurring">,
-  { kind, scope, other_name, refusal }: TaskOffer,
+  { kind, scope, other_name, refusal, is_unanswered }: TaskOffer,
 ): string {
   const key: MessageKey =
     refusal !== null
@@ -255,7 +267,9 @@ export function taskOfferText(
         ? "taskOfferedToMe"
         : kind === "AskedOfMe"
           ? "taskAskedOfMe"
-          : "taskOfferWaiting";
+          : is_unanswered
+            ? "taskOfferUnanswered"
+            : "taskOfferWaiting";
   const name = other_name ?? t(locale, "somebody");
   const text = t(locale, key).replace("{name}", () => name);
   // Only then there is another time.

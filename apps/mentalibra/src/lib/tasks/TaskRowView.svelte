@@ -64,7 +64,11 @@
         : row.completion
           ? null
           : assigneeText,
-      isWaiting && t(locale, "offerPending").replace("{name}", () => asked),
+      isWaiting &&
+        t(
+          locale,
+          row.offer?.is_unanswered ? "offerPendingLong" : "offerPending",
+        ).replace("{name}", () => asked),
       row.person_names.length > 0 &&
         t(locale, "taskFor").replace("{names}", () =>
           row.person_names.join(", "),

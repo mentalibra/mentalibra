@@ -2,8 +2,8 @@
 
 use mentalibra_household::{
     dialog::{
-        AssignTaskOutcome, AssignmentInput, OccurrenceKey, TaskEditInput, TaskFilter, TaskInput,
-        TaskOfferAnswerInput, TaskOfferKey, TasksSummary,
+        AssignTaskOutcome, AssignmentInput, OccurrenceKey, PostponeTaskOutcome, TaskEditInput,
+        TaskFilter, TaskInput, TaskOfferAnswerInput, TaskOfferKey, TasksSummary,
     },
     household_tasks::{ChangeTaskOutcome, EditTaskOutcome},
     task_interactors::CreateTaskOutcome,
@@ -108,6 +108,17 @@ pub fn answer_task_offer(
         .run(&app, |interactors| {
             interactors.tasks.answer_task_offer(&input)
         })
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(async)]
+pub fn postpone_task(
+    app: AppHandle,
+    interactors: State<'_, SharedInteractors>,
+    key: OccurrenceKey,
+) -> Result<PostponeTaskOutcome, String> {
+    interactors
+        .run(&app, |interactors| interactors.tasks.postpone_task(&key))
         .map_err(|error| error.to_string())
 }
 

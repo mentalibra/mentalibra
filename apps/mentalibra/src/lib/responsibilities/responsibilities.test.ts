@@ -30,6 +30,7 @@ const offer = (changes: Partial<OfferSummary>): OfferSummary => ({
   other_name: "Alex",
   note: "",
   refusal: null,
+  is_unanswered: false,
   ...changes,
 });
 
@@ -93,6 +94,11 @@ describe("texts", () => {
     expect(offerText("en", left)).toContain("Somebody");
     const declined = { kind: "WaitingForOther", refusal: "" } as const;
     expect(offerText("de", offer(declined))).toContain("sagt gerade nein");
+  });
+
+  it("say that an answer is missing", () => {
+    const waiting = offer({ kind: "WaitingForOther", is_unanswered: true });
+    expect(offerText("en", waiting)).toContain("No answer yet");
   });
 
   it("take a name as it is", () => {
