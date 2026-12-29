@@ -24,9 +24,9 @@
     taskFilters,
     visibleRows,
     withCompleted,
-    type AssignmentScope,
+    type AssignTaskOutcome,
+    type AssignmentChoice,
     type CompletedRow,
-    type ChangeTaskOutcome,
     type TaskFilter,
     type TaskRow,
     type TasksSummary,
@@ -98,14 +98,14 @@
     problem = null;
   }
 
-  async function change(changing: Promise<ChangeTaskOutcome>) {
+  async function change(changing: Promise<AssignTaskOutcome>) {
     deleted = null;
     problem = null;
     try {
       const outcome = await changing;
       if (outcome === "Missing") problem = "taskMissing";
       await load(filter);
-      return outcome === "Saved";
+      return outcome !== "Missing";
     } catch {
       problem = "taskNotSaved";
       return false;
@@ -132,10 +132,12 @@
 
   async function assign(
     row: TaskRow,
-    assignee: string | null,
-    scope: AssignmentScope,
+    choice: AssignmentChoice,
+    note: string,
+    isUrgent: boolean,
   ) {
-    if (await change(assignTask(row, assignee, scope))) assigning = null;
+    const changing = assignTask(row, choice, note, isUrgent);
+    if (await change(changing)) assigning = null;
   }
 
   // What is private must not stay on the screen.
@@ -268,6 +270,7 @@
               {row}
               isWanted={isWanted(row)}
               {onopenlist}
+              onoffer={isDone ? undefined : () => load(filter)}
               crossedOut={isDone}
               onedit={isDone ? undefined : () => (editing = row)}
             >
@@ -285,7 +288,7 @@
                   {t(locale, "undo")}
                 </button>
               {:else}
-                {#if !row.is_private}
+                {#if row.choices.length > 0}
                   <button
                     class="icon"
                     aria-label={withTitle("assignTask", row)}
@@ -313,12 +316,11 @@
                 </button>
               {/if}
             </TaskRowView>
-            {#if assigning === rowKey(row) && !isDone}
+            {#if assigning === rowKey(row) && !isDone && row.choices.length > 0}
               <li>
                 <AssignForm
                   {row}
-                  persons={shown.persons}
-                  onassign={(assignee, scope) => assign(row, assignee, scope)}
+                  onassign={(...chosen) => assign(row, ...chosen)}
                   onclose={() => (assigning = null)}
                 />
               </li>

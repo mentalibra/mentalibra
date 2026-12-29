@@ -1,7 +1,8 @@
 /** Calls of the task interactions and what the page makes of them. */
 import { invoke } from "@tauri-apps/api/core";
-import type { Locale, MessageKey } from "../i18n.ts";
+import { t, type Locale, type MessageKey } from "../i18n.ts";
 import type { ListKey } from "../lists/lists.ts";
+import type { OfferKind } from "../offers/offers.ts";
 import type { Rhythm } from "./rhythm.ts";
 
 export const taskFilters = ["Mine", "All", "Private", "Done"] as const;
@@ -57,6 +58,33 @@ export type TaskRow = {
     completed_by: string | null;
     can_reopen: boolean;
   } | null;
+  /** Only if I am part of it. */
+  offer: TaskOffer | null;
+  /** Everything I can do about who takes care of it. */
+  choices: AssignmentChoice[];
+};
+
+export type TaskOffer = {
+  offer_id: string;
+  kind: OfferKind;
+  scope: AssignmentScope;
+  /** Null if they do not belong to the household any more. */
+  other_name: string | null;
+  note: string;
+  is_urgent: boolean;
+  /** What they said to it. Null while it waits. */
+  refusal: string | null;
+};
+
+/** Somebody I can give a task to, and how it goes. */
+export type AssignmentChoice = {
+  scope: AssignmentScope;
+  /** Null for nobody. */
+  assignee: string | null;
+  /** Null for nobody and for me. */
+  assignee_name: string | null;
+  /** Whoever is asked first. Null if it happens at once. */
+  asked_name: string | null;
 };
 
 export type TasksSummary = {
@@ -71,7 +99,10 @@ export type TaskInput = {
   visibility: "Shared" | "Private";
   /** Then whoever does what belongs to it takes care of the task. */
   responsibility_id: string | null;
+  /** Somebody else is asked first. */
   assignee: string | null;
+  /** What is known already. Links in it can be opened. */
+  notes: string;
   person_ids: string[];
   due: { date: string; time: string | null; rhythm: Rhythm | null } | null;
 };
@@ -81,6 +112,9 @@ export type AssignmentScope = "OnlyThisTime" | "FromNowOn";
 export type TaskProblem =
   | "TitleMissing"
   | "TitleTooLong"
+  | "NotesTooLong"
+  /** Somebody else has it, or whoever is asked would not hear of it. */
+  | "CannotAsk"
   | "AssignedToSomeoneElse"
   | "DateUnreadable"
   | "NoWeekday"
@@ -98,6 +132,9 @@ export type EditTaskOutcome = CreateTaskOutcome | { kind: "Missing" };
 
 /** Missing: gone, private and locked by now, or no longer as shown. */
 export type ChangeTaskOutcome = "Saved" | "Missing";
+
+/** Offered: it stays as it is until somebody agrees. */
+export type AssignTaskOutcome = ChangeTaskOutcome | "Offered";
 
 export const filterLabels: Record<(typeof taskFilters)[number], MessageKey> = {
   Mine: "filterMine",
@@ -138,6 +175,7 @@ export const newDraft = (
   visibility,
   responsibility_id: null,
   assignee: persons.find((person) => person.is_me)?.person_id ?? null,
+  notes: "",
   person_ids: [],
   due: null,
 });
@@ -174,27 +212,86 @@ export const reopenTask = (row: TaskRow) =>
 /** Rejects if the change could not be saved. */
 export const assignTask = (
   row: TaskRow,
-  assignee: string | null,
-  scope: AssignmentScope,
+  { assignee, scope }: AssignmentChoice,
+  note = "",
+  is_urgent = false,
 ) =>
-  invoke<ChangeTaskOutcome>("assign_task", {
-    input: { key: keyOf(row), assignee, scope },
+  invoke<AssignTaskOutcome>("assign_task", {
+    input: { key: keyOf(row), assignee, scope, note, is_urgent },
   });
 
-/**
- * Whoever opens the form for a task of somebody else mostly wants to take it
- * on. With an own one, the other member is the likely choice if there is
- * exactly one.
- */
-export function suggestAssignee(
-  row: Pick<TaskRow, "assignee">,
-  persons: PersonName[],
+const offerKeyOf = (row: TaskRow, { offer_id }: TaskOffer) => ({
+  key: keyOf(row),
+  offer_id,
+});
+
+/** Answers the offer that was shown. Rejects if it could not be saved. */
+export const answerTaskOffer = (
+  row: TaskRow,
+  offer: TaskOffer,
+  is_accepted: boolean,
+  note: string,
+) =>
+  invoke<ChangeTaskOutcome>("answer_task_offer", {
+    input: { offer: offerKeyOf(row, offer), is_accepted, note },
+  });
+
+/** Takes back my own offer. Rejects if it could not be saved. */
+export const withdrawTaskOffer = (row: TaskRow, offer: TaskOffer) =>
+  invoke<ChangeTaskOutcome>("withdraw_task_offer", {
+    key: offerKeyOf(row, offer),
+  });
+
+/** What an offer is about, in a sentence. */
+export function taskOfferText(
+  locale: Locale,
+  { is_recurring }: Pick<TaskRow, "is_recurring">,
+  { kind, scope, other_name, refusal }: TaskOffer,
 ): string {
-  const members = persons.filter((person) => person.is_member);
-  const me = members.find((person) => person.is_me)?.person_id ?? "";
-  if (row.assignee !== me) return me;
-  const others = members.filter((person) => !person.is_me);
-  return others.length === 1 ? others[0].person_id : me;
+  const key: MessageKey =
+    refusal !== null
+      ? "taskOfferDeclined"
+      : kind === "OfferedToMe"
+        ? "taskOfferedToMe"
+        : kind === "AskedOfMe"
+          ? "taskAskedOfMe"
+          : "taskOfferWaiting";
+  const name = other_name ?? t(locale, "somebody");
+  const text = t(locale, key).replace("{name}", () => name);
+  // Only then there is another time.
+  return is_recurring
+    ? `${text} (${t(locale, scope === "OnlyThisTime" ? "onlyThisTime" : "fromNowOn")})`
+    : text;
+}
+
+/**
+ * How I take it on without asking anybody. Of a task that comes back only this
+ * occurrence.
+ */
+export const findTakingOn = (
+  { choices }: Pick<TaskRow, "choices">,
+  persons: PersonName[],
+) => {
+  const me = persons.find((person) => person.is_me)?.person_id;
+  return choices.find(
+    ({ assignee, asked_name }) => assignee === me && asked_name === null,
+  );
+};
+
+/**
+ * Whoever is asked first when somebody else is chosen on the form: the one who
+ * should take it on, or the one I would like to take it from.
+ */
+export function findAsked(
+  persons: PersonName[],
+  before: string | null,
+  after: string | null,
+): PersonName | undefined {
+  if (before === after || after === null) return undefined;
+  const others = persons.filter((person) => person.is_member && !person.is_me);
+  const find = (id: string | null) =>
+    others.find((person) => person.person_id === id);
+  return find(after) ?? find(before);
 }
 
 /** Tells occurrences of the same task apart. */
@@ -253,15 +350,3 @@ export function dueText(
     ...(time === null ? {} : { hour: "2-digit", minute: "2-digit" }),
   }).format(at);
 }
-
-/**
- * For how long somebody usually takes on a task. Whoever is responsible for
- * its topic does it again next time, whatever happens to this one.
- */
-export const usualScope = ({
-  is_recurring,
-  draft,
-}: Pick<TaskRow, "is_recurring" | "draft">): AssignmentScope =>
-  is_recurring || draft.responsibility_id !== null
-    ? "OnlyThisTime"
-    : "FromNowOn";

@@ -433,6 +433,14 @@ export const messages = {
     taskTitleTooLong: "Please use at most 200 characters.",
     taskDate: "Date (optional)",
     taskTime: "Time (optional)",
+    taskNotes: "Notes",
+    taskNotesField: "What is known already? Links work too. (optional)",
+    taskNotesTooLong: "Please use at most 4,000 characters for the notes.",
+    taskCannotAsk:
+      "This cannot be done right now. Either somebody else takes care of it, or nobody can be asked on a device.",
+    linkLeadsTo: "This link leads to",
+    openInBrowser: "Open in the browser",
+    linkNotOpened: "The link could not be opened.",
     taskAssignee: "Who takes care of it?",
     nobodyYet: "Still open who",
     assignTask: "Change who takes care of “{title}”",
@@ -710,6 +718,14 @@ export const messages = {
     askedOfMe: "{name} would like to take this over from you: {parts}",
     offerWaiting:
       "You have asked {name}: {parts}. Until there is an answer, everything stays as it is.",
+    taskOfferedToMe: "{name} asks whether you would do this.",
+    taskAskedOfMe: "{name} would like to do this for you.",
+    taskOfferWaiting:
+      "You have asked {name}. Until there is an answer, everything stays as it is.",
+    taskOfferDeclined: "{name} would rather not right now.",
+    offerUrgent: "It cannot wait",
+    offerUrgentHint:
+      "Then the question arrives as soon as the phone can be reached, but never in the quiet hours. Otherwise it waits for the next morning overview.",
     offerPending: "{name} was asked",
     offerDeclined: "{name} would rather not right now: {parts}",
     offerAccept: "I’ll do it",
@@ -1613,6 +1629,14 @@ export const messages = {
     taskTitleTooLong: "Bitte höchstens 200 Zeichen verwenden.",
     taskDate: "Datum (freiwillig)",
     taskTime: "Uhrzeit (freiwillig)",
+    taskNotes: "Notizen",
+    taskNotesField: "Was ist schon bekannt? Auch Links. (freiwillig)",
+    taskNotesTooLong: "Bitte höchstens 4000 Zeichen für die Notizen verwenden.",
+    taskCannotAsk:
+      "Das geht gerade nicht. Entweder kümmert sich jemand anderes darum, oder es gibt kein Gerät, auf dem die Frage ankommt.",
+    linkLeadsTo: "Dieser Link führt zu",
+    openInBrowser: "Im Browser öffnen",
+    linkNotOpened: "Der Link konnte nicht geöffnet werden.",
     taskAssignee: "Wer kümmert sich?",
     nobodyYet: "Noch offen, wer",
     assignTask: "Ändern, wer sich um „{title}“ kümmert",
@@ -1895,6 +1919,14 @@ export const messages = {
     askedOfMe: "{name} möchte das von dir übernehmen: {parts}",
     offerWaiting:
       "Du hast {name} gefragt: {parts}. Bis zur Antwort bleibt alles, wie es ist.",
+    taskOfferedToMe: "{name} fragt, ob du das machst.",
+    taskAskedOfMe: "{name} möchte dir das abnehmen.",
+    taskOfferWaiting:
+      "Du hast {name} gefragt. Bis zur Antwort bleibt alles, wie es ist.",
+    taskOfferDeclined: "{name} sagt gerade nein.",
+    offerUrgent: "Es eilt",
+    offerUrgentHint:
+      "Dann kommt die Frage an, sobald das Handy erreichbar ist, aber nie in der Ruhezeit. Sonst wartet sie auf die nächste Morgenübersicht.",
     offerPending: "{name} ist gefragt",
     offerDeclined: "{name} sagt gerade nein: {parts}",
     offerAccept: "Mache ich",

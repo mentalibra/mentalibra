@@ -2,13 +2,16 @@ import { describe, expect, it } from "vitest";
 import {
   dueText,
   fieldTime,
+  findAsked,
+  findTakingOn,
   groupRows,
-  suggestAssignee,
+  taskOfferText,
   typedTime,
-  usualScope,
   visibleRows,
   withCompleted,
+  type AssignmentChoice,
   type TaskGroup,
+  type TaskOffer,
   type TaskRow,
 } from "./tasks";
 
@@ -28,6 +31,7 @@ const row = (title: string, group: TaskGroup, is_private = false): TaskRow => ({
     visibility: is_private ? "Private" : "Shared",
     assignee: null,
     responsibility_id: null,
+    notes: "",
     person_ids: [],
     due: null,
   },
@@ -36,40 +40,91 @@ const row = (title: string, group: TaskGroup, is_private = false): TaskRow => ({
   has_unreadable_due: false,
   completion: null,
   list: null,
+  offer: null,
+  choices: [],
 });
 
-describe("suggestAssignee", () => {
-  const person = (person_id: string, is_member = true) => ({
-    person_id,
-    name: person_id,
-    is_member,
-    is_me: person_id === "me",
-  });
-  const two = [person("me"), person("robin"), person("child", false)];
+const person = (person_id: string, is_member = true) => ({
+  person_id,
+  name: person_id,
+  is_member,
+  is_me: person_id === "me",
+});
 
-  it("takes on what somebody else or nobody does", () => {
-    expect(suggestAssignee({ assignee: "robin" }, two)).toBe("me");
-    expect(suggestAssignee({ assignee: null }, two)).toBe("me");
+const persons = [person("me"), person("robin"), person("child", false)];
+
+describe("findTakingOn", () => {
+  const choice = (
+    scope: AssignmentChoice["scope"],
+    assignee: string | null,
+    asked_name: string | null = null,
+  ) => ({ scope, assignee, assignee_name: null, asked_name });
+
+  it("takes on the first time that needs no answer", () => {
+    const once = choice("OnlyThisTime", "me");
+    const choices = [
+      choice("OnlyThisTime", "robin", "Robin"),
+      once,
+      choice("FromNowOn", "me"),
+    ];
+    expect(findTakingOn({ choices }, persons)).toEqual(once);
   });
 
-  it("hands an own task to the only other member", () => {
-    expect(suggestAssignee({ assignee: "me" }, two)).toBe("robin");
-    const three = [...two, person("kim")];
-    expect(suggestAssignee({ assignee: "me" }, three)).toBe("me");
+  it("does not ask anybody by the way", () => {
+    const choices = [
+      choice("FromNowOn", "me", "Robin"),
+      choice("FromNowOn", null),
+    ];
+    expect(findTakingOn({ choices }, persons)).toBeUndefined();
   });
 });
 
-describe("usualScope", () => {
-  const scopeOf = (is_recurring: boolean, responsibility_id: string | null) =>
-    usualScope({
-      is_recurring,
-      draft: { ...row("shoes", "Today").draft, responsibility_id },
-    });
+describe("findAsked", () => {
+  const ask = (before: string | null, after: string | null) =>
+    findAsked(persons, before, after)?.person_id;
 
-  it("is for good only if nothing else decides who comes next", () => {
-    expect(scopeOf(false, null)).toBe("FromNowOn");
-    expect(scopeOf(true, null)).toBe("OnlyThisTime");
-    expect(scopeOf(false, "a")).toBe("OnlyThisTime");
+  it("is always the other side", () => {
+    expect(ask("me", "robin")).toBe("robin");
+    expect(ask(null, "robin")).toBe("robin");
+    expect(ask("robin", "me")).toBe("robin");
+  });
+
+  it("is nobody if it concerns nobody else", () => {
+    expect(ask("robin", "robin")).toBeUndefined();
+    expect(ask(null, "me")).toBeUndefined();
+    expect(ask("me", null)).toBeUndefined();
+    expect(ask("child", "me")).toBeUndefined();
+  });
+});
+
+describe("taskOfferText", () => {
+  const offer: TaskOffer = {
+    offer_id: "a",
+    kind: "OfferedToMe",
+    scope: "OnlyThisTime",
+    other_name: "Robin",
+    note: "",
+    is_urgent: false,
+    refusal: null,
+  };
+  const text = (changes: Partial<TaskOffer>, is_recurring = false) =>
+    taskOfferText("en", { is_recurring }, { ...offer, ...changes });
+
+  it("says who wants what", () => {
+    expect(text({})).toBe("Robin asks whether you would do this.");
+    expect(text({ kind: "AskedOfMe" })).toBe(
+      "Robin would like to do this for you.",
+    );
+    expect(text({ kind: "WaitingForOther" })).toMatch(/^You have asked Robin/);
+    expect(text({ kind: "WaitingForOther", refusal: "" })).toBe(
+      "Robin would rather not right now.",
+    );
+    expect(text({ other_name: null })).toMatch(/^Somebody asks/);
+  });
+
+  it("says for how long if there is another time", () => {
+    expect(text({}, true)).toMatch(/\(Only this time\)$/);
+    expect(text({ scope: "FromNowOn" }, true)).toMatch(/\(From now on\)$/);
   });
 });
 

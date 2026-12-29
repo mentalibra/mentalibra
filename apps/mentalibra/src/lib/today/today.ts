@@ -18,6 +18,8 @@ export type TodaySummary = {
   routines: RunSummary[];
   /** Those somebody asks me about, or answered me about. */
   offers: ResponsibilityRow[];
+  /** The same for single tasks. */
+  task_offers: TaskRow[];
   events: CalendarRow[];
   /** Mine. */
   due_today: TaskRow[];
@@ -75,6 +77,7 @@ export function visibleToday(
     isEmpty:
       today.routines.length === 0 &&
       today.offers.length === 0 &&
+      today.task_offers.length === 0 &&
       events.length === 0 &&
       sections.length === 0,
   };

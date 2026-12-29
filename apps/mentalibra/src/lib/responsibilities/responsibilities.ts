@@ -1,6 +1,7 @@
 /** Calls of the responsibility interactions and what the pages make of them. */
 import { invoke } from "@tauri-apps/api/core";
 import { t, type Locale, type MessageKey } from "../i18n.ts";
+import type { OfferKind } from "../offers/offers.ts";
 import type { PersonName, TaskRow } from "../tasks/tasks.ts";
 
 export type ResponsibilityFilter = "Active" | "Trash";
@@ -27,7 +28,7 @@ export type ResponsibilityInput = {
 
 export type OfferSummary = {
   offer_id: string;
-  kind: "OfferedToMe" | "AskedOfMe" | "WaitingForOther";
+  kind: OfferKind;
   parts: OwnerPart[];
   /** Null if they do not belong to the household any more. */
   other_name: string | null;

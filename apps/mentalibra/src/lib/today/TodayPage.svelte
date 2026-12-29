@@ -32,10 +32,11 @@
   import {
     assignTask,
     completeTask,
+    findTakingOn,
     reopenTask,
     rowKey,
-    usualScope,
-    type ChangeTaskOutcome,
+    type AssignTaskOutcome,
+    type AssignmentChoice,
     type TaskRow,
   } from "#lib/tasks/tasks.ts";
   import AutostartOffer from "#lib/settings/AutostartOffer.svelte";
@@ -108,13 +109,13 @@
     }
   }
 
-  async function change(changing: Promise<ChangeTaskOutcome>) {
+  async function change(changing: Promise<AssignTaskOutcome>) {
     problem = null;
     try {
       const outcome = await changing;
       if (outcome === "Missing") problem = "taskMissing";
       await load();
-      return outcome === "Saved";
+      return outcome !== "Missing";
     } catch {
       problem = "taskNotSaved";
       return false;
@@ -136,12 +137,8 @@
     if (await change(reopenTask(row))) forget(section, row);
   }
 
-  /** Of a task that comes back only this occurrence. */
-  function takeOn(row: TaskRow) {
-    const me = today?.persons.find((person) => person.is_me);
-    if (!me) return;
-    void change(assignTask(row, me.person_id, usualScope(row)));
-  }
+  const takeOn = (row: TaskRow, choice: AssignmentChoice) =>
+    void change(assignTask(row, choice));
 
   $effect(() => {
     // Read again whenever a sync brings another household state, or the
@@ -275,13 +272,18 @@
           {/each}
         </ul>
       {/if}
-      {#if today && today.offers.length > 0}
+      {#if today && today.offers.length + today.task_offers.length > 0}
         <h2>{t(locale, "forYou")}</h2>
         {#each today.offers as row (row.offer?.offer_id)}
           {#if row.offer}
             <OfferView {row} offer={row.offer} hasTitle onchanged={load} />
           {/if}
         {/each}
+        <ul>
+          {#each today.task_offers as row (rowKey(row))}
+            <TaskRowView {row} onoffer={load} />
+          {/each}
+        </ul>
       {/if}
       {#if visible.events.length > 0}
         <h2>{t(locale, "eventsToday")}</h2>
@@ -298,6 +300,7 @@
             {@const isDone = completed[section].some(
               (done) => rowKey(done.row) === rowKey(row),
             )}
+            {@const takingOn = findTakingOn(row, today?.persons ?? [])}
             <TaskRowView {row} crossedOut={isDone}>
               {#snippet before()}
                 <DoneButton
@@ -313,14 +316,14 @@
                 <button class="quiet" onclick={() => reopen(section, row)}>
                   {t(locale, "undo")}
                 </button>
-              {:else if section === "unassigned"}
+              {:else if section === "unassigned" && takingOn}
                 <button
                   class="quiet"
                   aria-label={t(locale, "takeOnTask").replace(
                     "{title}",
                     () => row.title,
                   )}
-                  onclick={() => takeOn(row)}
+                  onclick={() => takeOn(row, takingOn)}
                 >
                   {t(locale, "takeOn")}
                 </button>
