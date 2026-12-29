@@ -260,6 +260,8 @@ mod tests {
         ] {
             assert_eq!(QuestionCodec::decode(text), None, "{text:.80}");
         }
+        let longest = format!("{good}{}", " ".repeat(MOST_BYTES - good.len()));
+        assert_eq!(QuestionCodec::decode(&longest), Some(shoes_fit()));
         for text in ["", r#""perhaps""#, r#"{"new_size":{"value":"31"}}"#] {
             assert_eq!(QuestionCodec::decode_answer(text), None, "{text}");
         }

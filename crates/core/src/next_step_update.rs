@@ -166,6 +166,15 @@ mod tests {
     }
 
     #[test]
+    fn each_step_is_compared_with_itself() {
+        let inner = |number| vec![create(number, "Tell the others", Vec::new())];
+        let before = [create(1, "Sold?", inner(3)), create(2, "Paid?", inner(4))];
+        let after = vec![create(2, "Is it paid?", inner(4))];
+        let expected = [create(100, "Is it paid?", inner(4))];
+        assert_eq!(renew(&before, after), expected);
+    }
+
+    #[test]
     fn two_steps_never_share_a_name() {
         let step = || create(1, "Sold?", Vec::new());
         let expected = [step(), create(100, "Sold?", Vec::new())];

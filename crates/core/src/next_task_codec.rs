@@ -222,3 +222,47 @@ fn encode_ids(ids: &BTreeSet<MemberId>) -> BTreeSet<String> {
 fn decode_ids(ids: &BTreeSet<String>) -> Option<BTreeSet<MemberId>> {
     ids.iter().map(|id| MemberId::parse(id)).collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use jiff::civil::date;
+
+    use super::*;
+    use crate::{
+        next_step::test_data::template, task::test_data::completion,
+        task_draft::test_data::task_entry, visibility::Visibility,
+    };
+
+    #[test]
+    fn an_origin_is_read_up_to_the_longest_text() {
+        let step = StepAfterCompletion {
+            origin: TaskOrigin {
+                task_id: TaskId::from_bytes([7; 16]),
+                number: 3,
+            },
+            template: template(1, "Sold?", 7),
+            completion: completion(3, date(2026, 12, 24)),
+            responsibility_id: None,
+            assignee: None,
+            person_ids: BTreeSet::new(),
+        };
+        let text = NextTaskCodec::encode_origin(&step);
+        let padded = |length: usize| format!("{text}{}", " ".repeat(length - text.len()));
+        let longest = NextTaskCodec::decode_origin(&padded(MOST_BYTES));
+        assert_eq!(longest, Some(step));
+        assert_eq!(NextTaskCodec::decode_origin(&padded(MOST_BYTES + 1)), None);
+    }
+
+    #[test]
+    fn whoever_has_it_by_now_takes_the_place_of_everybody_before() {
+        let mut before = task_entry(1, Visibility::Shared).task;
+        before.responsibility_id = Some(ResponsibilityId::from_bytes([5; 16]));
+        let mut taken = before.clone();
+        taken.responsibility_id = None;
+        taken.assignee = Some(MemberId::from_bytes([1; 16]));
+        let text = NextTaskCodec::encode_assignment(&taken);
+        assert_eq!(NextTaskCodec::assign(before.clone(), &text), taken);
+        taken.assignee = None;
+        assert_eq!(NextTaskCodec::assign(before, "odd"), taken);
+    }
+}

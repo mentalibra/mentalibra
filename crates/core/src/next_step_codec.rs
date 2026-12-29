@@ -189,6 +189,7 @@ mod tests {
         ] {
             assert_eq!(NextStepCodec::decode(text), None, "{text:.80}");
         }
-        assert_eq!(NextStepCodec::decode("[]"), Some(Vec::new()));
+        let longest = format!("[{}]", " ".repeat(MOST_BYTES - 2));
+        assert_eq!(NextStepCodec::decode(&longest), Some(Vec::new()));
     }
 }

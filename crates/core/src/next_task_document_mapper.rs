@@ -1,6 +1,6 @@
 //! Translates between tasks that follow others and the document of their area.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 
 use automerge::{AutoCommit, ROOT, ScalarValue};
 
@@ -42,16 +42,16 @@ impl NextTaskDocumentMapper {
         let document = &area.document;
         let known = entries.iter().map(|entry| entry.task.task_id);
         let mut known: BTreeSet<TaskId> = known.collect();
-        let mut steps = list_detached(document);
+        let mut steps = VecDeque::from(list_detached(document));
         steps.extend(entries.iter().flat_map(|it| NextSteps::list(&it.task)));
-        while !steps.is_empty() {
-            let tasks = steps.iter().filter_map(NextTaskFactory::create);
-            let tasks = tasks.filter(|task| known.insert(task.task_id));
-            let created = tasks.map(|task| read_changes(document, task, visibility));
-            let created: Vec<_> = created.collect();
-            let next = created.iter().flat_map(|it| NextSteps::list(&it.task));
-            steps = next.collect();
-            entries.extend(created);
+        while let Some(step) = steps.pop_front() {
+            let task = NextTaskFactory::create(&step);
+            let Some(task) = task.filter(|task| known.insert(task.task_id)) else {
+                continue;
+            };
+            let entry = read_changes(document, task, visibility);
+            steps.extend(NextSteps::list(&entry.task));
+            entries.push(entry);
         }
         NextSteps::mark_ends(entries)
     }
@@ -549,6 +549,15 @@ mod tests {
         let heads = area.document.get_heads();
         let mut area = Mapper::write(area, &gone);
         assert_eq!(area.document.get_heads(), heads);
+    }
+
+    #[test]
+    fn undoing_one_of_two_leaves_the_other_one_done() {
+        let area = complete(listed(), "Extend the ad", date(2026, 4, 20), PHONE);
+        let area = complete(area, "Extend the ad", date(2026, 6, 9), PHONE);
+        let area = reopen(area, "Extend the ad", 2);
+        let left = find(&area, "Extend the ad").task.completions;
+        assert_eq!(left.iter().map(|it| it.number).collect::<Vec<_>>(), [1]);
     }
 
     #[test]
