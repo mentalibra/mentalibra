@@ -149,6 +149,7 @@ fn write_backup() {
         ("Buy a present", Visibility::Private),
     ] {
         let task = TaskInput {
+            notes: String::new(),
             title: title.into(),
             visibility,
             assignee: None,

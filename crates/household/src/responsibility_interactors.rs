@@ -32,7 +32,8 @@ use crate::{
     household_persons::HouseholdPersons,
     household_responsibilities::{ChangeResponsibilityOutcome, HouseholdResponsibilities},
     household_tasks::HouseholdTasks,
-    responsibility_overview::{ResponsibilityNames, ResponsibilityOverview},
+    member_names::MemberNames,
+    responsibility_overview::ResponsibilityOverview,
     session::Session,
     sync_notices::SyncNotices,
     sync_queue::SyncQueue,
@@ -71,7 +72,7 @@ impl ResponsibilityInteractors {
         let persons = self.persons.list_names();
         let responsibilities = self.responsibilities.list(&membership.member_ids);
         let occurrences = TaskOccurrences::list(self.tasks.list(), &local_time);
-        let names = ResponsibilityNames {
+        let names = MemberNames {
             persons: &persons,
             membership: &membership,
         };
@@ -100,7 +101,7 @@ impl ResponsibilityInteractors {
         let Some(responsibility) = found.filter(|one| one.trashed_at.is_none()) else {
             return ShowResponsibilityOutcome::Missing;
         };
-        let names = ResponsibilityNames {
+        let names = MemberNames {
             persons: &self.persons.list_names(),
             membership: &membership,
         };
@@ -373,6 +374,7 @@ mod tests {
 
         fn add_task(&self, title: &str, responsibility_id: &str) {
             let input = TaskInput {
+                notes: String::new(),
                 title: title.into(),
                 visibility: Visibility::Shared,
                 responsibility_id: Some(responsibility_id.into()),

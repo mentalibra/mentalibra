@@ -4,14 +4,21 @@ use std::path::Path;
 
 use mentalibra_core::{
     due_factory::DueFactory,
-    household::{MemberId, TaskId},
+    hand_over::HandOverStep,
+    household::{OfferId, TaskId},
+    membership::Membership,
+    responsibility::Refusal,
     task::Task,
+    task_assignees::TaskAssignees,
     task_completions::TaskCompletions,
     task_draft::{
         EditProblem, EditStep, TaskAssignment, TaskDraft, TaskEdit, TaskEntry, TaskProblem,
     },
     task_factory::TaskFactory,
+    task_occurrence::TaskOccurrence,
     task_occurrences::TaskOccurrences,
+    task_offer::TaskOffer,
+    task_offer_rules::TaskOfferRules,
     task_rules::TaskRules,
     task_update::TaskUpdate,
     visibility::Visibility,
@@ -25,11 +32,16 @@ use serde::Serialize;
 use crate::{
     area_changes::AreaChanges,
     clock_provider::ClockProvider,
-    dialog::{AssignmentInput, OccurrenceKey, TaskEditInput, TaskFilter, TaskInput, TasksSummary},
+    dialog::{
+        AssignTaskOutcome, AssignmentInput, OccurrenceKey, TaskEditInput, TaskFilter, TaskInput,
+        TaskOfferAnswerInput, TaskOfferKey, TasksSummary,
+    },
+    hand_over_mapping::shorten_note,
     household_lists::HouseholdLists,
     household_persons::HouseholdPersons,
     household_tasks::{ChangeTaskOutcome, EditTaskOutcome, HouseholdTasks, SaveTaskOutcome},
     list_overview::ListOverview,
+    member_names::MemberNames,
     session::Session,
     sync_notices::SyncNotices,
     sync_queue::SyncQueue,
@@ -92,7 +104,11 @@ impl TaskInteractors {
         let local_time = ClockProvider::read_local_time();
         let occurrences = TaskOccurrences::list(self.tasks.list(), &local_time);
         let persons = self.persons.list_names();
-        let mut rows = TaskOverview::build(filter, occurrences, &persons, &local_time);
+        let names = MemberNames {
+            persons: &persons,
+            membership: &self.persons.find_membership(),
+        };
+        let mut rows = TaskOverview::build(filter, occurrences, names, &local_time);
         let mut origins = ListOverview::list_origins(self.lists.list());
         for row in &mut rows {
             row.list = origins.remove(&row.task_id);
@@ -122,10 +138,15 @@ impl TaskInteractors {
         let entry = TaskFactory::create(
             draft,
             due,
-            self.persons.find_own(),
+            &self.persons.find_membership(),
             SecretProvider::draw_task_id(),
+            SecretProvider::draw_offer_ids().offer_id,
             &local_time,
         );
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(problem) => return Ok(CreateTaskOutcome::Invalid(problem)),
+        };
         Ok(match self.tasks.save(&entry)? {
             SaveTaskOutcome::Saved => CreateTaskOutcome::Saved,
             SaveTaskOutcome::PrivateAreaLocked => CreateTaskOutcome::PrivateAreaLocked,
@@ -150,18 +171,18 @@ impl TaskInteractors {
             after: after.into(),
         };
         let local_time = ClockProvider::read_local_time();
-        let me = self.persons.find_own();
-        let mut others = self.persons.find_membership().member_ids;
-        others.remove(&me);
-        let assignment_id = SecretProvider::draw_assignment_id();
+        let membership = self.persons.find_membership();
+        let mut others = membership.member_ids.clone();
+        others.remove(&membership.me);
+        let ids = SecretProvider::draw_offer_ids();
         let visibilities = [edit.before.visibility, edit.after.visibility];
         self.tasks.edit(task_id, visibilities, |entry| {
             let occurrence = TaskOccurrences::find(entry, &local_time);
             let current = TaskInput::from(&occurrence).into();
             match TaskRules::check_edit(&occurrence, &edit, &current, &others)? {
                 EditStep::Apply => {
-                    TaskUpdate::apply(&occurrence, &edit, me, assignment_id, &local_time)
-                        .map_err(|problem| EditProblem::Invalid(problem.into()))
+                    TaskUpdate::apply(&occurrence, &edit, &membership, ids, &local_time)
+                        .map_err(EditProblem::Invalid)
                 }
                 EditStep::AlreadyDone => Ok(occurrence.entry),
             }
@@ -205,28 +226,109 @@ impl TaskInteractors {
         })
     }
 
-    /// Hands a shared task to somebody else, or to nobody yet, for this
-    /// occurrence or for good.
-    pub fn assign_task(&self, input: &AssignmentInput) -> Result<ChangeTaskOutcome, SaveError> {
-        let AssignmentInput { key, scope, .. } = input;
-        let assignee = input.assignee.as_deref().map(MemberId::parse);
-        if assignee == Some(None) {
-            return Ok(ChangeTaskOutcome::Missing);
-        }
-        let assignment = TaskAssignment {
-            number: key.number,
-            assignee: assignee.flatten(),
-            scope: *scope,
+    /// Gives a shared task to somebody else, or to nobody yet, for this
+    /// occurrence or for good. Whoever has a say is asked first.
+    pub fn assign_task(&self, input: AssignmentInput) -> Result<AssignTaskOutcome, SaveError> {
+        let key = input.key.clone();
+        let Some(assignment) = Option::<TaskAssignment>::from(input) else {
+            return Ok(AssignTaskOutcome::Missing);
+        };
+        let ids = SecretProvider::draw_offer_ids();
+        let local_time = ClockProvider::read_local_time();
+        let membership = self.persons.find_membership();
+        let mut assigned = AssignTaskOutcome::Saved;
+        let outcome = change_task(&self.tasks, &key, |entry| {
+            let occurrence = TaskOccurrences::find(entry, &local_time);
+            Some(
+                match TaskOfferRules::decide(&occurrence, &assignment, &membership)? {
+                    HandOverStep::AtOnce => {
+                        TaskUpdate::assign(occurrence.entry, &assignment, ids.assignment_id)
+                    }
+                    HandOverStep::NeedsAnswer { from, to } => {
+                        assigned = AssignTaskOutcome::Offered;
+                        let TaskAssignment {
+                            number,
+                            scope,
+                            note,
+                            is_urgent,
+                            ..
+                        } = assignment;
+                        let offer = TaskOffer {
+                            offer_id: ids.offer_id,
+                            assignment_id: TaskAssignees::find_assignment_id(&occurrence, scope),
+                            number,
+                            scope,
+                            from,
+                            to,
+                            proposed_by: membership.me,
+                            note,
+                            is_urgent,
+                            offered_at: local_time.now,
+                            declined: None,
+                        };
+                        TaskUpdate::offer(occurrence.entry.task, offer)
+                    }
+                },
+            )
+        })?;
+        Ok(match outcome {
+            ChangeTaskOutcome::Saved => assigned,
+            ChangeTaskOutcome::Missing => AssignTaskOutcome::Missing,
+        })
+    }
+
+    /// Answers the offer the page showed. Any other one stays as it is.
+    pub fn answer_task_offer(
+        &self,
+        input: &TaskOfferAnswerInput,
+    ) -> Result<ChangeTaskOutcome, SaveError> {
+        let refusal = Refusal {
+            at: ClockProvider::read_local_time().now,
+            note: shorten_note(input.note.trim()),
         };
         let assignment_id = SecretProvider::draw_assignment_id();
+        let find = TaskOfferRules::find_asked;
+        self.change_offer(&input.offer, find, |entry, offer| {
+            if !input.is_accepted {
+                return TaskUpdate::decline(entry.task, offer.offer_id, &refusal);
+            }
+            let assignment = TaskAssignment {
+                number: offer.number,
+                assignee: Some(offer.to),
+                scope: offer.scope,
+                note: offer.note,
+                is_urgent: offer.is_urgent,
+            };
+            TaskUpdate::assign(entry, &assignment, assignment_id)
+        })
+    }
+
+    /// Takes back my own offer, or puts it away after somebody declined.
+    pub fn withdraw_task_offer(&self, key: &TaskOfferKey) -> Result<ChangeTaskOutcome, SaveError> {
+        self.change_offer(key, TaskOfferRules::find_own, |entry, _| {
+            TaskUpdate::withdraw(entry.task)
+        })
+    }
+
+    fn change_offer(
+        &self,
+        key: &TaskOfferKey,
+        find: FindTaskOffer,
+        change: impl FnOnce(TaskEntry, TaskOffer) -> Task,
+    ) -> Result<ChangeTaskOutcome, SaveError> {
+        let membership = self.persons.find_membership();
         let local_time = ClockProvider::read_local_time();
-        change_task(&self.tasks, key, |entry| {
+        change_task(&self.tasks, &key.key, |entry| {
             let occurrence = TaskOccurrences::find(entry, &local_time);
-            TaskRules::can_assign(&occurrence, &assignment)
-                .then(|| TaskUpdate::assign(occurrence.entry, assignment, assignment_id))
+            let offer_id = OfferId::parse(&key.offer_id)?;
+            let offer = find(&occurrence, offer_id, &membership)?.clone();
+            Some(change(occurrence.entry, offer))
         })
     }
 }
+
+/// Finds an offer for an occurrence.
+type FindTaskOffer = for<'a> fn(&'a TaskOccurrence, OfferId, &Membership) -> Option<&'a TaskOffer>;
 
 /// The page hands back what it was given. Anything else is no task.
 fn change_task(
@@ -289,6 +391,7 @@ mod tests {
 
     fn input(title: &str, visibility: Visibility) -> TaskInput {
         TaskInput {
+            notes: String::new(),
             title: title.into(),
             visibility,
             assignee: None,
@@ -330,7 +433,7 @@ mod tests {
 
     #[test]
     fn the_form_of_the_page_is_understood() {
-        let typed = r#"{"title":"Buy shoes","visibility":"Shared","assignee":null,
+        let typed = r#"{"title":"Buy shoes","visibility":"Shared","assignee":null,"notes":"Size 31",
             "person_ids":[],"due":{"date":"2026-12-24","time":"17:30",
             "rhythm":{"every":2,"unit":"Weeks","weekdays":[1,4]}}}"#;
         let typed: TaskInput = serde_json::from_str(typed).unwrap();
@@ -344,6 +447,7 @@ mod tests {
             }),
         };
         assert_eq!(typed.due, Some(due));
+        assert_eq!(typed.notes, "Size 31");
     }
 
     #[test]
@@ -464,11 +568,13 @@ mod tests {
         assert_eq!(share(), EditTaskOutcome::Saved);
         // Usually it is nobody's, but this time somebody takes it on.
         let assignment = AssignmentInput {
+            is_urgent: false,
+            note: String::new(),
             key: key(&shown.task_id, 1),
             assignee: shown.assignee.clone(),
             scope: AssignmentScope::OnlyThisTime,
         };
-        interactors.assign_task(&assignment).unwrap();
+        interactors.assign_task(assignment).unwrap();
         assert!(row().is_substituted);
         assert_eq!(share(), EditTaskOutcome::Saved);
         assert!(row().is_substituted);
@@ -570,7 +676,10 @@ mod tests {
         let saved = ChangeTaskOutcome::Saved;
         assert_eq!(interactors.delete_task(&key(task_id, 1)).unwrap(), saved);
         assert_eq!(interactors.show_tasks(TaskFilter::All).rows, []);
-        assert_eq!(interactors.show_tasks(TaskFilter::Trash).rows, before);
+        let mut trashed = before.clone();
+        // Nobody can take it on there.
+        trashed[0].choices.clear();
+        assert_eq!(interactors.show_tasks(TaskFilter::Trash).rows, trashed);
         assert_eq!(interactors.restore_task(&key(task_id, 1)).unwrap(), saved);
         assert_eq!(interactors.show_tasks(TaskFilter::Trash).rows, []);
         assert_eq!(interactors.show_tasks(TaskFilter::All).rows, before);
@@ -618,6 +727,8 @@ mod tests {
         let day = date(9990, 1, 1);
         TaskEntry {
             task: Task {
+                notes: String::new(),
+                offers: Vec::new(),
                 task_id: TaskId::from_bytes([7; 16]),
                 title: "Water the plants".into(),
                 assignee: None,
@@ -656,15 +767,17 @@ mod tests {
         let task_id = entry.task.task_id.to_string();
         let assign = |number, assignee: Option<&str>, scope| {
             let input = AssignmentInput {
+                is_urgent: false,
+                note: String::new(),
                 key: key(&task_id, number),
                 assignee: assignee.map(Into::into),
                 scope,
             };
-            interactors.assign_task(&input).unwrap()
+            interactors.assign_task(input).unwrap()
         };
         let mine = || interactors.show_tasks(TaskFilter::Mine).rows;
         let my_id = Some(me.person_id.as_str());
-        let (saved, missing) = (ChangeTaskOutcome::Saved, ChangeTaskOutcome::Missing);
+        let (saved, missing) = (AssignTaskOutcome::Saved, AssignTaskOutcome::Missing);
 
         assert_eq!(assign(2, my_id, AssignmentScope::OnlyThisTime), missing);
         assert_eq!(

@@ -19,6 +19,7 @@ pub struct TaskDraft {
     pub responsibility_id: Option<ResponsibilityId>,
     /// Missing while nobody has taken it on.
     pub assignee: Option<MemberId>,
+    pub notes: String,
     /// Whom the task is for.
     pub person_ids: Vec<MemberId>,
     pub due: Option<TaskDueDraft>,
@@ -67,17 +68,21 @@ pub enum EditProblem {
 }
 
 /// Who is to take care of a task.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskAssignment {
     /// The occurrence the page showed.
     pub number: u32,
     /// Missing if nobody has taken it on.
     pub assignee: Option<MemberId>,
     pub scope: AssignmentScope,
+    /// A word to whoever is asked.
+    pub note: String,
+    /// Whoever is asked hears of it at once.
+    pub is_urgent: bool,
 }
 
 /// How long somebody takes care of a recurring task.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AssignmentScope {
     OnlyThisTime,
     FromNowOn,
@@ -88,6 +93,10 @@ pub enum AssignmentScope {
 pub enum TaskProblem {
     TitleMissing,
     TitleTooLong,
+    NotesTooLong,
+    /// Somebody else takes care of it, or the one who is asked would not hear
+    /// of it.
+    CannotAsk,
     /// It would disappear for that person without a word.
     AssignedToSomeoneElse,
     /// The family would get the task without its date.
@@ -122,6 +131,8 @@ pub(crate) mod test_data {
     pub fn task_entry(number: u8, visibility: Visibility) -> TaskEntry {
         TaskEntry {
             task: Task {
+                notes: String::new(),
+                offers: Vec::new(),
                 task_id: TaskId::from_bytes([number; 16]),
                 title: format!("Task {number}"),
                 assignee: None,

@@ -5,7 +5,7 @@ use std::{fmt::Display, sync::LazyLock};
 use serde::Deserialize;
 
 use crate::{
-    household::{RoutineId, TaskId},
+    household::{OfferId, RoutineId, TaskId},
     reminder::{
         NotificationChannel, NotificationContent, ReminderBundle, ReminderItem, ReminderItemKind,
         ReminderSubject,
@@ -58,6 +58,10 @@ struct Texts {
     also_one_private: String,
     also_private: String,
     still_open_who: String,
+    can_you_take_over: String,
+    can_you_hand_over: String,
+    one_question: String,
+    question_count: String,
     more_lines: String,
     test_reminder: String,
     test_reminder_text: String,
@@ -116,6 +120,7 @@ fn create_tag(bundle: &ReminderBundle) -> String {
                     TaskId::from_bytes(id)
                 )
             }
+            Some((_, ReminderSubject::Offer(id))) => format!("offer:{}", OfferId::from_bytes(id)),
             Some((begins, _)) => format!("reminders:{}", begins.unix_millis),
             None => format!("reminders:{at}"),
         },
@@ -170,6 +175,9 @@ impl Texts {
     }
 
     fn describe_reminder(&self, item: &ReminderItem) -> String {
+        if let Some(question) = self.find_question(item.kind) {
+            return fill(question, "{title}", clean(item.title.as_deref()));
+        }
         let (with_time, template) = match (&item.time, item.is_tomorrow) {
             (Some(time), true) => (
                 Some(time),
@@ -189,6 +197,14 @@ impl Texts {
         };
         // Last, so that nothing in a title is taken for a gap.
         fill(&text, "{title}", clean(item.title.as_deref()))
+    }
+
+    fn find_question(&self, kind: ReminderItemKind) -> Option<&str> {
+        match kind {
+            ReminderItemKind::Offer => Some(&self.can_you_take_over),
+            ReminderItemKind::Request => Some(&self.can_you_hand_over),
+            _ => None,
+        }
     }
 
     /// Says how long there still is, not at what time: that is what counts.
@@ -211,11 +227,14 @@ impl Texts {
             .clone()
             .filter(|item| item.kind == ReminderItemKind::Event)
             .count();
-        let tasks = known.clone().count() - events;
-        let private = items.len() - events - tasks;
+        let is_question = |item: &&ReminderItem| self.find_question(item.kind).is_some();
+        let questions = known.clone().filter(is_question).count();
+        let tasks = known.clone().count() - events - questions;
+        let private = items.len() - events - tasks - questions;
         let mut counts = Vec::new();
         counts.extend(count(events, &self.one_event, &self.event_count));
         counts.extend(count(tasks, &self.one_task, &self.task_count));
+        counts.extend(count(questions, &self.one_question, &self.question_count));
         let mut lines = self.shorten(known.map(|item| self.describe_entry(item)).collect());
         if counts.is_empty() {
             counts.extend(count(private, &self.one_private, &self.private_count));
@@ -229,6 +248,9 @@ impl Texts {
     }
 
     fn describe_entry(&self, item: &ReminderItem) -> String {
+        if self.find_question(item.kind).is_some() {
+            return self.describe_reminder(item);
+        }
         let title = clean(item.title.as_deref());
         match (item.kind, item.time) {
             (ReminderItemKind::UnassignedTask, _) => fill(&self.still_open_who, "{title}", title),
@@ -398,6 +420,46 @@ mod tests {
             "Dazu ein privater Eintrag",
         ];
         assert_eq!(lines, expected);
+    }
+
+    #[test]
+    fn questions_are_asked() {
+        let offer = || item(ReminderItemKind::Offer, Some("Fetch Mia"), None);
+        let request = || item(ReminderItemKind::Request, Some("Paper"), None);
+        assert_eq!(remind(offer(), "en"), "Can you take this on? Fetch Mia");
+        assert_eq!(
+            remind(request(), "de"),
+            "Darf das jemand anders übernehmen? Paper"
+        );
+        let summary = |items| compose(NotificationChannel::MorningSummary, items, "de");
+        let task = item(TASK, Some("Bins"), None);
+        let (title, lines) = summary(vec![offer(), request(), task]);
+        assert_eq!(title, "Heute: 1 Aufgabe, 2 Fragen an dich");
+        let expected = [
+            "Kannst du das übernehmen? Fetch Mia",
+            "Darf das jemand anders übernehmen? Paper",
+            "Bins",
+        ];
+        assert_eq!(lines, expected);
+        assert_eq!(summary(vec![offer()]).0, "Heute: 1 Frage an dich");
+    }
+
+    #[test]
+    fn two_questions_do_not_take_each_others_place() {
+        let tag = |id| {
+            let bundle = ReminderBundle {
+                at: moment(TODAY, 7, 0),
+                channel: NotificationChannel::Reminders,
+                items: vec![item(ReminderItemKind::Offer, Some("Fetch Mia"), None)],
+                keys: vec![ReminderKey {
+                    begins: Timestamp { unix_millis: 0 },
+                    subject: ReminderSubject::Offer([id; 16]),
+                }],
+            };
+            ReminderText::compose(bundle, "en").tag
+        };
+        assert_eq!(tag(1), format!("offer:{}", OfferId::from_bytes([1; 16])));
+        assert_ne!(tag(1), tag(2));
     }
 
     #[test]

@@ -1,6 +1,11 @@
 //! Who takes care of a task.
 
-use crate::{household::MemberId, responsibility::PartOwner, task_draft::TaskEntry};
+use crate::{
+    household::{AssignmentId, MemberId},
+    responsibility::PartOwner,
+    task_draft::{AssignmentScope, TaskEntry},
+    task_occurrence::TaskOccurrence,
+};
 
 /// Works out who takes care of a task. Nothing of it is stored: a
 /// responsibility that is handed over takes its tasks along in one step.
@@ -18,6 +23,28 @@ impl TaskAssignees {
         match entry.responsibility.as_ref()?.owners.doing {
             PartOwner::Member(member_id) => Some(member_id),
             PartOwner::Mentalibra | PartOwner::Nobody => None,
+        }
+    }
+
+    /// Another one with every choice of whoever takes care of it, so that an offer
+    /// does not come back to life with the one who made it.
+    pub fn find_assignment_id(
+        occurrence: &TaskOccurrence,
+        scope: AssignmentScope,
+    ) -> Option<AssignmentId> {
+        let task = &occurrence.entry.task;
+        let once = task.substitute.filter(|substitute| {
+            scope == AssignmentScope::OnlyThisTime && substitute.number == occurrence.number
+        });
+        if let Some(substitute) = once {
+            return substitute.assignment_id;
+        }
+        match task.responsibility_id {
+            Some(_) => {
+                let responsibility = occurrence.entry.responsibility.as_ref();
+                responsibility.map(|one| one.owners.assignment_id)
+            }
+            None => task.assignment_id,
         }
     }
 }

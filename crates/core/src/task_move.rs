@@ -181,6 +181,7 @@ mod tests {
         household::{AreaId, MemberId},
         task::test_data::{completion, once},
         task_draft::test_data::task_entry,
+        task_offer::test_data::task_offer,
         visibility::Visibility,
     };
 
@@ -280,6 +281,32 @@ mod tests {
             title: title.into(),
             ..task()
         }
+    }
+
+    #[test]
+    fn an_offer_stays_behind_when_a_task_becomes_private() {
+        let areas = areas();
+        let offered = Task {
+            offers: vec![task_offer(1)],
+            notes: "Size 31".into(),
+            ..task()
+        };
+        let areas = MovedAreas {
+            family: TaskDocumentMapper::write(areas.family, &offered),
+            ..areas
+        };
+        let mine = Task {
+            offers: vec![],
+            ..offered
+        };
+        let areas = to_private(&areas, &mine);
+        assert_eq!(list(&areas.private), std::slice::from_ref(&mine));
+        let shown = Task {
+            notes: "Blue".into(),
+            ..mine
+        };
+        let areas = to_family(&areas, &shown);
+        assert_eq!(list(&areas.family), [shown]);
     }
 
     #[test]

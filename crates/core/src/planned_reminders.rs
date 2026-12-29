@@ -12,7 +12,9 @@ use crate::{
     event_draft::EventVisibility,
     household::{MemberId, Timestamp},
     local_time::LocalTime,
-    reminder::{PrivateTime, ReminderItemKind, ReminderKey, ReminderSources, ReminderSubject},
+    reminder::{
+        OpenOffer, PrivateTime, ReminderItemKind, ReminderKey, ReminderSources, ReminderSubject,
+    },
     routine::PlannedRoutine,
     run::{RoutineDay, RunState, RunStep, RunStepState},
     task::DueTime,
@@ -58,6 +60,7 @@ impl PlannedReminders {
             .filter_map(|occurrence| clock.plan_task(occurrence))
             .chain(events.filter_map(|entry| clock.plan_event(entry)))
             .chain(private_times.filter_map(|time| clock.plan_private(time)))
+            .chain(list_urgent_offers(sources))
             .collect()
     }
 
@@ -78,6 +81,38 @@ const SHORTEST_MILLIS: i64 = 15 * 60_000;
 
 /// After a step should have begun, it soon is too late for a reminder.
 const LATEST_NUDGE: i64 = 15 * 60_000;
+
+/// After this long, an offer is no news any more.
+const LONGEST_NEWS: i64 = 48 * 60 * 60_000;
+
+/// Counted from when the offer got here, whatever the clock of the other
+/// device said. The rest waits for the morning.
+fn list_urgent_offers(sources: &ReminderSources) -> impl Iterator<Item = PlannedReminder> {
+    let offers = sources.offers.iter().filter(|offer| offer.is_urgent);
+    offers.filter_map(|offer| {
+        let offer_id = offer.offer_id.to_bytes();
+        let mut seen = sources.device.seen_offers.iter();
+        let seen_at = seen.find(|seen| seen.offer_id == offer_id)?.seen_at;
+        Some(PlannedReminder {
+            key: ReminderKey {
+                begins: Timestamp { unix_millis: 0 },
+                subject: ReminderSubject::Offer(offer_id),
+            },
+            at: seen_at,
+            kind: choose_offer_kind(offer),
+            title: Some(offer.title.clone()),
+            ends: Some(add(seen_at, LONGEST_NEWS)),
+            held_since: None,
+        })
+    })
+}
+
+pub(crate) const fn choose_offer_kind(offer: &OpenOffer) -> ReminderItemKind {
+    match offer.is_request {
+        true => ReminderItemKind::Request,
+        false => ReminderItemKind::Offer,
+    }
+}
 
 /// Whoever has begun or does not want to today needs no first one.
 fn plan_nudge(day: &RoutineDay) -> Option<PlannedReminder> {

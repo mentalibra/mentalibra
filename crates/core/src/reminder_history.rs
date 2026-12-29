@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use crate::{
     household::Timestamp,
     planned_reminders::PlannedReminder,
-    reminder::{DeviceReminders, HeldReminder, ReminderKey},
+    reminder::{DeviceReminders, HeldReminder, OpenOffer, ReminderKey, ReminderSubject, SeenOffer},
 };
 
 const HOUR: i64 = 60 * 60_000;
@@ -36,6 +36,32 @@ impl ReminderHistory {
             shown: Vec::new(),
             held: Vec::new(),
             private_times: Vec::new(),
+            seen_offers: Vec::new(),
+        }
+    }
+
+    /// Remembers when each offer was there for the first time, and forgets
+    /// those that are gone.
+    pub fn see_offers(
+        device: DeviceReminders,
+        offers: &[OpenOffer],
+        now: Timestamp,
+    ) -> DeviceReminders {
+        let find = |offer_id| {
+            let mut seen = device.seen_offers.iter();
+            seen.find(|seen| seen.offer_id == offer_id).copied()
+        };
+        let seen_offers = offers.iter().map(|offer| {
+            let offer_id = offer.offer_id.to_bytes();
+            find(offer_id).unwrap_or(SeenOffer {
+                offer_id,
+                seen_at: now,
+                is_shown: false,
+            })
+        });
+        DeviceReminders {
+            seen_offers: seen_offers.collect(),
+            ..device
         }
     }
 
@@ -51,6 +77,9 @@ impl ReminderHistory {
     pub fn adjust(mut device: DeviceReminders, now: Timestamp) -> DeviceReminders {
         device.starts_at = device.starts_at.min(now);
         device.last_check_at = device.last_check_at.min(now);
+        for seen in &mut device.seen_offers {
+            seen.seen_at = seen.seen_at.min(now);
+        }
         device
     }
 
@@ -91,12 +120,16 @@ impl ReminderHistory {
         for key in &device.shown {
             *shown.entry(*key).or_default() += 1;
         }
-        let is_new = |planned: &PlannedReminder| match shown.get_mut(&planned.key) {
+        let mut is_new_entry = |planned: &PlannedReminder| match shown.get_mut(&planned.key) {
             Some(count) if *count > 0 => {
                 *count -= 1;
                 false
             }
             _ => planned.at > start || held.contains(&planned.key),
+        };
+        let is_new = |planned: &PlannedReminder| match planned.key.subject {
+            ReminderSubject::Offer(offer_id) => is_new_offer(device, offer_id),
+            _ => is_new_entry(planned),
         };
         planned.into_iter().filter(is_new).collect()
     }
@@ -112,13 +145,27 @@ impl ReminderHistory {
     }
 }
 
+/// Each comes once, however long it took to get here. What was there before
+/// somebody chose other reminders is no news.
+fn is_new_offer(device: &DeviceReminders, offer_id: [u8; 16]) -> bool {
+    let mut seen = device.seen_offers.iter();
+    seen.any(|seen| seen.offer_id == offer_id && !seen.is_shown && seen.seen_at >= device.starts_at)
+}
+
 fn remember(
     mut device: DeviceReminders,
     shown: &[ReminderKey],
     last_check_at: Timestamp,
 ) -> DeviceReminders {
     device.last_check_at = last_check_at;
-    device.shown.extend(shown);
+    for seen in &mut device.seen_offers {
+        let subject = ReminderSubject::Offer(seen.offer_id);
+        seen.is_shown |= shown.iter().any(|key| key.subject == subject);
+    }
+    let is_offer = |key: &&ReminderKey| matches!(key.subject, ReminderSubject::Offer(_));
+    device
+        .shown
+        .extend(shown.iter().filter(|key| !is_offer(key)));
     let forgotten = before(last_check_at, LONGEST_MEMORY);
     device.shown.retain(|key| key.begins > forgotten);
     device
@@ -133,7 +180,10 @@ fn before(at: Timestamp, millis: i64) -> Timestamp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::reminder::{ReminderItemKind, ReminderSubject};
+    use crate::{
+        household::OfferId,
+        reminder::{ReminderItemKind, ReminderSubject},
+    };
 
     const fn at(hours: i64) -> Timestamp {
         Timestamp {
@@ -191,6 +241,61 @@ mod tests {
         // It was shown.
         let device = ReminderHistory::add(device, &[private(1)], at(30));
         assert_eq!(list_new(&device, &keys), [private(2)]);
+    }
+
+    fn offer(id: u8) -> OpenOffer {
+        OpenOffer {
+            offer_id: OfferId::from_bytes([id; 16]),
+            task_id: None,
+            title: "Shoes".into(),
+            is_request: false,
+            is_urgent: true,
+        }
+    }
+
+    const fn question(id: u8) -> ReminderKey {
+        key(0, ReminderSubject::Offer([id; 16]))
+    }
+
+    #[test]
+    fn a_question_counts_from_when_it_got_here() {
+        let device = ReminderHistory::begin(at(10));
+        let device = ReminderHistory::see_offers(device, &[offer(1)], at(10));
+        // Something else was shown since.
+        let device = ReminderHistory::add(device, &[private(20)], at(20));
+        let device = ReminderHistory::see_offers(device, &[offer(1), offer(2)], at(30));
+        let seen: Vec<_> = device.seen_offers.iter().map(|seen| seen.seen_at).collect();
+        assert_eq!(seen, [at(10), at(30)]);
+        let keys = [question(1), question(2), question(3)];
+        assert_eq!(list_new(&device, &keys), [question(1), question(2)]);
+
+        let device = ReminderHistory::add(device, &[question(1), private(30)], at(30));
+        assert_eq!(list_new(&device, &keys), [question(2)]);
+        assert_eq!(device.shown, [private(20), private(30)]);
+        // However long it takes: it is not shown again while it is there.
+        let device = ReminderHistory::add(device, &[], at(500));
+        let device = ReminderHistory::see_offers(device, &[offer(1)], at(500));
+        assert_eq!(list_new(&device, &keys), []);
+        assert_eq!(device.seen_offers.len(), 1);
+    }
+
+    #[test]
+    fn a_question_from_before_other_reminders_were_chosen_is_no_news() {
+        let device = ReminderHistory::begin(at(10));
+        let device = ReminderHistory::see_offers(device, &[offer(1)], at(11));
+        let device = ReminderHistory::restart(device, at(12));
+        assert_eq!(list_new(&device, &[question(1)]), []);
+    }
+
+    #[test]
+    fn a_clock_that_was_set_back_does_not_hide_a_question() {
+        let device = ReminderHistory::begin(at(100));
+        let device = ReminderHistory::see_offers(device, &[offer(1)], at(100));
+        let device = ReminderHistory::adjust(device, at(50));
+        assert_eq!(device.seen_offers[0].seen_at, at(50));
+        assert_eq!(list_new(&device, &[question(1)]), [question(1)]);
+        let later = ReminderHistory::adjust(device, at(70));
+        assert_eq!(later.seen_offers[0].seen_at, at(50));
     }
 
     #[test]

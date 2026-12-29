@@ -1,12 +1,19 @@
 //! Creating a task.
 
 use crate::{
-    household::{MemberId, TaskId},
+    hand_over::HandOverStep,
+    household::{OfferId, TaskId},
     local_time::LocalTime,
+    membership::Membership,
     task::{Task, TaskDue},
-    task_draft::{TaskDraft, TaskEntry},
+    task_draft::{AssignmentScope, TaskDraft, TaskEntry, TaskProblem},
+    task_offer::TaskOffer,
+    task_offer_rules::TaskOfferRules,
     visibility::Visibility,
 };
+
+/// Occurrences are counted from 1.
+const FIRST: u32 = 1;
 
 /// Creates a task from a checked draft.
 #[derive(Debug)]
@@ -14,26 +21,54 @@ pub struct TaskFactory;
 
 impl TaskFactory {
     /// A private task always belongs to whoever creates it, and to no
-    /// responsibility.
+    /// responsibility. A shared one for somebody else stays open and is
+    /// offered to them.
     pub fn create(
         draft: TaskDraft,
         due: Option<TaskDue>,
-        creator: MemberId,
+        membership: &Membership,
         task_id: TaskId,
+        offer_id: OfferId,
         local_time: &LocalTime,
-    ) -> TaskEntry {
-        let (responsibility_id, assignee) = match draft.visibility {
+    ) -> Result<TaskEntry, TaskProblem> {
+        let me = membership.me;
+        let (responsibility_id, wanted) = match draft.visibility {
             Visibility::Shared if draft.responsibility_id.is_some() => {
                 (draft.responsibility_id, None)
             }
             Visibility::Shared => (None, draft.assignee),
-            Visibility::Private => (None, Some(creator)),
+            Visibility::Private => (None, Some(me)),
         };
-        TaskEntry {
+        let scope = AssignmentScope::FromNowOn;
+        let (assignee, offer) = match TaskOfferRules::decide_owner(None, wanted, scope, membership)
+        {
+            Some(HandOverStep::AtOnce) => (wanted, None),
+            Some(HandOverStep::NeedsAnswer { from, to }) => {
+                let offer = TaskOffer {
+                    offer_id,
+                    assignment_id: None,
+                    number: FIRST,
+                    scope,
+                    from,
+                    to,
+                    proposed_by: me,
+                    note: String::new(),
+                    is_urgent: false,
+                    offered_at: local_time.now,
+                    declined: None,
+                };
+                (None, Some(offer))
+            }
+            None if wanted.is_none() => (None, None),
+            None => return Err(TaskProblem::CannotAsk),
+        };
+        Ok(TaskEntry {
             task: Task {
                 task_id,
                 title: draft.title,
                 assignee,
+                offers: offer.into_iter().collect(),
+                notes: draft.notes,
                 person_ids: draft.person_ids.into_iter().collect(),
                 due,
                 completions: Vec::new(),
@@ -47,7 +82,7 @@ impl TaskFactory {
             visibility: draft.visibility,
             has_unreadable_due: false,
             responsibility: None,
-        }
+        })
     }
 }
 
@@ -59,7 +94,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        household::{ResponsibilityId, Timestamp},
+        household::{MemberId, ResponsibilityId, Timestamp},
         task::test_data::once,
     };
 
@@ -70,6 +105,7 @@ mod tests {
 
     fn draft(visibility: Visibility, assignee: Option<MemberId>) -> TaskDraft {
         TaskDraft {
+            notes: "Size 31".into(),
             title: "Buy shoes".into(),
             visibility,
             responsibility_id: None,
@@ -83,22 +119,36 @@ mod tests {
         Some(once(date(2026, 12, 31)))
     }
 
-    fn create(draft: TaskDraft) -> TaskEntry {
+    const OFFER: OfferId = OfferId::from_bytes([8; 16]);
+
+    fn try_create(draft: TaskDraft) -> Result<TaskEntry, TaskProblem> {
         let local_time = LocalTime {
             now: Timestamp { unix_millis: 5 },
             today: date(2026, 12, 25),
             time_zone: "Europe/Berlin".into(),
         };
-        TaskFactory::create(draft, due(), ALEX, TASK, &local_time)
+        // Mia is no member.
+        let membership = Membership {
+            me: ALEX,
+            member_ids: BTreeSet::from([ALEX, ROBIN]),
+            reachable_ids: BTreeSet::from([ALEX, ROBIN]),
+        };
+        TaskFactory::create(draft, due(), &membership, TASK, OFFER, &local_time)
+    }
+
+    fn create(draft: TaskDraft) -> TaskEntry {
+        try_create(draft).unwrap()
     }
 
     #[test]
     fn a_shared_task_is_kept_as_typed() {
-        for assignee in [Some(ROBIN), None] {
+        for assignee in [Some(ALEX), None] {
             assert_eq!(
                 create(draft(Visibility::Shared, assignee)),
                 TaskEntry {
                     task: Task {
+                        notes: "Size 31".into(),
+                        offers: Vec::new(),
                         task_id: TASK,
                         title: "Buy shoes".into(),
                         assignee,
@@ -121,6 +171,28 @@ mod tests {
     }
 
     #[test]
+    fn somebody_else_is_asked_first() {
+        let task = create(draft(Visibility::Shared, Some(ROBIN))).task;
+        assert_eq!(task.assignee, None);
+        let offer = TaskOffer {
+            offer_id: OFFER,
+            assignment_id: None,
+            number: 1,
+            scope: AssignmentScope::FromNowOn,
+            from: None,
+            to: ROBIN,
+            proposed_by: ALEX,
+            note: String::new(),
+            is_urgent: false,
+            offered_at: Timestamp { unix_millis: 5 },
+            declined: None,
+        };
+        assert_eq!(task.offers, [offer]);
+        let refused = try_create(draft(Visibility::Shared, Some(MIA)));
+        assert_eq!(refused, Err(TaskProblem::CannotAsk));
+    }
+
+    #[test]
     fn a_task_of_a_responsibility_is_assigned_with_it() {
         let shoes = Some(ResponsibilityId::from_bytes([4; 16]));
         for visibility in [Visibility::Shared, Visibility::Private] {
@@ -134,6 +206,7 @@ mod tests {
                 Visibility::Private => (None, Some(ALEX)),
             };
             assert_eq!((task.responsibility_id, task.assignee), expected);
+            assert_eq!(task.offers, []);
         }
     }
 

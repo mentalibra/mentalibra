@@ -348,6 +348,8 @@ mod tests {
     fn entry(visibility: Visibility, title: &str) -> TaskEntry {
         TaskEntry {
             task: Task {
+                notes: String::new(),
+                offers: Vec::new(),
                 task_id: TaskId::from_bytes([7; 16]),
                 title: title.into(),
                 assignee: None,

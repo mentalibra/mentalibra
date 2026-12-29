@@ -6,16 +6,15 @@ use crate::{
     household::MemberId,
     task::Rhythm,
     task_assignees::TaskAssignees,
-    task_draft::{
-        AssignmentScope, EditProblem, EditStep, RhythmDraft, TaskAssignment, TaskDraft, TaskEdit,
-        TaskProblem,
-    },
+    task_draft::{EditProblem, EditStep, RhythmDraft, TaskDraft, TaskEdit, TaskEntry, TaskProblem},
     task_occurrence::TaskOccurrence,
     visibility::Visibility,
 };
 
 /// Most characters of a title.
 const MAX_TITLE_CHARS: usize = 200;
+
+const MAX_NOTES_CHARS: usize = 4000;
 
 /// Whoever types more has slipped.
 pub(crate) const MAX_EVERY: u16 = 999;
@@ -31,6 +30,8 @@ impl TaskRules {
             Err(TaskProblem::TitleMissing)
         } else if draft.title.chars().count() > MAX_TITLE_CHARS {
             Err(TaskProblem::TitleTooLong)
+        } else if draft.notes.chars().count() > MAX_NOTES_CHARS {
+            Err(TaskProblem::NotesTooLong)
         } else {
             let rhythm = draft.due.as_ref().and_then(|due| due.rhythm.as_ref());
             rhythm.map_or(Ok(()), check_rhythm)
@@ -66,7 +67,7 @@ impl TaskRules {
         let is_moved = before.visibility != after.visibility;
         if is_moved && entry.visibility == after.visibility {
             // The first try got that far. Whatever changed since then counts.
-            let is_unchanged = is_same(current, after) && !is_lost;
+            let is_unchanged = is_same(entry, current, after) && !is_lost;
             let step = is_unchanged.then_some(EditStep::AlreadyDone);
             return step.ok_or(EditProblem::OutOfDate);
         }
@@ -82,7 +83,10 @@ impl TaskRules {
         let is_linked_elsewhere = !links.contains(&current.responsibility_id);
         let is_shared_now =
             entry.visibility == Visibility::Private && after.visibility == Visibility::Shared;
+        // Both wrote in the notes. One of the two would be lost.
+        let has_other_notes = before.notes != after.notes && before.notes != current.notes;
         if entry.visibility != before.visibility
+            || has_other_notes
             || (before.due != after.due && !is_same_date)
             || (is_shared_now && before != current)
             || (has_new_owner && is_linked_elsewhere)
@@ -99,25 +103,17 @@ impl TaskRules {
         }
         Ok(EditStep::Apply)
     }
-
-    /// Whether somebody else can take care of this occurrence. A private task
-    /// is always mine, and one that is done or out of date is nobody's. With
-    /// a responsibility somebody else can only help out: for good, that is
-    /// handed over.
-    pub fn can_assign(occurrence: &TaskOccurrence, assignment: &TaskAssignment) -> bool {
-        let is_linked = occurrence.entry.task.responsibility_id.is_some();
-        occurrence.entry.visibility == Visibility::Shared
-            && occurrence.number == assignment.number
-            && !occurrence.is_done
-            && !(is_linked && assignment.scope == AssignmentScope::FromNowOn)
-    }
 }
 
 /// Whether the task is what the form said. A private one is always mine and
-/// belongs to nothing, whatever the form said about that.
-fn is_same(current: &TaskDraft, wanted: &TaskDraft) -> bool {
+/// belongs to nothing, whatever the form said about that. Whoever was chosen
+/// may still be thinking about it.
+fn is_same(entry: &TaskEntry, current: &TaskDraft, wanted: &TaskDraft) -> bool {
+    let mut offers = entry.task.offers.iter();
+    let is_asked = offers.any(|offer| wanted.assignee == Some(offer.to));
     let (responsibility_id, assignee) = match wanted.visibility {
         Visibility::Private => (current.responsibility_id, current.assignee),
+        Visibility::Shared if is_asked => (wanted.responsibility_id, current.assignee),
         Visibility::Shared => (wanted.responsibility_id, wanted.assignee),
     };
     let wanted = TaskDraft {
@@ -150,10 +146,12 @@ mod tests {
             test_data::{owners, shoes},
         },
         task_draft::{TaskDueDraft, test_data::task_entry},
+        task_offer::{TaskOffer, test_data::task_offer},
     };
 
     fn check(title: &str) -> Result<(), TaskProblem> {
         TaskRules::check(&TaskDraft {
+            notes: String::new(),
             title: title.into(),
             visibility: Visibility::Shared,
             responsibility_id: None,
@@ -193,6 +191,7 @@ mod tests {
 
     fn edit(before: Visibility, after: Visibility, has_new_due: bool) -> TaskEdit {
         let draft = |visibility| TaskDraft {
+            notes: String::new(),
             title: "Buy shoes".into(),
             visibility,
             responsibility_id: None,
@@ -406,32 +405,38 @@ mod tests {
     }
 
     #[test]
-    fn only_an_open_shared_occurrence_can_be_assigned() {
-        let assignment = |number, scope| TaskAssignment {
-            number,
-            assignee: Some(ROBIN),
-            scope,
+    fn notes_written_by_two_are_not_mixed_up() {
+        let check = |before: &str, after: &str, current: &str| {
+            let mut edit = edit(SHARED, SHARED, false);
+            edit.before.notes = before.into();
+            edit.after.notes = after.into();
+            let mut shown = edit.before.clone();
+            shown.notes = current.into();
+            check_shown(&occurrence(SHARED, false), &edit, &shown)
         };
-        let can_assign = |visibility, is_done, number| {
-            let assignment = assignment(number, AssignmentScope::FromNowOn);
-            TaskRules::can_assign(&occurrence(visibility, is_done), &assignment)
+        assert_eq!(check("a", "b", "a"), APPLY);
+        assert_eq!(check("a", "b", "c"), Err(EditProblem::OutOfDate));
+        assert_eq!(check("a", "a", "c"), APPLY, "only the title");
+    }
+
+    #[test]
+    fn a_shared_task_may_already_be_offered() {
+        let mut edit = edit(PRIVATE, SHARED, false);
+        edit.before.assignee = Some(ME);
+        edit.after.assignee = Some(ROBIN);
+        let mut current = edit.after.clone();
+        current.assignee = Some(ME);
+        let mut shared = occurrence(SHARED, false);
+        let outdated = Err(EditProblem::OutOfDate);
+        assert_eq!(check_shown(&shared, &edit, &current), outdated);
+        let to = |to| TaskOffer {
+            to,
+            ..task_offer(1)
         };
-        assert!(can_assign(Visibility::Shared, false, 2));
-        assert!(!can_assign(Visibility::Private, false, 2));
-        assert!(!can_assign(Visibility::Shared, true, 2));
-        for other in [1, 3] {
-            assert!(!can_assign(Visibility::Shared, false, other));
-        }
-        // For good, the whole responsibility is handed over.
-        let mut linked = occurrence(Visibility::Shared, false);
-        linked.entry.task.responsibility_id = SHOES;
-        for (scope, is_allowed) in [
-            (AssignmentScope::OnlyThisTime, true),
-            (AssignmentScope::FromNowOn, false),
-        ] {
-            let can_assign = TaskRules::can_assign(&linked, &assignment(2, scope));
-            assert_eq!(can_assign, is_allowed);
-        }
+        shared.entry.task.offers = vec![to(ME)];
+        assert_eq!(check_shown(&shared, &edit, &current), outdated);
+        shared.entry.task.offers = vec![to(ROBIN)];
+        assert_eq!(check_shown(&shared, &edit, &current), DONE);
     }
 
     #[test]
@@ -484,6 +489,17 @@ mod tests {
             check_shown(&occurrence(PRIVATE, false), &edit, &current),
             DONE
         );
+    }
+
+    #[test]
+    fn notes_have_at_most_4000_characters() {
+        let with = |chars| {
+            let mut draft = edit(SHARED, SHARED, false).after;
+            draft.notes = "ü".repeat(chars);
+            TaskRules::check(&draft)
+        };
+        assert_eq!(with(4000), Ok(()));
+        assert_eq!(with(4001), Err(TaskProblem::NotesTooLong));
     }
 
     #[test]

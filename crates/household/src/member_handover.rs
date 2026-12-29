@@ -137,6 +137,8 @@ mod tests {
             assignee: Some(assignee),
             assignment_id: None,
             substitute: None,
+            offers: Vec::new(),
+            notes: String::new(),
             person_ids: BTreeSet::from([assignee]),
             due: None,
             open_number: None,

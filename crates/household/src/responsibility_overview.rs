@@ -6,7 +6,6 @@ use mentalibra_core::{
     hand_over::{HandOver, HandOverStep},
     household::{MemberId, ResponsibilityId},
     local_time::LocalTime,
-    membership::Membership,
     offer_rules::OfferRules,
     responsibility::{OwnerPart, PartOwner, Responsibility, ResponsibilityOffer},
     task_occurrence::TaskOccurrence,
@@ -20,19 +19,13 @@ use crate::{
     },
     hand_over_mapping::shorten_note,
     list_draft_mapping::shorten,
+    member_names::MemberNames,
     task_overview::TaskOverview,
 };
 
 /// Groups, names and counts responsibilities.
 #[derive(Debug)]
 pub(crate) struct ResponsibilityOverview;
-
-/// Everybody, and who of them I am.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct ResponsibilityNames<'a> {
-    pub persons: &'a [PersonName],
-    pub membership: &'a Membership,
-}
 
 impl ResponsibilityOverview {
     /// What I take care of comes first, what nobody does comes last. By title
@@ -41,7 +34,7 @@ impl ResponsibilityOverview {
         filter: ResponsibilityFilter,
         mut responsibilities: Vec<Responsibility>,
         occurrences: &[TaskOccurrence],
-        names: ResponsibilityNames<'_>,
+        names: MemberNames<'_>,
     ) -> Vec<ResponsibilityGroup> {
         let is_trash = filter == ResponsibilityFilter::Trash;
         responsibilities.retain(|one| one.trashed_at.is_some() == is_trash);
@@ -58,7 +51,7 @@ impl ResponsibilityOverview {
             return create_group(trash).into_iter().collect();
         }
         let me = names.membership.me;
-        let others = list_others(names).map(|(member_id, _)| member_id);
+        let others = names.list_others().map(|(member_id, _)| member_id);
         let members = iter::once(me).chain(others).map(PartOwner::Member);
         let kinds = members.flat_map(|owner| {
             let name = name_owner(owner, names);
@@ -83,7 +76,7 @@ impl ResponsibilityOverview {
     pub fn list_offers(
         mut responsibilities: Vec<Responsibility>,
         occurrences: &[TaskOccurrence],
-        names: ResponsibilityNames<'_>,
+        names: MemberNames<'_>,
     ) -> Vec<ResponsibilityRow> {
         sort(&mut responsibilities);
         let needs_me = |row: &ResponsibilityRow| {
@@ -100,7 +93,7 @@ impl ResponsibilityOverview {
     pub fn describe(
         responsibility: &Responsibility,
         occurrences: &[TaskOccurrence],
-        names: ResponsibilityNames<'_>,
+        names: MemberNames<'_>,
         local_time: &LocalTime,
     ) -> ResponsibilityDetails {
         let tasks = list_open(responsibility.responsibility_id, occurrences);
@@ -108,15 +101,15 @@ impl ResponsibilityOverview {
         ResponsibilityDetails {
             row: create_row(responsibility, occurrences, names),
             draft: responsibility.into(),
-            tasks: TaskOverview::build(TaskFilter::All, tasks, names.persons, local_time),
+            tasks: TaskOverview::build(TaskFilter::All, tasks, names, local_time),
             hand_overs: list_hand_overs(responsibility, names),
         }
     }
 
     /// Other members who hear of a question.
-    pub fn list_askable(names: ResponsibilityNames<'_>) -> Vec<String> {
+    pub fn list_askable(names: MemberNames<'_>) -> Vec<String> {
         let is_reachable = |id: &MemberId| names.membership.reachable_ids.contains(id);
-        let others = list_others(names).map(|(member_id, _)| member_id);
+        let others = names.list_others().map(|(member_id, _)| member_id);
         let others = others.filter(is_reachable);
         others.map(|member_id| member_id.to_string()).collect()
     }
@@ -150,31 +143,13 @@ fn sort(responsibilities: &mut [Responsibility]) {
     });
 }
 
-/// Every other member by name, in the order the pages show them.
-fn list_others(names: ResponsibilityNames<'_>) -> impl Iterator<Item = (MemberId, &str)> {
-    let members = names.persons.iter().filter_map(|person| {
-        let member_id = MemberId::parse(&person.person_id)?;
-        Some((member_id, person.name.as_str()))
-    });
-    members.filter(move |(member_id, _)| {
-        let Membership { me, member_ids, .. } = names.membership;
-        member_id != me && member_ids.contains(member_id)
-    })
-}
-
-fn find_name(member_id: MemberId, names: ResponsibilityNames<'_>) -> Option<String> {
-    let mut others = list_others(names);
-    let other = others.find(|(other_id, _)| *other_id == member_id);
-    other.map(|(_, name)| name.to_owned())
-}
-
 /// Nobody is named who does not belong to the household any more.
-fn name_owner(owner: PartOwner, names: ResponsibilityNames<'_>) -> PartOwnerName {
+fn name_owner(owner: PartOwner, names: MemberNames<'_>) -> PartOwnerName {
     match owner {
         PartOwner::Member(member_id) if member_id == names.membership.me => PartOwnerName::Me,
-        PartOwner::Member(member_id) => {
-            find_name(member_id, names).map_or(PartOwnerName::Nobody, PartOwnerName::Other)
-        }
+        PartOwner::Member(member_id) => names
+            .find_other(member_id)
+            .map_or(PartOwnerName::Nobody, PartOwnerName::Other),
         PartOwner::Mentalibra => PartOwnerName::Mentalibra,
         PartOwner::Nobody => PartOwnerName::Nobody,
     }
@@ -194,7 +169,7 @@ fn list_open(
 fn create_row(
     responsibility: &Responsibility,
     occurrences: &[TaskOccurrence],
-    names: ResponsibilityNames<'_>,
+    names: MemberNames<'_>,
 ) -> ResponsibilityRow {
     let is_for = |person: &&PersonName| {
         let person_id = MemberId::parse(&person.person_id);
@@ -217,7 +192,7 @@ fn create_row(
 
 /// `None` if it is between others, or if I already said that I would rather
 /// not.
-fn summarize(offer: &ResponsibilityOffer, names: ResponsibilityNames<'_>) -> Option<OfferSummary> {
+fn summarize(offer: &ResponsibilityOffer, names: MemberNames<'_>) -> Option<OfferSummary> {
     let me = names.membership.me;
     let asked = OfferRules::find_asked_member(offer);
     let (kind, other) = if offer.proposed_by == me {
@@ -234,7 +209,7 @@ fn summarize(offer: &ResponsibilityOffer, names: ResponsibilityNames<'_>) -> Opt
         offer_id: offer.offer_id.to_string(),
         kind,
         parts: offer.parts.iter().copied().collect(),
-        other_name: other.and_then(|member_id| find_name(member_id, names)),
+        other_name: other.and_then(|member_id| names.find_other(member_id)),
         note: shorten_note(&offer.note),
         refusal: refusal.map(|refusal| shorten_note(&refusal.note)),
     })
@@ -261,13 +236,10 @@ fn has_later_offer(
 }
 
 /// Everything the rules allow, so that the page offers nothing else.
-fn list_hand_overs(
-    responsibility: &Responsibility,
-    names: ResponsibilityNames<'_>,
-) -> Vec<HandOverChoice> {
+fn list_hand_overs(responsibility: &Responsibility, names: MemberNames<'_>) -> Vec<HandOverChoice> {
     use OwnerPart::{Doing, Remembering};
     let me = names.membership.me;
-    let others = list_others(names).map(|(member_id, _)| member_id);
+    let others = names.list_others().map(|(member_id, _)| member_id);
     let members = iter::once(me).chain(others).map(PartOwner::Member);
     let targets: Vec<_> = members
         .chain([PartOwner::Mentalibra, PartOwner::Nobody])
@@ -292,7 +264,7 @@ fn list_hand_overs(
                 parts: parts.to_vec(),
                 to: to.into(),
                 to_name: name_owner(to, names),
-                asked_name: asked.and_then(|member_id| find_name(member_id, names)),
+                asked_name: asked.and_then(|member_id| names.find_other(member_id)),
             });
         }
     }
@@ -303,6 +275,7 @@ fn list_hand_overs(
 mod tests {
     use mentalibra_core::{
         household::{AssignmentId, DoingId, OfferId, Timestamp},
+        membership::Membership,
         responsibility::{Owners, Refusal},
     };
 
@@ -342,9 +315,9 @@ mod tests {
         (names.map(person).into(), membership)
     }
 
-    fn with_names<T>(show: impl FnOnce(ResponsibilityNames<'_>) -> T) -> T {
+    fn with_names<T>(show: impl FnOnce(MemberNames<'_>) -> T) -> T {
         let (persons, membership) = everybody();
-        show(ResponsibilityNames {
+        show(MemberNames {
             persons: &persons,
             membership: &membership,
         })

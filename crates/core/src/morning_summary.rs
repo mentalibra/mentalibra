@@ -8,8 +8,10 @@ use crate::{
     event_rules::EventRules,
     household::Timestamp,
     local_time::LocalTime,
-    planned_reminders::{find_end, is_open, to_timestamp},
-    reminder::{PrivateTime, ReminderItem, ReminderItemKind, ReminderSources, ReminderSubject},
+    planned_reminders::{choose_offer_kind, find_end, is_open, to_timestamp},
+    reminder::{
+        OpenOffer, PrivateTime, ReminderItem, ReminderItemKind, ReminderSources, ReminderSubject,
+    },
     task_occurrence::TaskOccurrence,
     time_zone_conversion::TimeZoneConversion,
 };
@@ -22,7 +24,7 @@ pub(crate) struct SummaryItem {
 }
 
 /// Selects the same as the page of today: every event of the household, my
-/// own tasks and those nobody has taken on.
+/// own tasks, what others ask me, and the tasks nobody has taken on.
 #[derive(Debug)]
 pub(crate) struct MorningSummary;
 
@@ -38,13 +40,18 @@ impl MorningSummary {
         to_timestamp(day, time, &local_time.time_zone)
     }
 
-    /// First what has a time, last what nobody has taken on. Whatever is over
+    /// First what has a time, then the questions, last what nobody has taken on. Whatever is over
     /// by now is left out.
     pub fn list(sources: &ReminderSources, day: Date, local_time: &LocalTime) -> Vec<SummaryItem> {
         let mut items: Vec<_> = list_items(sources, day, local_time).collect();
         items.sort_by_key(|SummaryItem { item, .. }| {
-            let is_unassigned = item.kind == ReminderItemKind::UnassignedTask;
-            (is_unassigned, item.time.is_none(), item.time)
+            let rank = match item.kind {
+                ReminderItemKind::UnassignedTask => 3,
+                ReminderItemKind::Offer | ReminderItemKind::Request => 1,
+                _ if item.time.is_some() => 0,
+                _ => 2,
+            };
+            (rank, item.time.is_none(), item.time)
         });
         items
     }
@@ -62,6 +69,20 @@ fn list_items(
         .filter_map(move |entry| create_event(entry, day, local_time))
         .chain(tasks.filter_map(move |occurrence| create_task(sources, occurrence, day)))
         .chain(private_times.filter_map(move |time| create_private(time, day, local_time)))
+        .chain(sources.offers.iter().map(create_offer))
+}
+
+fn create_offer(offer: &OpenOffer) -> SummaryItem {
+    SummaryItem {
+        subject: ReminderSubject::Offer(offer.offer_id.to_bytes()),
+        item: ReminderItem {
+            kind: choose_offer_kind(offer),
+            title: Some(offer.title.clone()),
+            time: None,
+            is_tomorrow: false,
+            minutes_left: None,
+        },
+    }
 }
 
 fn create_event(entry: &CalendarEntry, day: Date, local_time: &LocalTime) -> Option<SummaryItem> {
@@ -97,6 +118,11 @@ fn create_task(
     let due = occurrence.due.filter(|due| due.date <= day)?;
     let assignee = occurrence.assignee;
     let assignee = assignee.filter(|assignee| sources.member_ids.contains(assignee));
+    // The question says it already.
+    let task_id = Some(occurrence.entry.task.task_id);
+    if assignee.is_none() && sources.offers.iter().any(|offer| offer.task_id == task_id) {
+        return None;
+    }
     let kind = match assignee {
         None => ReminderItemKind::UnassignedTask,
         Some(assignee) if assignee == sources.me => ReminderItemKind::Task,
@@ -143,7 +169,11 @@ fn create_private(time: &PrivateTime, day: Date, local_time: &LocalTime) -> Opti
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{event::EventSource, household::FeedId, reminder::test_data::*};
+    use crate::{
+        event::EventSource,
+        household::{FeedId, OfferId, TaskId},
+        reminder::test_data::*,
+    };
 
     fn describe(items: &[ReminderItem]) -> Vec<String> {
         let describe = |item: &ReminderItem| {
@@ -253,6 +283,43 @@ mod tests {
             .filter(|line| !gone.contains(line))
             .collect();
         assert_eq!(later, expected);
+    }
+
+    #[test]
+    fn a_question_is_named_once_and_after_what_has_a_time() {
+        let mut open = task("Open", TODAY, None);
+        open.assignee = None;
+        let offer = |title: &str, task_id, is_request| OpenOffer {
+            offer_id: OfferId::from_bytes([1; 16]),
+            task_id,
+            title: title.into(),
+            is_request,
+            is_urgent: false,
+        };
+        let task_id = Some(open.entry.task.task_id);
+        let mut other = open.clone();
+        other.entry.task.task_id = TaskId::from_bytes([9; 16]);
+        other.entry.task.title = "Other".into();
+        let mine = task("Mine", TODAY, None);
+        let mine_id = Some(mine.entry.task.task_id);
+        let sources = ReminderSources {
+            occurrences: vec![open, other, mine, task("Call", TODAY, Some(clock(8, 0)))],
+            offers: vec![
+                offer("Open", task_id, false),
+                offer("Mine", mine_id, true),
+                offer("Shoes", None, false),
+            ],
+            ..usual()
+        };
+        let expected = [
+            "Task Call 8",
+            "Offer Open ",
+            "Request Mine ",
+            "Offer Shoes ",
+            "Task Mine ",
+            "UnassignedTask Other ",
+        ];
+        assert_eq!(list(&sources, 7), expected);
     }
 
     #[test]

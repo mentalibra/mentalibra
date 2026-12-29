@@ -74,7 +74,9 @@ pub struct TaskInput {
     pub visibility: Visibility,
     /// Then whoever does what belongs to it takes care of the task.
     pub responsibility_id: Option<String>,
+    /// Somebody else is asked first.
     pub assignee: Option<String>,
+    pub notes: String,
     pub person_ids: Vec<String>,
     pub due: Option<DueInput>,
 }
@@ -131,6 +133,65 @@ pub struct AssignmentInput {
     /// Missing if nobody has taken it on.
     pub assignee: Option<String>,
     pub scope: AssignmentScope,
+    /// A word to whoever is asked.
+    pub note: String,
+    /// They are to hear of it at once.
+    pub is_urgent: bool,
+}
+
+/// How assigning a task ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum AssignTaskOutcome {
+    Saved,
+    /// It stays as it is until somebody agrees.
+    Offered,
+    /// It is gone, or not any more as the page shows it.
+    Missing,
+}
+
+/// Somebody I can give a task to, and how it goes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AssignmentChoice {
+    pub scope: AssignmentScope,
+    /// Hexadecimal. Missing for nobody.
+    pub assignee: Option<String>,
+    /// Missing for nobody and for me.
+    pub assignee_name: Option<String>,
+    /// Whoever is asked first. Missing if it happens at once.
+    pub asked_name: Option<String>,
+}
+
+/// An offer for a task as the page showed it, so that nobody answers another
+/// one.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct TaskOfferKey {
+    pub key: OccurrenceKey,
+    /// Hexadecimal.
+    pub offer_id: String,
+}
+
+/// What somebody says to an offer for a task.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct TaskOfferAnswerInput {
+    pub offer: TaskOfferKey,
+    pub is_accepted: bool,
+    /// Only for whoever would rather not.
+    pub note: String,
+}
+
+/// An offer for a task as I see it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TaskOfferSummary {
+    /// Hexadecimal. The page hands it back.
+    pub offer_id: String,
+    pub kind: OfferKind,
+    pub scope: AssignmentScope,
+    /// Missing if they do not belong to the household any more.
+    pub other_name: Option<String>,
+    pub note: String,
+    pub is_urgent: bool,
+    /// What they said to it. Only if they would rather not.
+    pub refusal: Option<String>,
 }
 
 /// Which tasks the page shows.
@@ -187,6 +248,10 @@ pub struct TaskRow {
     pub list: Option<ListLink>,
     /// Only for what was done.
     pub completion: Option<CompletionSummary>,
+    /// Only if I am part of it.
+    pub offer: Option<TaskOfferSummary>,
+    /// Everything I can do about who takes care of it.
+    pub choices: Vec<AssignmentChoice>,
 }
 
 /// When an occurrence was done and by whom.
@@ -382,6 +447,8 @@ pub struct TodaySummary {
     pub routines: Vec<RunSummary>,
     /// Responsibilities somebody asks me about, or answered me about.
     pub offers: Vec<ResponsibilityRow>,
+    /// The same for single tasks.
+    pub task_offers: Vec<TaskRow>,
     pub events: Vec<CalendarRow>,
     /// Mine.
     pub due_today: Vec<TaskRow>,

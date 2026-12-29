@@ -10,14 +10,21 @@ use jiff::civil::Weekday;
 
 use crate::{
     area_schema as schema,
-    document_fields::{child, delete, map_in, new_map, number, put, put_or_delete, scalar, text},
+    document_fields::{
+        child, delete, long_text, map_in, new_long_text, new_map, number, put, put_or_delete,
+        read_all, scalar, shorten, text, update_long_text,
+    },
     household::{
         AreaDocument, AssignmentId, DeviceId, MemberId, ResponsibilityId, TaskId, Timestamp,
     },
+    responsibility::Refusal,
+    responsibility_codec::ResponsibilityCodec,
     schema_version_update::SchemaVersionUpdate,
     task::{Completion, DueTime, Recurrence, Rhythm, Substitute, Task, TaskDue},
     task_assignment_codec::TaskAssignmentCodec,
     task_draft::TaskEntry,
+    task_offer::TaskOffer,
+    task_offer_codec::TaskOfferCodec,
     visibility::Visibility,
 };
 
@@ -76,6 +83,10 @@ impl TaskDocumentMapper {
             put(document, &entry, schema::TITLE, task.title.as_str());
         }
         write_assignment(document, &entry, &Assignment::from(task));
+        write_offers(document, &entry, &task.offers);
+        if notes_in(document, &entry) != task.notes {
+            update_long_text(document, &entry, schema::NOTES, &task.notes);
+        }
         write_persons(document, &entry, &task.person_ids);
         write_due(document, &entry, task.due.as_ref());
         write_completions(document, &entry, &task.completions);
@@ -114,6 +125,7 @@ fn create_entry(document: &mut AutoCommit, field: &str, created_at: Timestamp) -
     let entry = new_map(document, &ROOT, field);
     put(document, &entry, schema::CREATED_AT, created_at.unix_millis);
     new_map(document, &entry, schema::PERSONS);
+    new_long_text(document, &entry, schema::NOTES);
     new_map(document, &entry, schema::COMPLETIONS);
     entry
 }
@@ -150,6 +162,42 @@ fn write_assignment(document: &mut AutoCommit, entry: &ObjId, assignment: &Assig
     let values = [responsibility_id, assigned, stand_in];
     for (key, value) in NEW_ASSIGNMENT.into_iter().zip(values) {
         put_or_delete(document, entry, key, value);
+    }
+}
+
+/// One that goes is closed for good, wherever else it may still be written:
+/// nobody must answer it any more. A refusal is kept in that place, too.
+///
+/// Older apps cannot take over the area any more, because they would assign the
+/// task past the offer.
+fn write_offers(document: &mut AutoCommit, entry: &ObjId, offers: &[TaskOffer]) {
+    let stored = offers_in(document, entry);
+    if stored == offers {
+        return;
+    }
+    let list_ids = |offers: &[TaskOffer]| -> Vec<_> {
+        let ids = offers.iter().map(|offer| offer.offer_id);
+        ids.collect()
+    };
+    let (stored_ids, ids) = (list_ids(&stored), list_ids(offers));
+    if stored_ids != ids {
+        SchemaVersionUpdate::raise(document);
+        let offer = offers.first().map(TaskOfferCodec::encode);
+        put_or_delete(document, entry, schema::OFFER, offer);
+    }
+    for gone in stored_ids.iter().filter(|id| !ids.contains(id)) {
+        let key = schema::closed_offer_key(*gone);
+        put(document, &ROOT, &key, true);
+    }
+    for TaskOffer {
+        offer_id, declined, ..
+    } in offers
+    {
+        if let Some(refusal) = declined {
+            let refusal = ResponsibilityCodec::encode_refusal(refusal);
+            let key = schema::closed_offer_key(*offer_id);
+            put(document, &ROOT, &key, refusal);
+        }
     }
 }
 
@@ -298,6 +346,12 @@ fn task_in(
             assignee: assignment.assignee,
             assignment_id: assignment.assignment_id,
             substitute: assignment.substitute,
+            // Nobody is asked about something private.
+            offers: match visibility {
+                Visibility::Shared => offers_in(document, entry),
+                Visibility::Private => Vec::new(),
+            },
+            notes: notes_in(document, entry),
             person_ids: persons_in(document, entry),
             due: match due {
                 StoredDue::Readable(due) => Some(due),
@@ -356,6 +410,41 @@ fn substitute_in(document: &AutoCommit, entry: &ObjId) -> Option<Substitute> {
         assignee,
         assignment_id: None,
     })
+}
+
+/// The one that counts comes first. Those that are closed are left out.
+fn offers_in(document: &AutoCommit, entry: &ObjId) -> Vec<TaskOffer> {
+    let (counting, others) = read_all(document, entry, schema::OFFER, |text| {
+        let offer = TaskOfferCodec::decode(text)?;
+        let declined = match closing_in(document, &offer) {
+            Closing::Open => None,
+            Closing::Declined(refusal) => Some(refusal),
+            Closing::Closed => return None,
+        };
+        Some(TaskOffer { declined, ..offer })
+    });
+    counting.into_iter().chain(others).collect()
+}
+
+/// What became of an offer.
+enum Closing {
+    Open,
+    Declined(Refusal),
+    Closed,
+}
+
+fn closing_in(document: &AutoCommit, offer: &TaskOffer) -> Closing {
+    let key = schema::closed_offer_key(offer.offer_id);
+    if !matches!(document.get(ROOT, &key), Ok(Some(_))) {
+        return Closing::Open;
+    }
+    let refusal = text(document, &ROOT, &key);
+    let refusal = refusal.and_then(|text| ResponsibilityCodec::decode_refusal(&text));
+    refusal.map_or(Closing::Closed, Closing::Declined)
+}
+
+fn notes_in(document: &AutoCommit, entry: &ObjId) -> String {
+    shorten(long_text(document, entry, schema::NOTES))
 }
 
 fn open_number_in(document: &AutoCommit, entry: &ObjId) -> Option<u32> {
@@ -484,6 +573,7 @@ mod tests {
         household_document_mapper::{HouseholdDocumentMapper, test_data::*},
         task::test_data::completion,
         task_draft::test_data::task_entry,
+        task_offer::test_data::task_offer,
     };
 
     type Mapper = TaskDocumentMapper;
@@ -730,6 +820,103 @@ mod tests {
                 assert_eq!(tasks(&area), [renamed], "{key}");
             }
         }
+    }
+
+    fn refusal() -> Refusal {
+        Refusal {
+            at: Timestamp { unix_millis: 5 },
+            note: "Not today".into(),
+        }
+    }
+
+    fn offered(offers: Vec<TaskOffer>) -> Task {
+        Task { offers, ..task(1) }
+    }
+
+    #[test]
+    fn an_offer_is_kept_with_its_answer_and_closed_when_it_goes() {
+        let declined = TaskOffer {
+            declined: Some(refusal()),
+            ..task_offer(1)
+        };
+        let mut area = Mapper::write(family(), &task(1));
+        let version = |area: &AreaDocument| number(&area.document, &ROOT, schema::SCHEMA);
+        assert_eq!(version(&area), Some(0));
+        for offers in [
+            vec![task_offer(1)],
+            vec![declined],
+            vec![task_offer(2)],
+            vec![],
+        ] {
+            area = Mapper::write(area, &offered(offers.clone()));
+            assert_eq!(tasks(&area), [offered(offers.clone())]);
+            assert_eq!(version(&area), Some(1), "older apps cannot go on");
+            let before = area.document.get_heads();
+            area = Mapper::write(area, &offered(offers));
+            assert_eq!(area.document.get_heads(), before, "nothing new");
+        }
+        // Whoever writes a closed one again, it does not count any more.
+        for closed in [1, 2] {
+            let entry = entry_of(&area, 1);
+            let offer = TaskOfferCodec::encode(&task_offer(closed));
+            put(&mut area.document, &entry, schema::OFFER, offer);
+            assert_eq!(tasks(&area), [task(1)]);
+        }
+    }
+
+    #[test]
+    fn offers_made_at_the_same_time_are_all_known() {
+        let mut area = Mapper::write(family(), &task(1));
+        let other = Mapper::write(fork(&mut area), &offered(vec![task_offer(2)]));
+        let area = Mapper::write(area, &offered(vec![task_offer(1)]));
+        let mut merged = fork_of(&area);
+        merged.document.merge(&mut other.document.clone()).unwrap();
+        let both = tasks_after_merge(area, other).remove(0);
+        assert_eq!(both.offers.len(), 2);
+        assert_ne!(both.offers[0], both.offers[1]);
+        // One of them is declined, then both go.
+        for at in [0, 1] {
+            let mut answered = both.clone();
+            answered.offers[at].declined = Some(refusal());
+            let area = Mapper::write(fork_of(&merged), &answered);
+            assert_eq!(tasks(&area), [answered]);
+            assert_eq!(tasks(&Mapper::write(area, &task(1))), [task(1)]);
+        }
+    }
+
+    #[test]
+    fn an_answer_does_not_touch_a_newer_offer() {
+        let mut area = Mapper::write(family(), &offered(vec![task_offer(1)]));
+        let declined = TaskOffer {
+            declined: Some(refusal()),
+            ..task_offer(1)
+        };
+        let other = Mapper::write(fork(&mut area), &offered(vec![declined]));
+        let area = Mapper::write(area, &offered(vec![task_offer(2)]));
+        let merged = tasks_after_merge(area, other);
+        assert_eq!(merged, [offered(vec![task_offer(2)])]);
+    }
+
+    #[test]
+    fn nobody_is_asked_about_a_private_task() {
+        let area = Mapper::write(family(), &offered(vec![task_offer(1)]));
+        let listed = Mapper::list(&area, Visibility::Private);
+        assert_eq!(listed[0].task.offers, []);
+    }
+
+    #[test]
+    fn several_can_write_in_the_notes() {
+        let with = |notes: &str| Task {
+            notes: notes.into(),
+            ..task(1)
+        };
+        let mut area = Mapper::write(family(), &with("Size 31"));
+        let other = Mapper::write(fork(&mut area), &with("Size 31, blue"));
+        let area = Mapper::write(area, &with("Boots, size 31"));
+        assert_eq!(
+            tasks_after_merge(area, other),
+            [with("Boots, size 31, blue")]
+        );
     }
 
     #[test]

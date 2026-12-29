@@ -8,6 +8,7 @@ use crate::{
     household::{AreaDocument, Member, MemberId},
     responsibility_codec::ResponsibilityCodec,
     task_assignment_codec::TaskAssignmentCodec,
+    task_offer_codec::TaskOfferCodec,
 };
 
 /// Writes another identifier wherever an area names a member.
@@ -115,6 +116,9 @@ impl Renaming<'_> {
                 TaskAssignmentCodec::replace_member(text, former, new)
             });
         }
+        self.replace_texts(&task, schema::OFFER, |text| {
+            TaskOfferCodec::replace_member(text, former, new)
+        });
         if let Some(persons) = child(self.document, &task, schema::PERSONS) {
             self.replace_key(&persons, "");
         }
@@ -247,6 +251,7 @@ mod tests {
         task::{Substitute, Task, test_data::completion},
         task_document_mapper::TaskDocumentMapper,
         task_draft::test_data::task_entry,
+        task_offer::{TaskOffer, test_data::task_offer},
         visibility::Visibility,
     };
 
@@ -274,6 +279,13 @@ mod tests {
                 assignee: Some(by),
                 assignment_id: None,
             }),
+            offers: vec![TaskOffer {
+                from: Some(PARTNER),
+                to: by,
+                proposed_by: by,
+                note: format!("\"{}\"", former()),
+                ..task_offer(6)
+            }],
             completions: vec![crate::task::Completion {
                 completed_by: by,
                 ..completion(1, date(2027, 1, 5))
@@ -447,8 +459,8 @@ mod tests {
         let former = former().to_string();
         assert!(content(&area).matches(&former).count() > 9);
         area = replaced(area);
-        // Two titles and a note.
-        assert_eq!(content(&area).matches(&former).count(), 3);
+        // Two titles and two notes.
+        assert_eq!(content(&area).matches(&former).count(), 4);
         assert!(content(&area).contains(&format!("Remember {former}")));
     }
 
@@ -551,7 +563,11 @@ mod tests {
         let owner = text(&area.document, &ROOT, schema::MEMBER_ID);
         assert_eq!(owner, Some(NEW.to_string()));
         let tasks = TaskDocumentMapper::list(&area, Visibility::Private);
-        assert_eq!(tasks[0].task, task(NEW));
+        let expected = Task {
+            offers: Vec::new(),
+            ..task(NEW)
+        };
+        assert_eq!(tasks[0].task, expected);
     }
 
     #[test]

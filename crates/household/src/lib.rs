@@ -74,6 +74,7 @@ pub mod list_overview;
 pub mod log_entry_factory;
 mod member_factory;
 mod member_handover;
+mod member_names;
 mod member_succession_rules;
 pub mod notification_provider;
 pub mod open_areas;

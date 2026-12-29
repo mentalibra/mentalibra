@@ -13,9 +13,8 @@ use mentalibra_core::{
 
 use crate::{
     calendar_overview::{CalendarNames, CalendarOverview},
-    dialog::{
-        CalendarRow, PersonName, ResponsibilityRow, TaskFilter, TaskGroup, TaskRow, TodaySummary,
-    },
+    dialog::{CalendarRow, ResponsibilityRow, TaskFilter, TaskGroup, TaskRow, TodaySummary},
+    member_names::MemberNames,
     task_overview::TaskOverview,
 };
 
@@ -26,7 +25,7 @@ pub(crate) struct TodayOverview;
 impl TodayOverview {
     pub fn build(
         items: ScheduledItems,
-        persons: Vec<PersonName>,
+        names: MemberNames<'_>,
         feeds: &[Feed],
         offers: Vec<ResponsibilityRow>,
         local_time: &LocalTime,
@@ -36,16 +35,16 @@ impl TodayOverview {
             entries,
             routines,
             is_private_area_open,
+            ..
         } = items;
-        let mine = TaskOverview::build(TaskFilter::Mine, occurrences.clone(), &persons, local_time);
-        let all = TaskOverview::build(TaskFilter::All, occurrences, &persons, local_time);
+        let persons = names.persons;
+        let task_offers = TaskOverview::list_offers(&occurrences, names, local_time);
+        let mine = TaskOverview::build(TaskFilter::Mine, occurrences.clone(), names, local_time);
+        let all = TaskOverview::build(TaskFilter::All, occurrences, names, local_time);
         let (due_today, others): (Vec<_>, Vec<_>) = mine
             .into_iter()
             .partition(|row| row.group == TaskGroup::Today);
-        let names = CalendarNames {
-            persons: &persons,
-            feeds,
-        };
+        let calendar_names = CalendarNames { persons, feeds };
         TodaySummary {
             date: local_time.today,
             routines: routines
@@ -57,18 +56,27 @@ impl TodayOverview {
                 })
                 .collect(),
             offers,
-            first_event_tomorrow: find_first_tomorrow(&entries, names, local_time),
-            events: list_rows(entries, names, local_time),
+            first_event_tomorrow: find_first_tomorrow(&entries, calendar_names, local_time),
+            events: list_rows(entries, calendar_names, local_time),
             due_today,
             still_open: others
                 .into_iter()
                 .filter(|row| row.group == TaskGroup::StillOpen)
                 .collect(),
-            unassigned: all.into_iter().filter(is_unassigned).collect(),
-            persons,
+            unassigned: all
+                .into_iter()
+                .filter(|row| is_unassigned(row) && !is_asked(&task_offers, row))
+                .collect(),
+            task_offers,
+            persons: persons.to_vec(),
             is_private_area_open,
         }
     }
+}
+
+/// Then it is there already, with the question.
+fn is_asked(offers: &[TaskRow], row: &TaskRow) -> bool {
+    offers.iter().any(|offer| offer.task_id == row.task_id)
 }
 
 /// Whoever left the household takes care of nothing any more.
@@ -122,11 +130,13 @@ mod tests {
     use mentalibra_core::{
         event::{BusyReason, EventTime},
         event_draft::EventVisibility,
-        household::{MemberId, Timestamp},
+        household::{MemberId, OfferId, Timestamp},
         private_times::PrivateTimes,
         reminder::{DeviceReminders, NotificationChannel, ReminderSources, USUAL_PREFERENCES},
         reminder_history::ReminderHistory,
         reminder_schedule::ReminderSchedule,
+        task_draft::AssignmentScope,
+        task_offer::TaskOffer,
         visibility::Visibility,
     };
 
@@ -135,7 +145,7 @@ mod tests {
     use super::*;
     use crate::{
         calendar_interactors::CalendarInteractors,
-        dialog::{CalendarRowSubject, DueInput, EventInput, TaskInput},
+        dialog::{CalendarRowSubject, DueInput, EventInput, PersonName, TaskInput},
         household_schedule::HouseholdSchedule,
         session::Session,
         setup_interactors::test_data::*,
@@ -174,6 +184,25 @@ mod tests {
         }
     }
 
+    /// Everybody with these names, and the first one is me.
+    fn membership(persons: &[PersonName]) -> Membership {
+        let ids = persons.iter().map(|person| &person.person_id);
+        let ids: Vec<_> = ids.map(|id| MemberId::parse(id).unwrap()).collect();
+        Membership {
+            me: ids[0],
+            member_ids: ids.iter().copied().collect(),
+            reachable_ids: ids.into_iter().collect(),
+        }
+    }
+
+    fn build(items: ScheduledItems, persons: &[PersonName], today: Date) -> TodaySummary {
+        let names = MemberNames {
+            persons,
+            membership: &membership(persons),
+        };
+        TodayOverview::build(items, names, &[], Vec::new(), &local_time(today))
+    }
+
     fn local_time(today: Date) -> LocalTime {
         LocalTime {
             now: Timestamp { unix_millis: 0 },
@@ -189,23 +218,11 @@ mod tests {
 
         fn list(&self, today: Date) -> ScheduledItems {
             let open = self.session.read_open_household();
-            let me = self.me();
-            let membership = Membership {
-                me,
-                member_ids: [me].into(),
-                reachable_ids: [me].into(),
-            };
-            HouseholdSchedule::list(open, &membership, &local_time(today))
+            HouseholdSchedule::list(open, &membership(&self.persons), &local_time(today))
         }
 
         fn show(&self, today: Date) -> TodaySummary {
-            TodayOverview::build(
-                self.list(today),
-                self.persons.clone(),
-                &[],
-                Vec::new(),
-                &local_time(today),
-            )
+            build(self.list(today), &self.persons, today)
         }
 
         fn add_task(&self, title: &str, is_mine: bool, due: Option<Date>, visibility: Visibility) {
@@ -215,6 +232,7 @@ mod tests {
                 rhythm: None,
             });
             let input = TaskInput {
+                notes: String::new(),
                 responsibility_id: None,
                 title: title.into(),
                 visibility,
@@ -270,6 +288,7 @@ mod tests {
         fixture.add_task("Some day", true, None, Visibility::Shared);
         fixture.add_task("Some day too", false, None, Visibility::Shared);
         let expected = TodaySummary {
+            task_offers: Vec::new(),
             routines: Vec::new(),
             offers: Vec::new(),
             date: TODAY,
@@ -321,8 +340,7 @@ mod tests {
             let mut items = fixture.list(TODAY);
             // Only this time, for example.
             items.occurrences[0].assignee = assignee;
-            let today =
-                TodayOverview::build(items, persons.to_vec(), &[], Vec::new(), &local_time(TODAY));
+            let today = build(items, persons, TODAY);
             (today.due_today.len(), today.unassigned.len())
         };
         assert_eq!(show(Some(fixture.me()), &persons), (1, 0));
@@ -333,8 +351,42 @@ mod tests {
         items.occurrences[0].assignee = None;
         items.occurrences[0].entry.visibility = Visibility::Private;
         // Only shared tasks can be taken on.
-        let today = TodayOverview::build(items, persons, &[], Vec::new(), &local_time(TODAY));
+        let today = build(items, &persons, TODAY);
         assert_eq!(today.unassigned, []);
+    }
+
+    #[test]
+    fn a_question_about_an_open_task_stands_for_it() {
+        let fixture = founded();
+        fixture.add_task("Shoes", false, Some(TODAY), Visibility::Shared);
+        fixture.add_task("Socks", false, Some(TODAY), Visibility::Shared);
+        let mut persons = fixture.persons.clone();
+        let robin = MemberId::from_bytes([7; 16]);
+        persons.push(PersonName {
+            person_id: robin.to_string(),
+            name: "Robin".into(),
+            is_member: true,
+            is_me: false,
+        });
+        let mut items = fixture.list(TODAY);
+        let shoes = items.occurrences.iter_mut();
+        let mut shoes = shoes.filter(|occurrence| occurrence.entry.task.title == "Shoes");
+        shoes.next().unwrap().entry.task.offers = vec![TaskOffer {
+            offer_id: OfferId::from_bytes([9; 16]),
+            assignment_id: None,
+            number: 1,
+            scope: AssignmentScope::FromNowOn,
+            from: None,
+            to: fixture.me(),
+            proposed_by: robin,
+            note: String::new(),
+            is_urgent: false,
+            offered_at: Timestamp { unix_millis: 1 },
+            declined: None,
+        }];
+        let today = build(items, &persons, TODAY);
+        assert_eq!(titles(&today.task_offers), ["Shoes"]);
+        assert_eq!(titles(&today.unassigned), ["Socks"]);
     }
 
     #[test]
@@ -437,6 +489,7 @@ mod tests {
         };
         let items = fixture.list(TODAY);
         let sources = ReminderSources {
+            offers: Vec::new(),
             routines: Vec::new(),
             reminding_feeds: std::collections::BTreeSet::new(),
             me: fixture.me(),
@@ -480,13 +533,7 @@ mod tests {
             holidays.last_day = last_day;
             holidays.hours = None;
             items.entries = vec![holidays];
-            TodayOverview::build(
-                items,
-                fixture.persons.clone(),
-                &[],
-                Vec::new(),
-                &local_time(TODAY),
-            )
+            build(items, &fixture.persons, TODAY)
         };
         let first = holidays(TODAY, TOMORROW);
         assert!(first.events[0].is_notice);

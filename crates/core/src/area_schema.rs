@@ -106,7 +106,7 @@
 
 use crate::{
     household::{
-        BusyId, DeviceId, EventId, FeedId, InboxEntryId, ItemId, JobId, ListId, MemberId,
+        BusyId, DeviceId, EventId, FeedId, InboxEntryId, ItemId, JobId, ListId, MemberId, OfferId,
         ResponsibilityId, RoutineId, TaskId,
     },
     run::RunKey,
@@ -247,6 +247,9 @@ pub(crate) const ROUTINE: &str = "routine:";
 pub(crate) const RESPONSIBILITY: &str = "responsibility:";
 pub(crate) const OWNERS: &str = "owners";
 pub(crate) const OFFER: &str = "offer";
+/// Starts the key of what became of an offer for a task.
+pub(crate) const TASK_OFFER: &str = "task_offer:";
+pub(crate) const NOTES: &str = "notes";
 /// Starts the key of the answer to an offer, inside its responsibility.
 pub(crate) const REFUSAL: &str = "refusal:";
 pub(crate) const KNOWLEDGE: &str = "knowledge";
@@ -271,6 +274,11 @@ pub(crate) const SHEET_SEAL: &str = "sheet_seal:";
 /// Where the task is, at the root of its area.
 pub(crate) fn task_key(task_id: TaskId) -> String {
     format!("{TASK}{task_id}")
+}
+
+/// Where it says that an offer for a task is over, at the root of the area.
+pub(crate) fn closed_offer_key(offer_id: OfferId) -> String {
+    format!("{TASK_OFFER}{offer_id}:closed")
 }
 
 /// Where the responsibility is, at the root of the family area.
