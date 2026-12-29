@@ -9,7 +9,11 @@ use mentalibra_core::{
 use mentalibra_store::keys::KeyedArea;
 use tracing::warn;
 
-use crate::{area_changes::AreaChanges, device_provider::DeviceProvider, session::Session};
+use crate::{
+    area_changes::AreaChanges,
+    device_provider::DeviceProvider,
+    session::{OpenHousehold, Session},
+};
 
 /// Tells the other devices what this one can do right now.
 #[derive(Debug)]
@@ -28,24 +32,30 @@ impl DeviceCapabilities {
         }
     }
 
-    /// Writes it down where it has changed, and once a day. Returns what this
+    /// Writes it down where it has changed, and once a day, wherever there are
+    /// jobs: the background area reaches only the own devices. Returns what this
     /// device can do, or `None` without a household.
     pub fn publish(&self, now: Timestamp) -> Option<DeviceStatus> {
         let device_id = self.session.read_syncable_household()?.keyring.device_id;
         let has_mains_power = self.device.has_mains_power();
         let status = DeviceStatusFactory::create(device_id, has_mains_power, now);
+        self.write(&status, |open| Some(open.into_family_area()));
+        self.write(&status, OpenHousehold::into_background_area);
+        Some(status)
+    }
+
+    fn write(&self, status: &DeviceStatus, choose: fn(OpenHousehold) -> Option<KeyedArea>) {
         let saved = self.changes.save_quietly(|open| {
-            let KeyedArea { document, key } = open.into_family_area();
+            let KeyedArea { document, key } = choose(open)?;
             let stored = JobDocumentMapper::list_statuses(&document);
-            JobRules::is_outdated(&status, &stored, key.area_id).then(|| {
-                let document = JobDocumentMapper::write_status(document, &status);
+            JobRules::is_outdated(status, &stored, key.area_id).then(|| {
+                let document = JobDocumentMapper::write_status(document, status);
                 vec![KeyedArea { document, key }]
             })
         });
         if let Err(error) = saved {
             warn!("the other devices do not know what this one can do: {error}");
         }
-        Some(status)
     }
 }
 
@@ -110,6 +120,19 @@ mod tests {
             Some(SyncTrigger::Scheduled),
             "no sync only for this"
         );
+    }
+
+    #[test]
+    fn the_own_devices_read_it_in_the_background_area() {
+        let home = TestHome::founded(loopback_peers(1).remove(0));
+        let plug = Arc::new(Plug(AtomicBool::new(true)));
+        let capabilities = DeviceCapabilities::new(home.session.clone(), home.changes(), plug);
+        let status = capabilities.publish(at(0)).unwrap();
+        let open = home.session.read_syncable_household().unwrap();
+        let area = open.into_background_area().unwrap();
+        let stored = JobDocumentMapper::list_statuses(&area.document);
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].status, status);
     }
 
     #[test]
