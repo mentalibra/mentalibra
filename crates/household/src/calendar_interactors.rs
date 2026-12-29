@@ -172,8 +172,8 @@ impl CalendarInteractors {
     }
 
     /// Changes only this day of an event that comes back: it becomes an event
-    /// of its own, and the series leaves the day out. Who may see it stays as
-    /// it is.
+    /// of its own, and the series leaves the day out. What others may see of it
+    /// is chosen for the whole series, so a change of that is refused.
     ///
     /// # Panics
     /// If the household is locked.
@@ -188,6 +188,10 @@ impl CalendarInteractors {
             before: single(before).into(),
             after: single(after).into(),
         };
+        let shown = |draft: &EventDraft| (draft.visibility, draft.busy_reason);
+        if shown(&edit.before) != shown(&edit.after) {
+            return Ok(EditEventOutcome::Missing);
+        }
         let now = ClockProvider::read_local_time().now;
         self.change_day(&key, |series, replacement| {
             // Somebody else may have changed the same day meanwhile.
@@ -859,6 +863,23 @@ mod tests {
         let late = refuse(on(THIRD, input("Karate", Shared)));
         assert_eq!(late, EditEventOutcome::Missing);
         assert_eq!(fixture.delete_third(&series), EditEventOutcome::Missing);
+    }
+
+    #[test]
+    fn what_others_see_of_a_private_day_stays_as_the_series_says() {
+        let fixture = founded();
+        let series = fixture.create_series(BusyOnly);
+        let before = fixture.list();
+        let mut with_title = input("Judo", BusyOnly);
+        with_title.busy_reason = BusyReason::Title;
+        for changed in [input("Judo", Private), input("Judo", Shared), with_title] {
+            let refused = fixture.edit_third(&series, on(THIRD, changed));
+            assert_eq!(refused, EditEventOutcome::Missing);
+        }
+        assert_eq!(fixture.list(), before);
+        let karate = on(THIRD, input("Karate", BusyOnly));
+        let saved = fixture.edit_third(&series, karate);
+        assert_eq!(saved, EditEventOutcome::Saved);
     }
 
     #[test]

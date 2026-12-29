@@ -102,6 +102,7 @@ pub mod restored_household;
 mod routine_draft_mapping;
 pub mod routine_interactors;
 mod routine_overview;
+pub mod sealed_inbox;
 pub mod session;
 pub mod settings_interactors;
 pub mod setup_interactors;

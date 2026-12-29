@@ -97,6 +97,10 @@ id_type!(
     /// Identifies a calendar the household subscribed to.
     FeedId
 );
+id_type!(
+    /// Identifies what waits in the inbox for one file of a server.
+    InboxEntryId
+);
 
 /// A point in time in milliseconds since 1970-01-01 UTC.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
