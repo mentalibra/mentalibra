@@ -54,7 +54,8 @@ impl SealedInbox {
     /// Everything that waits. Nothing unless the private area is open.
     ///
     /// That an entry opens does not mean that it may be taken over: it has to
-    /// belong to a calendar that is private.
+    /// belong to a calendar that is private. The private area may have been
+    /// locked by the time this returns.
     pub fn open(&self) -> OpenedInbox {
         self.read_all().unwrap_or_default()
     }

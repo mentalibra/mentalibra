@@ -22,6 +22,8 @@ const FORMAT: u8 = 1;
 const KEYRING_CONTEXT: &[u8] = b"mentalibra keyring 1";
 const AREA_CONTEXT: &[u8] = b"mentalibra area 1";
 const PART_CONTEXT: &[u8] = b"mentalibra backup part 1";
+/// Raise the number if the content or its meaning changes in a way older apps
+/// would get wrong. They report the entry as unreadable then.
 const INBOX_CONTEXT: &[u8] = b"mentalibra inbox entry 1";
 
 /// Encrypts and decrypts bytes.
