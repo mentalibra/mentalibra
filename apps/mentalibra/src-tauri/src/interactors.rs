@@ -24,6 +24,7 @@ use mentalibra_household::{
     run_interactors::RunInteractors,
     settings_interactors::SettingsInteractors,
     setup_interactors::{SetupInteractors, StartOutcome},
+    size_interactors::SizeInteractors,
     sync_queue::SyncTrigger,
     task_interactors::TaskInteractors,
     today_interactors::TodayInteractors,
@@ -57,6 +58,7 @@ pub struct Interactors {
     pub lists: ListInteractors,
     pub responsibilities: ResponsibilityInteractors,
     pub routines: RoutineInteractors,
+    pub sizes: SizeInteractors,
     pub week_plan: WeekPlanInteractors,
     pub runs: RunInteractors,
     pub tasks: TaskInteractors,
@@ -147,6 +149,12 @@ impl Interactors {
                 household.notices.clone(),
             ),
             routines: RoutineInteractors::new(
+                &folder,
+                household.session.clone(),
+                household.sync_queue.clone(),
+                household.notices.clone(),
+            ),
+            sizes: SizeInteractors::new(
                 &folder,
                 household.session.clone(),
                 household.sync_queue.clone(),

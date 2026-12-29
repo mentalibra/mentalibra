@@ -64,6 +64,8 @@
 //!                knowledge (a text in which several can write at once),
 //!                follow_up_days, created_at, trashed_at }
 //!                Needs version 1
+//!   size:<id>  { member_id, kind, label, value, on, created_at }
+//!                Never changed, only removed
 //!   event_symbol:<event id>
 //!              the name of the picture of a shared event
 //!   run:<routine id>:<day>:<field>
@@ -114,7 +116,7 @@
 use crate::{
     household::{
         BusyId, DeviceId, EventId, FeedId, InboxEntryId, ItemId, JobId, ListId, MemberId, OfferId,
-        ResponsibilityId, RoutineId, TaskId,
+        ResponsibilityId, RoutineId, SizeId, TaskId,
     },
     run::RunKey,
 };
@@ -265,6 +267,9 @@ pub(crate) const NOTES: &str = "notes";
 pub(crate) const REFUSAL: &str = "refusal:";
 pub(crate) const KNOWLEDGE: &str = "knowledge";
 pub(crate) const FOLLOW_UP_DAYS: &str = "follow_up_days";
+/// Starts the key of a size.
+pub(crate) const SIZE: &str = "size:";
+pub(crate) const VALUE: &str = "value";
 /// Starts the keys of what happened with a routine.
 pub(crate) const RUN: &str = "run:";
 /// Starts the key of a cared-for person.
@@ -314,6 +319,11 @@ pub(crate) fn responsibility_key(responsibility_id: ResponsibilityId) -> String 
 /// Where the routine is, at the root of the family area.
 pub(crate) fn routine_key(routine_id: RoutineId) -> String {
     format!("{ROUTINE}{routine_id}")
+}
+
+/// Where the size is, at the root of the family area.
+pub(crate) fn size_key(size_id: SizeId) -> String {
+    format!("{SIZE}{size_id}")
 }
 
 /// What the keys of a run begin with, at the root of the family area.

@@ -95,6 +95,10 @@ id_type!(
     PlanId
 );
 id_type!(
+    /// Identifies a size somebody had.
+    SizeId
+);
+id_type!(
     /// Identifies a responsibility.
     ResponsibilityId
 );

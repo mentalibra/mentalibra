@@ -94,6 +94,8 @@ impl Renaming<'_> {
             }
         } else if key.starts_with(schema::TASK) {
             self.replace_in_task(key);
+        } else if key.starts_with(schema::SIZE) {
+            self.replace_in_child(&ROOT, key, schema::MEMBER_ID);
         } else if key.starts_with(schema::ROUTINE) {
             self.replace_in_routine(key);
         } else if key.starts_with(schema::RESPONSIBILITY) {
@@ -255,6 +257,8 @@ mod tests {
             test_data::{evening, step},
         },
         routine_document_mapper::RoutineDocumentMapper,
+        size::{SizeEntry, test_data as sizes},
+        size_document_mapper::SizeDocumentMapper,
         task::{Substitute, Task, test_data::completion},
         task_document_mapper::TaskDocumentMapper,
         task_draft::test_data::task_entry,
@@ -329,6 +333,13 @@ mod tests {
         }
     }
 
+    fn size(by: MemberId) -> SizeEntry {
+        SizeEntry {
+            person_id: by,
+            ..sizes::entry(1)
+        }
+    }
+
     fn routine(by: MemberId) -> Routine {
         Routine {
             member_ids: BTreeSet::from([by, PARTNER]),
@@ -389,6 +400,7 @@ mod tests {
         let area = FeedDocumentMapper::write(area, &calendar(by));
         let area = RoutineDocumentMapper::write(area, &routine(by));
         let area = ResponsibilityDocumentMapper::write(area, &responsibility(by));
+        let area = SizeDocumentMapper::write(area, &size(by));
         let area = BusyBlockDocumentMapper::write(area, &block(31, by));
         BusyBlockDocumentMapper::write(area, &block(32, PARTNER))
     }
@@ -449,6 +461,7 @@ mod tests {
             ResponsibilityDocumentMapper::list(&area),
             [responsibility(NEW)]
         );
+        assert_eq!(SizeDocumentMapper::list(&area), [size(NEW)]);
         assert_eq!(
             BusyBlockDocumentMapper::list(&area),
             [block(31, NEW), block(32, PARTNER)]

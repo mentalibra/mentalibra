@@ -12,6 +12,7 @@ use mentalibra_core::{
     responsibility_draft::ResponsibilityProblem,
     routine_draft::RoutineProblem,
     run::{RunState, RunStepState},
+    size::{SizeKind, SizeProblem},
     task_draft::AssignmentScope,
     visibility::Visibility,
 };
@@ -1348,4 +1349,60 @@ pub struct OfferAnswerInput {
     pub is_accepted: bool,
     /// Only for whoever would rather not.
     pub note: String,
+}
+
+/// A size as it was typed.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct SizeInput {
+    /// Hexadecimal.
+    pub person_id: String,
+    pub kind: SizeKind,
+    pub value: String,
+    pub measured_on: Date,
+}
+
+/// How saving a size ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", content = "value")]
+pub enum SaveSizeOutcome {
+    Saved,
+    Invalid(SizeProblem),
+}
+
+/// How removing a size ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum RemoveSizeOutcome {
+    Saved,
+    Missing,
+}
+
+/// One size as the page shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SizeRow {
+    /// Hexadecimal.
+    pub size_id: String,
+    pub kind: SizeKind,
+    pub value: String,
+    pub measured_on: Date,
+    /// The one to buy.
+    pub is_latest: bool,
+}
+
+/// The sizes of one person.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PersonSizes {
+    /// Hexadecimal.
+    pub person_id: String,
+    pub name: String,
+    pub rows: Vec<SizeRow>,
+}
+
+/// What the page of the sizes shows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SizesSummary {
+    pub today: Date,
+    /// Only persons with a size.
+    pub sizes: Vec<PersonSizes>,
+    /// Everybody who can get one.
+    pub persons: Vec<PersonName>,
 }

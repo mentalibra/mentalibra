@@ -12,6 +12,7 @@ export type FramedPageName =
   | "responsibilities"
   | "routines"
   | "weekPlan"
+  | "sizes"
   | "settings"
   | "household"
   | "private"
@@ -33,6 +34,7 @@ const before: Record<FramedPageName, FramedPageName | null> = {
   responsibilities: "more",
   routines: "more",
   weekPlan: "more",
+  sizes: "more",
   settings: "more",
   household: "more",
   private: "more",

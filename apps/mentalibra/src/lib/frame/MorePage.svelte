@@ -18,6 +18,7 @@
     ["responsibilities", "responsibilitiesTitle"],
     ["routines", "routinesTitle"],
     ["weekPlan", "weekPlanTitle"],
+    ["sizes", "sizesTitle"],
     ["household", "householdTitle"],
     ["pairing", "devicesTitle"],
     ["private", "privateTitle"],

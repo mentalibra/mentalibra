@@ -40,6 +40,7 @@ mod runs;
 mod scan_spike;
 mod settings;
 mod setup;
+mod sizes;
 mod sync;
 mod sync_spike;
 mod tasks;
@@ -220,6 +221,9 @@ pub fn run() {
             routines::edit_routine,
             routines::delete_routine,
             routines::restore_routine,
+            sizes::show_sizes,
+            sizes::save_size,
+            sizes::remove_size,
             week_plan::show_week_plan,
             week_plan::choose_symbol,
             week_plan::print_week_plan,
