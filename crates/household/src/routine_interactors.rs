@@ -4,9 +4,10 @@ use std::path::Path;
 
 use mentalibra_core::{
     household::{RoutineId, StepId},
-    routine::RoutineTimes,
+    routine::{Routine, RoutineTimes},
     routine_draft::{RoutineDraft, RoutineEdit},
     routine_factory::RoutineFactory,
+    routine_review::RoutineReview,
     routine_rules::RoutineRules,
     routine_schedule::RoutineSchedule,
     routine_update::RoutineUpdate,
@@ -25,6 +26,7 @@ use crate::{
     },
     household_persons::HouseholdPersons,
     household_routines::{ChangeRoutineOutcome, HouseholdRoutines},
+    household_runs::HouseholdRuns,
     routine_overview::RoutineOverview,
     session::Session,
     sync_notices::SyncNotices,
@@ -36,6 +38,7 @@ use crate::{
 pub struct RoutineInteractors {
     persons: HouseholdPersons,
     routines: HouseholdRoutines,
+    runs: HouseholdRuns,
 }
 
 impl RoutineInteractors {
@@ -50,7 +53,8 @@ impl RoutineInteractors {
         let area_changes = AreaChanges::new(session.clone(), areas, sync_queue, notices);
         Self {
             persons: HouseholdPersons::new(session.clone(), area_changes.clone()),
-            routines: HouseholdRoutines::new(session, area_changes),
+            routines: HouseholdRoutines::new(session.clone(), area_changes.clone()),
+            runs: HouseholdRuns::new(session, area_changes),
         }
     }
 
@@ -59,9 +63,14 @@ impl RoutineInteractors {
     pub fn show_routines(&self, filter: RoutineFilter) -> RoutinesSummary {
         let local_time = ClockProvider::read_local_time();
         let persons = self.persons.list_names();
+        let routines = RoutineOverview::select(filter, self.routines.list());
+        let runs = self.runs.list_recent(&routines, local_time.today);
+        let suggest = |routine: &Routine| RoutineReview::find(routine, &runs, &local_time);
+        let suggestions: Vec<_> = routines.iter().map(suggest).collect();
+        let routines = routines.iter().zip(suggestions);
         RoutinesSummary {
             filter,
-            rows: RoutineOverview::build(filter, self.routines.list(), &persons, &local_time),
+            rows: RoutineOverview::build(routines, &persons, &local_time),
             persons,
         }
     }
@@ -122,6 +131,17 @@ impl RoutineInteractors {
         }
     }
 
+    /// Keeps quiet for four weeks, for everybody: the routine belongs to all.
+    pub fn decline_suggestion(&self, routine_id: &str) -> Result<ChangeRoutineOutcome, SaveError> {
+        let local_time = ClockProvider::read_local_time();
+        match RoutineId::parse(routine_id) {
+            Some(routine_id) => self.routines.change(routine_id, |routine| {
+                Some(RoutineUpdate::decline_suggestion(routine, &local_time))
+            }),
+            None => Ok(ChangeRoutineOutcome::Missing),
+        }
+    }
+
     /// Brings a routine back from the trash.
     pub fn restore_routine(&self, routine_id: &str) -> Result<ChangeRoutineOutcome, SaveError> {
         match RoutineId::parse(routine_id) {
@@ -145,15 +165,19 @@ fn to_draft(mut input: RoutineInput) -> RoutineDraft {
 
 #[cfg(test)]
 mod tests {
-    use jiff::civil::{Date, time};
+    use jiff::{
+        ToSpan,
+        civil::{Date, time},
+    };
     use mentalibra_core::{
-        routine::Routine, routine_document_mapper::RoutineDocumentMapper,
-        routine_draft::RoutineProblem,
+        household::Timestamp, routine_document_mapper::RoutineDocumentMapper,
+        routine_draft::RoutineProblem, run_document_mapper::RunDocumentMapper,
+        run_update::RunUpdate,
     };
 
     use super::*;
     use crate::{
-        dialog::{RoutineRow, StepInput},
+        dialog::{RoutineRow, StepInput, SuggestionRow},
         setup_interactors::test_data::*,
     };
 
@@ -235,6 +259,32 @@ mod tests {
             document = RoutineDocumentMapper::write(document, &change(routine));
             let area_id = document.area_id;
             self.session.change_open_area(area_id, |_| document);
+        }
+
+        /// What somebody tapped on one of the last days: how many minutes
+        /// later than planned they began, and how long the first step took.
+        fn tap(&self, days_ago: i32, late: i64, minutes: i64) {
+            let family = self.session.read_open_household().into_family_area();
+            let mut document = family.document;
+            let routine = RoutineDocumentMapper::list(&document).remove(0);
+            let today = ClockProvider::read_local_time().today;
+            let day = today.checked_sub(days_ago.days()).unwrap();
+            let run = HouseholdRuns::read(&document, &routine, day).unwrap();
+            let steps = run.plan.steps.clone();
+            let planned = steps.iter().map(|step| i64::from(step.minutes));
+            let begins = run.plan.goal.unix_millis - planned.sum::<i64>() * 60_000;
+            let at = |minutes: i64| Timestamp {
+                unix_millis: begins + minutes * 60_000,
+            };
+            let run = RunUpdate::start_step(run, steps[0].step_id, at(late)).unwrap();
+            let run = RunUpdate::start_step(run, steps[1].step_id, at(late + minutes)).unwrap();
+            document = RunDocumentMapper::write(document, &run);
+            let area_id = document.area_id;
+            self.session.change_open_area(area_id, |_| document);
+        }
+
+        fn suggestion(&self) -> Option<SuggestionRow> {
+            self.rows(RoutineFilter::Active).remove(0).suggestion
         }
     }
 
@@ -467,5 +517,44 @@ mod tests {
         let row = fixture.rows(RoutineFilter::Active).remove(0);
         assert_eq!(minutes(&row.draft.steps), expected);
         assert!(row.other_steps.is_empty());
+    }
+
+    #[test]
+    fn a_longer_step_is_suggested_until_somebody_declines() {
+        let fixture = founded();
+        fixture.create(fixture.input("Evening"));
+        // Three evenings that count, and one that is too long ago.
+        for days_ago in [1, 2, 56, 57] {
+            fixture.tap(days_ago, 0, 45);
+        }
+        assert_eq!(fixture.suggestion(), None);
+        fixture.tap(3, 0, 45);
+        let row = fixture.rows(RoutineFilter::Active).remove(0);
+        let expected = SuggestionRow::LongerStep {
+            step_id: row.draft.steps[0].step_id.clone().unwrap(),
+            title: "Cook".into(),
+            minutes: 45,
+            starts_at: time(18, 35, 0, 0),
+        };
+        assert_eq!(row.suggestion, Some(expected));
+        let decline = |id: &str| fixture.routines.decline_suggestion(id).unwrap();
+        assert_eq!(decline(&row.routine_id), SAVED);
+        assert_eq!(fixture.suggestion(), None);
+        assert_eq!(decline("no routine"), ChangeRoutineOutcome::Missing);
+        assert_eq!(decline(&"ab".repeat(16)), ChangeRoutineOutcome::Missing);
+    }
+
+    #[test]
+    fn a_later_start_is_suggested_with_the_goal_it_leads_to() {
+        let fixture = founded();
+        fixture.create(fixture.input("Evening"));
+        for days_ago in 1..5 {
+            fixture.tap(days_ago, 25, 30);
+        }
+        let expected = SuggestionRow::LaterStart {
+            usual_start: time(19, 15, 0, 0),
+            goal_time: time(20, 25, 0, 0),
+        };
+        assert_eq!(fixture.suggestion(), Some(expected));
     }
 }

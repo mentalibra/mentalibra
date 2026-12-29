@@ -12,6 +12,9 @@ const MAX_EXTRA_MINUTES: u16 = 240;
 /// The goal may have moved since, but not to another day.
 const DAY_MILLIS: u64 = 24 * 60 * 60_000;
 
+/// The clocks of two phones are never quite the same.
+const CLOCK_DIFFERENCE: i64 = 5 * 60_000;
+
 /// A routine is worth a look so long before it begins, and so long after it
 /// should be over if nobody says that it is.
 const AROUND_MILLIS: i64 = 2 * 60 * 60_000;
@@ -40,6 +43,14 @@ impl RunRules {
             }
             RunState::Finished => false,
         }
+    }
+
+    /// Whether somebody can have tapped at this time. A clock that is far off
+    /// says nothing.
+    pub fn is_possible_tap(plan: &RunPlan, at: Timestamp, now: Timestamp) -> bool {
+        let earliest = plan.goal.unix_millis.saturating_sub_unsigned(DAY_MILLIS);
+        let latest = now.unix_millis.saturating_add(CLOCK_DIFFERENCE);
+        (earliest..=latest).contains(&at.unix_millis)
     }
 
     /// Whether a stored plan can be the one of that day, for which the routine
@@ -84,6 +95,22 @@ mod tests {
     fn an_extension_has_its_limits() {
         let possible = [0, 1, 240, 241].map(RunRules::is_possible_extension);
         assert_eq!(possible, [false, true, true, false]);
+    }
+
+    #[test]
+    fn a_tap_is_between_the_day_before_and_now() {
+        let plan = planned().plan;
+        let now = clock(21, 0);
+        let is_possible = |from: Timestamp, millis| {
+            let at = Timestamp {
+                unix_millis: from.unix_millis + millis,
+            };
+            RunRules::is_possible_tap(&plan, at, now)
+        };
+        assert!(is_possible(plan.goal, -86_400_000));
+        assert!(!is_possible(plan.goal, -86_400_001));
+        assert!(is_possible(now, 300_000));
+        assert!(!is_possible(now, 300_001));
     }
 
     #[test]

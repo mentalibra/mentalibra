@@ -66,6 +66,10 @@ impl RoutineDocumentMapper {
             let last_day = routine.paused_until.map(|day| day.to_string());
             put_or_delete(document, &entry, schema::PAUSED_UNTIL, last_day);
         }
+        if stored.and_then(|stored| stored.declined_on) != routine.declined_on {
+            let declined_on = routine.declined_on.map(|day| day.to_string());
+            put_or_delete(document, &entry, schema::DECLINED_ON, declined_on);
+        }
         if stored.and_then(|stored| stored.symbol.as_ref()) != routine.symbol.as_ref() {
             let symbol = routine.symbol.as_ref();
             let symbol = symbol.map(|symbol| symbol.0.as_str());
@@ -134,6 +138,7 @@ fn routine_in(document: &AutoCommit, entry: &ObjId, routine_id: RoutineId) -> Op
             .unwrap_or(USUAL_LEAD_MINUTES),
         holds_back: scalar(document, entry, schema::HOLDS_BACK) == Some(true.into()),
         paused_until: paused_until.and_then(|day| day.parse().ok()),
+        declined_on: text(document, entry, schema::DECLINED_ON).and_then(|day| day.parse().ok()),
         symbol: text(document, entry, schema::SYMBOL)
             .filter(|name| PlanSymbolRules::is_possible(name))
             .map(PlanSymbol),
@@ -216,6 +221,7 @@ mod tests {
             lead_minutes: 0,
             holds_back: false,
             paused_until: Some(date(2027, 1, 3)),
+            declined_on: Some(date(2027, 1, 4)),
             trashed_at: Some(AT),
             ..evening()
         }

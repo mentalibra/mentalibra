@@ -8,17 +8,14 @@ use crate::{
         BegunStep, RoutineRun, RunForecast, RunProgress, RunState, RunStep, RunStepState,
         StepExtension,
     },
+    run_rules::RunRules,
 };
 
 const MINUTE: i64 = 60_000;
-const DAY_MILLIS: i64 = 24 * 60 * MINUTE;
 
 /// The goal is given in steps of so many milliseconds, and less than that is
 /// not worth mentioning.
 const PRECISION: i64 = 5 * MINUTE;
-
-/// The clocks of two phones are never quite the same.
-const CLOCK_DIFFERENCE: i64 = 5 * MINUTE;
 
 /// Calculates with the plan of the run. Which step it has reached follows from
 /// what was tapped alone, never from a clock: so all devices agree, even if one
@@ -167,9 +164,7 @@ fn read_clock(
     planned: Timestamp,
     now: Timestamp,
 ) -> Timestamp {
-    let earliest = add(run.plan.goal, -DAY_MILLIS);
-    let latest = add(now, CLOCK_DIFFERENCE);
-    if (earliest..=latest).contains(&begun.at) {
+    if RunRules::is_possible_tap(&run.plan, begun.at, now) {
         begun.at
     } else {
         planned
@@ -207,6 +202,9 @@ mod tests {
     use crate::{household::PlanId, run::test_data::*, run_update::RunUpdate};
 
     use RunStepState::{Ahead, Current, Done, LeftOut};
+
+    const DAY_MILLIS: i64 = 24 * 60 * MINUTE;
+    const CLOCK_DIFFERENCE: i64 = 5 * MINUTE;
 
     fn start(run: RoutineRun, number: u8, at: Timestamp) -> RoutineRun {
         RunUpdate::start_step(run, step_id(number), at).unwrap()

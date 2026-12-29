@@ -147,6 +147,7 @@ pub mod routine_draft;
 mod routine_draft_mapping;
 pub mod routine_entries;
 pub mod routine_factory;
+pub mod routine_review;
 pub mod routine_rules;
 pub mod routine_schedule;
 mod routine_spans;

@@ -1097,6 +1097,25 @@ pub struct RoutineRow {
     /// Without this, the routine never reminds. It was damaged or comes from a
     /// newer app.
     pub is_readable: bool,
+    /// What would fit better, going by how it went lately.
+    pub suggestion: Option<SuggestionRow>,
+}
+
+/// A suggestion with the times it leads to, on the clock of the routine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", content = "value")]
+pub enum SuggestionRow {
+    /// A step usually takes so many minutes.
+    LongerStep {
+        /// Hexadecimal.
+        step_id: String,
+        title: String,
+        minutes: u16,
+        /// When it would begin then.
+        starts_at: Time,
+    },
+    /// It usually begins at this time.
+    LaterStart { usual_start: Time, goal_time: Time },
 }
 
 /// The routines that match a filter, and what a new one needs.

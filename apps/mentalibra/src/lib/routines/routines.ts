@@ -2,7 +2,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { t, type Locale } from "../i18n.ts";
 import { weekdayNames } from "../tasks/rhythm.ts";
-import type { PersonName } from "../tasks/tasks.ts";
+import { fieldTime, type PersonName } from "../tasks/tasks.ts";
 
 export type RoutineFilter = "Active" | "Trash";
 
@@ -46,7 +46,21 @@ export type RoutineRow = {
   /** What somebody else made of the steps at the same time. */
   other_steps: StepInput[];
   is_readable: boolean;
+  suggestion: Suggestion | null;
 };
+
+/** What would fit better, going by how it went lately. */
+export type Suggestion =
+  | {
+      kind: "LongerStep";
+      value: {
+        step_id: string;
+        title: string;
+        minutes: number;
+        starts_at: string;
+      };
+    }
+  | { kind: "LaterStart"; value: { usual_start: string; goal_time: string } };
 
 export type RoutinesSummary = {
   filter: RoutineFilter;
@@ -110,6 +124,39 @@ export const deleteRoutine = (routineId: string) =>
 
 export const restoreRoutine = (routineId: string) =>
   invoke<ChangeRoutineOutcome>("restore_routine", { routineId });
+
+/** Nothing is suggested for this routine for four weeks. */
+export const declineSuggestion = (routineId: string) =>
+  invoke<ChangeRoutineOutcome>("decline_suggestion", { routineId });
+
+export function suggestionText(locale: Locale, suggestion: Suggestion): string {
+  if (suggestion.kind === "LongerStep") {
+    const { title, minutes, starts_at } = suggestion.value;
+    return t(locale, "routineLongerStep")
+      .replace("{minutes}", String(minutes))
+      .replace("{start}", () => fieldTime(starts_at))
+      .replace("{title}", () => title);
+  }
+  const { usual_start, goal_time } = suggestion.value;
+  return t(locale, "routineLaterStart")
+    .replace("{start}", () => fieldTime(usual_start))
+    .replace("{goal}", () => fieldTime(goal_time));
+}
+
+/** The routine as suggested. Nothing is saved before somebody has seen it. */
+export function withSuggestion({
+  draft,
+  suggestion,
+}: RoutineRow): RoutineInput {
+  if (!suggestion) return draft;
+  if (suggestion.kind === "LaterStart")
+    return { ...draft, goal_time: suggestion.value.goal_time };
+  const { step_id, minutes } = suggestion.value;
+  const steps = draft.steps.map((step) =>
+    step.step_id === step_id ? { ...step, minutes } : step,
+  );
+  return { ...draft, steps };
+}
 
 /** An empty or odd number becomes one that is refused. */
 export const typedMinutes = (minutes: number | null) =>

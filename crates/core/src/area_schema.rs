@@ -224,6 +224,7 @@ pub(crate) const STEPS: &str = "steps";
 pub(crate) const LEAD_MINUTES: &str = "lead_minutes";
 pub(crate) const HOLDS_BACK: &str = "holds_back";
 pub(crate) const PAUSED_UNTIL: &str = "paused_until";
+pub(crate) const DECLINED_ON: &str = "declined_on";
 
 /// What another calendar says about an event.
 pub(crate) const SERVER_VERSION: &str = "server_version";
