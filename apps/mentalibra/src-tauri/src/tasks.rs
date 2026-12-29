@@ -1,5 +1,7 @@
 //! Commands behind the task page. They only call the interactors.
 
+use jiff::civil::Date;
+use mentalibra_core::season::SeasonChoice;
 use mentalibra_household::{
     dialog::{
         AssignTaskOutcome, AssignmentInput, OccurrenceKey, PostponeTaskOutcome, TaskEditInput,
@@ -109,6 +111,17 @@ pub fn answer_task_offer(
             interactors.tasks.answer_task_offer(&input)
         })
         .map_err(|error| error.to_string())
+}
+
+#[tauri::command(async)]
+pub fn suggest_season_date(
+    app: AppHandle,
+    interactors: State<'_, SharedInteractors>,
+    choice: SeasonChoice,
+) -> Date {
+    interactors.run(&app, |interactors| {
+        interactors.tasks.suggest_season_date(choice)
+    })
 }
 
 #[tauri::command(async)]

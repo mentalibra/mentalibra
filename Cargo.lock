@@ -3451,6 +3451,7 @@ dependencies = [
  "automerge",
  "base64 0.22.1",
  "iroh",
+ "jiff 1.1.1",
  "jni 0.21.1",
  "llama-cpp-2",
  "memory-stats",

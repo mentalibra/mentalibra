@@ -150,6 +150,8 @@ pub mod run_update;
 pub mod scheduled_items;
 mod schema_version_rules;
 mod schema_version_update;
+pub mod season;
+pub mod season_dates;
 pub mod series_plan_document_mapper;
 pub mod series_schedule;
 pub mod series_update;

@@ -251,6 +251,7 @@ pub fn run() {
             tasks::restore_task,
             tasks::show_tasks,
             tasks::postpone_task,
+            tasks::suggest_season_date,
             tasks::withdraw_task_offer,
             today::show_today,
             updates::check_for_updates,

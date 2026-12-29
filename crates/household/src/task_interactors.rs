@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use jiff::civil::Date;
 use mentalibra_core::{
     due_factory::DueFactory,
     hand_over::HandOverStep,
@@ -9,6 +10,8 @@ use mentalibra_core::{
     local_time::LocalTime,
     membership::Membership,
     responsibility::Refusal,
+    season::SeasonChoice,
+    season_dates::SeasonDates,
     task::Task,
     task_completions::TaskCompletions,
     task_draft::{
@@ -318,6 +321,11 @@ impl TaskInteractors {
         })
     }
 
+    /// A day for the form, which can still be changed there.
+    pub fn suggest_season_date(&self, choice: SeasonChoice) -> Date {
+        SeasonDates::suggest(choice, &ClockProvider::read_local_time())
+    }
+
     /// An open task of mine that I would be asked about again.
     fn find_waiting(&self, key: &OccurrenceKey, local_time: &LocalTime) -> Option<TaskOccurrence> {
         let task_id = TaskId::parse(&key.task_id)?;
@@ -393,6 +401,7 @@ mod tests {
     use jiff::civil::{date, time};
     use mentalibra_core::{
         household::Timestamp,
+        season::Season,
         task::{Recurrence, Rhythm, TaskDue},
         task_draft::AssignmentScope,
     };
@@ -438,6 +447,18 @@ mod tests {
             person_ids: Vec::new(),
             due: None,
         }
+    }
+
+    #[test]
+    fn a_season_suggests_a_day_that_is_not_over() {
+        let (_device, _session, interactors) = founded();
+        let before_winter = SeasonChoice {
+            season: Season::Winter,
+            months_before: 2,
+        };
+        let day = interactors.suggest_season_date(before_winter);
+        assert_eq!((day.month(), day.day()), (10, 1));
+        assert!(day >= ClockProvider::read_local_time().today);
     }
 
     #[test]

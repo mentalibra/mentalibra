@@ -15,6 +15,7 @@
   import AssigneeSelect from "./AssigneeSelect.svelte";
   import { firstDate, isPossibleEvery, rhythmText } from "./rhythm.ts";
   import RhythmFields from "./RhythmFields.svelte";
+  import SeasonFields from "./SeasonFields.svelte";
   import {
     createTask,
     editTask,
@@ -69,6 +70,7 @@
   let date = $state(before.due?.date ?? "");
   let time = $state(fieldTime(before.due?.time));
   let rhythm = $state(before.due?.rhythm ?? null);
+  let isForSeason = $state(false);
   /** Empty if it belongs to none. */
   let responsibilityId = $state(before.responsibility_id ?? "");
   /** What was chosen before the last change. */
@@ -173,6 +175,12 @@
     formerId = responsibilityId;
   }
 
+  /** A season comes every year, unless it was already said how often. */
+  function planForSeason(suggested: string) {
+    date = suggested;
+    rhythm ??= { every: 1, unit: "Years", weekdays: [] };
+  }
+
   async function save() {
     if (busy) return;
     busy = true;
@@ -243,6 +251,13 @@
       <Field label={t(locale, "taskTime")} bind:value={time} type="time" />
     {/if}
   </div>
+  {#if isForSeason}
+    <SeasonFields onsuggest={planForSeason} />
+  {:else}
+    <button type="button" class="quiet" onclick={() => (isForSeason = true)}>
+      {t(locale, "seasonOpen")}
+    </button>
+  {/if}
   {#if date}
     <RhythmFields {date} bind:value={rhythm} />
     {#if rhythmHint}
