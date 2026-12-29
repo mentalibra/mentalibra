@@ -32,7 +32,8 @@ impl ReceivedAreaRules {
         if SchemaVersionRules::is_newer(&merged.document) {
             return Err(ReceivedAreaProblem::NewerApp);
         }
-        // The own version is readable, and only these values decide that.
+        // The own version is readable, and only these values decide that. So
+        // whatever is accepted here can be opened again, also elsewhere.
         if SchemaVersionRules::may_follow(&own.document, &merged.document)
             && fixed_writes_in(&own.document) == fixed_writes_in(&merged.document)
         {

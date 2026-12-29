@@ -4,9 +4,8 @@
 use automerge::{AutoCommit, ObjId, ROOT, ScalarValue};
 
 use crate::{
-    area_schema::{SCHEMA, SCHEMA_VERSION},
+    area_schema::{AREA_ID, SCHEMA, SCHEMA_VERSION},
     document_fields::values,
-    household_document_mapper::is_background,
 };
 
 /// Checks the version in an area, whoever wrote it.
@@ -14,8 +13,9 @@ use crate::{
 /// A new area begins with 0. Every device may raise it, also at the same time.
 /// Nobody may write 0 again: whoever has heard of the higher version would
 /// turn that down and the others would not, and they could never sync again.
-/// Only a background area can have several 0, because every device of its
-/// person creates it.
+/// So a 0 counts only together with the identifier of the area, which came
+/// with the same change. Everybody can see that in the area alone, also
+/// somebody who joins or restores a backup.
 #[derive(Debug)]
 pub struct SchemaVersionRules;
 
@@ -23,11 +23,11 @@ impl SchemaVersionRules {
     /// Whether this app can read the area.
     pub fn is_known(document: &AutoCommit) -> bool {
         let writes = list_writes(document);
-        let is_first = writes.len() == 1 || is_background(document);
         !writes.is_empty()
-            && writes.iter().all(|(version, _)| match version {
-                Some(0) => is_first,
-                version => is_raised(*version),
+            && writes.iter().all(|(version, write)| match version {
+                Some(0) => is_from_the_beginning(document, write),
+                Some(version) => (1..=SCHEMA_VERSION).contains(version),
+                None => false,
             })
     }
 
@@ -38,18 +38,15 @@ impl SchemaVersionRules {
 
     /// Whether the version may be the one of `own` after a merge.
     pub fn may_follow(own: &AutoCommit, merged: &AutoCommit) -> bool {
-        let own_writes = list_writes(own);
-        let is_background = is_background(own);
-        find_highest(merged) >= find_highest(own)
-            && list_writes(merged).iter().all(|write| match write.0 {
-                Some(0) => is_background || own_writes.contains(write),
-                version => is_raised(version),
-            })
+        Self::is_known(merged) && find_highest(merged) >= find_highest(own)
     }
 }
 
-fn is_raised(version: Option<i64>) -> bool {
-    version.is_some_and(|version| (1..=SCHEMA_VERSION).contains(&version))
+/// Every device of a person creates the background area, so there can be
+/// several beginnings. Elsewhere nobody can write the identifier again.
+fn is_from_the_beginning(document: &AutoCommit, write: &ObjId) -> bool {
+    let change = document.hash_for_opid(write);
+    values(document, &ROOT, AREA_ID).any(|(_, id)| document.hash_for_opid(&id) == change)
 }
 
 /// `None` if there is no version at all.
@@ -90,6 +87,7 @@ mod tests {
         document
     }
 
+    /// What another device makes of it.
     fn write(document: &mut AutoCommit, version: impl Into<ScalarValue>) -> AutoCommit {
         let mut written = document.fork();
         // Automerge leaves out a write that changes nothing.
@@ -117,7 +115,6 @@ mod tests {
     fn what_this_app_does_not_know_is_not_read() {
         for (version, is_known, is_newer) in [
             (ScalarValue::from(-1), false, false),
-            (0.into(), true, false),
             (1.into(), true, false),
             (SCHEMA_VERSION.into(), true, false),
             ((SCHEMA_VERSION + 1).into(), false, true),
@@ -174,7 +171,10 @@ mod tests {
                 assert!(!SchemaVersionRules::may_follow(own, merged));
             }
         }
-        assert!(!SchemaVersionRules::is_known(&beside));
+        // Also for somebody who has nothing to compare it with.
+        for area in [&lowered, &beside, &again] {
+            assert!(!SchemaVersionRules::is_known(area));
+        }
         assert!(!SchemaVersionRules::may_follow(&raised, &start));
     }
 
@@ -190,5 +190,8 @@ mod tests {
             assert!(SchemaVersionRules::may_follow(&two, area));
         }
         assert!(!SchemaVersionRules::may_follow(&raised, &merged));
+        // Once it is there, nobody can begin again.
+        let again = merge(&mut write(&mut one, 0), &mut two);
+        assert!(!SchemaVersionRules::is_known(&again));
     }
 }
