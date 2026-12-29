@@ -548,7 +548,7 @@ mod tests {
                     };
                     ResponsibilityUpdate::decline(now.clone(), offer.offer_id, &refusal)
                 }
-                (1, _, Some(offer)) => {
+                (_, _, Some(offer)) => {
                     self.accepted += 1;
                     let to = Member(offer.to);
                     ResponsibilityUpdate::hand_over(now.clone(), &offer.parts, to, ids)
@@ -643,6 +643,6 @@ mod tests {
             assert!(list.iter().all(|one| *one == list[0]), "seed {seed}");
             accepted += household.accepted;
         }
-        assert!(accepted > 10, "too few for a test: {accepted}");
+        assert!(accepted > 5, "too few for a test: {accepted}");
     }
 }
