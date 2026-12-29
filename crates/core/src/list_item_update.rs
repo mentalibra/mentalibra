@@ -255,4 +255,17 @@ mod tests {
         assert_eq!(undo(foreign), []);
         assert_eq!(undo(first()).len(), 1);
     }
+
+    #[test]
+    fn whatever_somebody_does_ends_the_reset() {
+        let (items, _) = ListItemUpdate::reset(packed(), RESET);
+        let item = || items[0].clone();
+        for touched in [
+            ListItemUpdate::check_off(item(), ALEX, &at(9)),
+            ListItemUpdate::uncheck(item()),
+            ListItemUpdate::move_to_task(item(), &at(9)),
+        ] {
+            assert_eq!(touched.reset_id, None);
+        }
+    }
 }
