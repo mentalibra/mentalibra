@@ -56,6 +56,11 @@
 //!                lead_minutes, holds_back, paused_until, created_at,
 //!                trashed_at, symbol }
 //!                The steps are always replaced as a whole
+//!   responsibility:<id>
+//!              { title, persons { <id>: true }, owners (JSON), offer (JSON),
+//!                knowledge (a text in which several can write at once),
+//!                follow_up_days, created_at, trashed_at }
+//!                Needs version 1
 //!   event_symbol:<event id>
 //!              the name of the picture of a shared event
 //!   run:<routine id>:<day>:<field>
@@ -102,7 +107,7 @@
 use crate::{
     household::{
         BusyId, DeviceId, EventId, FeedId, InboxEntryId, ItemId, JobId, ListId, MemberId,
-        RoutineId, TaskId,
+        ResponsibilityId, RoutineId, TaskId,
     },
     run::RunKey,
 };
@@ -234,6 +239,11 @@ pub(crate) const TASK: &str = "task:";
 pub(crate) const EVENT_SYMBOL: &str = "event_symbol:";
 pub(crate) const SYMBOL: &str = "symbol";
 pub(crate) const ROUTINE: &str = "routine:";
+pub(crate) const RESPONSIBILITY: &str = "responsibility:";
+pub(crate) const OWNERS: &str = "owners";
+pub(crate) const OFFER: &str = "offer";
+pub(crate) const KNOWLEDGE: &str = "knowledge";
+pub(crate) const FOLLOW_UP_DAYS: &str = "follow_up_days";
 /// Starts the keys of what happened with a routine.
 pub(crate) const RUN: &str = "run:";
 /// Starts the key of a cared-for person.
@@ -254,6 +264,11 @@ pub(crate) const SHEET_SEAL: &str = "sheet_seal:";
 /// Where the task is, at the root of its area.
 pub(crate) fn task_key(task_id: TaskId) -> String {
     format!("{TASK}{task_id}")
+}
+
+/// Where the responsibility is, at the root of the family area.
+pub(crate) fn responsibility_key(responsibility_id: ResponsibilityId) -> String {
+    format!("{RESPONSIBILITY}{responsibility_id}")
 }
 
 /// Where the routine is, at the root of the family area.

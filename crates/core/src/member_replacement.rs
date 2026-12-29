@@ -91,6 +91,8 @@ impl Renaming<'_> {
             self.replace_in_task(key);
         } else if key.starts_with(schema::ROUTINE) {
             self.replace_in_routine(key);
+        } else if key.starts_with(schema::RESPONSIBILITY) {
+            self.replace_in_responsibility(key);
         } else if key.starts_with(schema::LIST_ITEM)
             && let Some(item) = child(self.document, &ROOT, key)
         {
@@ -121,6 +123,25 @@ impl Renaming<'_> {
         for persons in [schema::MEMBERS, schema::PERSONS] {
             if let Some(persons) = child(self.document, &routine, persons) {
                 self.replace_key(&persons, "");
+            }
+        }
+    }
+
+    /// Whoever owns a part or an offer is named inside a text there.
+    fn replace_in_responsibility(&mut self, key: &str) {
+        let Some(entry) = child(self.document, &ROOT, key) else {
+            return;
+        };
+        if let Some(persons) = child(self.document, &entry, schema::PERSONS) {
+            self.replace_key(&persons, "");
+        }
+        for key in [schema::OWNERS, schema::OFFER] {
+            if let Some(value) = text(self.document, &entry, key) {
+                // Drawn identifiers in quotes never stand for anything else.
+                let [former, new] = [&self.former, &self.new].map(|id| format!("\"{id}\""));
+                if value.contains(&former) {
+                    put(self.document, &entry, key, value.replace(&former, &new));
+                }
             }
         }
     }
@@ -176,6 +197,11 @@ mod tests {
         person_document_mapper::PersonDocumentMapper,
         reminder::{ReminderPreferences, USUAL_PREFERENCES},
         reminder_document_mapper::ReminderDocumentMapper,
+        responsibility::{
+            PartOwner, Responsibility, ResponsibilityOffer,
+            test_data::{offer, owners, shoes},
+        },
+        responsibility_document_mapper::ResponsibilityDocumentMapper,
         routine::{
             Routine,
             test_data::{evening, step},
@@ -256,6 +282,22 @@ mod tests {
         }
     }
 
+    fn responsibility(by: MemberId) -> Responsibility {
+        Responsibility {
+            title: format!("Remember {}", former()),
+            person_ids: BTreeSet::from([by, PARTNER]),
+            owners: owners(9, PartOwner::Member(by), PartOwner::Member(PARTNER)),
+            offer: Some(ResponsibilityOffer {
+                from: Some(PARTNER),
+                to: by,
+                proposed_by: by,
+                note: format!("\"{}\"", former()),
+                ..offer(5)
+            }),
+            ..shoes()
+        }
+    }
+
     fn block(number: u8, by: MemberId) -> BusyBlock {
         BusyBlock {
             busy_id: BusyId::from_bytes([number; 16]),
@@ -289,6 +331,7 @@ mod tests {
         let area = EventDocumentMapper::write(area, &event(by));
         let area = FeedDocumentMapper::write(area, &calendar(by));
         let area = RoutineDocumentMapper::write(area, &routine(by));
+        let area = ResponsibilityDocumentMapper::write(area, &responsibility(by));
         let area = BusyBlockDocumentMapper::write(area, &block(31, by));
         BusyBlockDocumentMapper::write(area, &block(32, PARTNER))
     }
@@ -346,6 +389,10 @@ mod tests {
         );
         assert_eq!(RoutineDocumentMapper::list(&area), [routine(NEW)]);
         assert_eq!(
+            ResponsibilityDocumentMapper::list(&area),
+            [responsibility(NEW)]
+        );
+        assert_eq!(
             BusyBlockDocumentMapper::list(&area),
             [block(31, NEW), block(32, PARTNER)]
         );
@@ -353,7 +400,7 @@ mod tests {
 
     /// Turns red once a new field names a person and is missing here.
     #[test]
-    fn the_former_identifier_is_left_only_in_titles() {
+    fn the_former_identifier_is_left_only_in_what_somebody_typed() {
         let mut area = full_family(former(), "Alex");
         let content = |area: &AreaDocument| {
             let content = area.document.hydrate(&ROOT, None).unwrap();
@@ -362,7 +409,8 @@ mod tests {
         let former = former().to_string();
         assert!(content(&area).matches(&former).count() > 9);
         area = replaced(area);
-        assert_eq!(content(&area).matches(&former).count(), 1);
+        // Two titles and a note.
+        assert_eq!(content(&area).matches(&former).count(), 3);
         assert!(content(&area).contains(&format!("Remember {former}")));
     }
 

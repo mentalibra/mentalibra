@@ -51,7 +51,10 @@ fn add_entry(hasher: &mut Sha256, document: &AutoCommit, map: &ObjId, key: &str)
                 add_entry(hasher, document, &id, &key);
             }
         }
-        // The app writes nothing but maps and single values.
+        Value::Object(ObjType::Text) => {
+            add_text(hasher, &document.text(&id).unwrap_or_default());
+        }
+        // The app writes nothing else.
         Value::Object(other) => add_text(hasher, &format!("{other:?}")),
         Value::Scalar(value) => add_text(hasher, &format!("{value:?}")),
     }
@@ -70,6 +73,7 @@ mod tests {
     use super::*;
     use crate::{
         backup_status_entries::BackupStatusEntries,
+        document_fields::update_long_text,
         document_fields::{delete, map_in, put},
         household::{DeviceId, Member, MemberId},
         household_document_mapper::{HouseholdDocumentMapper, test_data::founding_documents},
@@ -98,6 +102,17 @@ mod tests {
         assert_ne!(with_robin, AreaFingerprint::calculate(&area));
         let area = HouseholdDocumentMapper::remove_member(area, member.member_id);
         assert_eq!(before, AreaFingerprint::calculate(&area));
+    }
+
+    #[test]
+    fn a_change_in_a_long_text_counts() {
+        let with_text = |text| {
+            let mut area = family();
+            update_long_text(&mut area.document, &ROOT, "text", text);
+            AreaFingerprint::calculate(&area)
+        };
+        assert_eq!(with_text("Size 31"), with_text("Size 31"));
+        assert_ne!(with_text("Size 31"), with_text("Size 32"));
     }
 
     #[test]

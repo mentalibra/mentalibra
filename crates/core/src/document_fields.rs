@@ -1,10 +1,12 @@
 //! Reads and writes single values of an area document.
 
+use std::collections::BTreeSet;
+
 use automerge::{
     AutoCommit, ObjId, ObjType, ROOT, ReadDoc, ScalarValue, Value, transaction::Transactable,
 };
 
-use crate::household::AreaDocument;
+use crate::household::{AreaDocument, MemberId};
 
 // Writing: only ever to maps found or created here, which Automerge accepts.
 
@@ -24,6 +26,18 @@ pub(crate) fn delete(document: &mut AutoCommit, map: &ObjId, key: &str) {
     document.delete(map, key).expect("a map loses any key");
 }
 
+pub(crate) fn put_or_delete(
+    document: &mut AutoCommit,
+    entry: &ObjId,
+    key: &str,
+    value: Option<impl Into<ScalarValue>>,
+) {
+    match value {
+        Some(value) => put(document, entry, key, value),
+        None => delete(document, entry, key),
+    }
+}
+
 /// The map under `key`, created if it is missing.
 pub(crate) fn map_in(document: &mut AutoCommit, parent: &ObjId, key: &str) -> ObjId {
     child(document, parent, key).unwrap_or_else(|| new_map(document, parent, key))
@@ -34,6 +48,43 @@ pub(crate) fn new_map(document: &mut AutoCommit, parent: &ObjId, key: &str) -> O
     document
         .put_object(parent, key, ObjType::Map)
         .expect("a map takes any object")
+}
+
+/// Writes which persons belong to something, each on their own.
+pub(crate) fn write_ids(
+    document: &mut AutoCommit,
+    entry: &ObjId,
+    key: &str,
+    ids: &BTreeSet<MemberId>,
+) {
+    let stored = ids_in(document, entry, key);
+    if stored == *ids {
+        return;
+    }
+    let map = map_in(document, entry, key);
+    for removed in stored.difference(ids) {
+        delete(document, &map, &removed.to_string());
+    }
+    for added in ids.difference(&stored) {
+        put(document, &map, &added.to_string(), true);
+    }
+}
+
+/// An empty text under `key` in which several devices can write at once.
+pub(crate) fn new_long_text(document: &mut AutoCommit, parent: &ObjId, key: &str) -> ObjId {
+    document
+        .put_object(parent, key, ObjType::Text)
+        .expect("a map takes any object")
+}
+
+/// Changes only the places in which the text differs, so that what somebody
+/// else adds at the same time is kept.
+pub(crate) fn update_long_text(document: &mut AutoCommit, map: &ObjId, key: &str, text: &str) {
+    let id =
+        find_long_text(document, map, key).unwrap_or_else(|| new_long_text(document, map, key));
+    document
+        .update_text(&id, text)
+        .expect("a text takes any other");
 }
 
 /// Copies a map with everything in it, also what this app does not know, to
@@ -69,6 +120,26 @@ pub(crate) fn values<'a>(
 
 pub(crate) fn text(document: &AutoCommit, map: &ObjId, key: &str) -> Option<String> {
     scalar(document, map, key)?.into_string().ok()
+}
+
+pub(crate) fn long_text(document: &AutoCommit, map: &ObjId, key: &str) -> Option<String> {
+    document.text(find_long_text(document, map, key)?).ok()
+}
+
+fn find_long_text(document: &AutoCommit, map: &ObjId, key: &str) -> Option<ObjId> {
+    let (value, id) = document.get(map, key).ok()??;
+    (value.to_objtype() == Some(ObjType::Text)).then_some(id)
+}
+
+pub(crate) fn ids_in(document: &AutoCommit, entry: &ObjId, key: &str) -> BTreeSet<MemberId> {
+    let Some(map) = child(document, entry, key) else {
+        return BTreeSet::new();
+    };
+    document
+        .keys(&map)
+        .filter(|id| scalar(document, &map, id) == Some(true.into()))
+        .filter_map(|id| MemberId::parse(&id))
+        .collect()
 }
 
 pub(crate) fn number(document: &AutoCommit, map: &ObjId, key: &str) -> Option<i64> {
