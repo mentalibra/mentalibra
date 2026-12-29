@@ -6,9 +6,11 @@ use crate::{
     run::{RoutineDay, RunState},
 };
 
+const MINUTE: i64 = 60_000;
+
 /// If nobody says that a routine is over, it holds nothing back for longer
 /// than this after its goal.
-const LONGEST_DELAY: i64 = 2 * 60 * 60_000;
+const LONGEST_DELAY: i64 = 2 * 60 * MINUTE;
 
 /// Finds the times of the routines that hold reminders back.
 #[derive(Debug)]
@@ -37,7 +39,14 @@ fn find_span(day: &RoutineDay, now: Timestamp) -> Option<TimeSpan> {
     let progress = &day.progress;
     // Beginning late does not let go what is held back since the planned time.
     let begins = progress.steps.first()?.begins;
-    let begins = begins.min(day.planned.steps.first()?.begins);
+    // The goal and the steps are those of the run: the routine may have
+    // another time by now.
+    let steps = progress.steps.iter();
+    let minutes: i64 = steps.map(|step| i64::from(step.step.minutes)).sum();
+    let planned = Timestamp {
+        unix_millis: progress.goal.unix_millis.saturating_sub(minutes * MINUTE),
+    };
+    let begins = begins.min(planned);
     let latest = Timestamp {
         unix_millis: progress.goal.unix_millis.saturating_add(LONGEST_DELAY),
     };
@@ -113,6 +122,16 @@ mod tests {
             let run = start(planned(), step_id(1), at);
             assert_eq!(list(&run, clock(18, 0)), [expected]);
         }
+    }
+
+    #[test]
+    fn a_run_with_another_goal_lasts_no_longer() {
+        let mut run = planned();
+        run.plan.goal = clock(23, 30);
+        assert_eq!(
+            list(&run, clock(18, 0)),
+            [span(clock(20, 50), clock(23, 30))]
+        );
     }
 
     #[test]

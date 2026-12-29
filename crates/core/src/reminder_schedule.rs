@@ -5,13 +5,14 @@ use jiff::civil::{Date, DateTime};
 use crate::{
     household::Timestamp,
     local_time::LocalTime,
-    morning_summary::MorningSummary,
+    morning_summary::{MorningSummary, SummaryItem},
     planned_reminders::{PlannedReminder, PlannedReminders},
     reminder::{
-        NotificationChannel, ReminderBundle, ReminderItem, ReminderItemKind, ReminderKey,
-        ReminderSources, ReminderSubject, TimeSpan,
+        HeldReminder, NotificationChannel, ReminderBundle, ReminderItem, ReminderItemKind,
+        ReminderKey, ReminderSources, ReminderSubject, TimeSpan,
     },
     reminder_history::ReminderHistory,
+    reminder_text::MOST_LINES,
     reminder_time::ReminderTime,
     routine_spans::RoutineSpans,
     time_zone_conversion::TimeZoneConversion,
@@ -60,14 +61,14 @@ impl ReminderSchedule {
 
     /// What waits for the end of a routine, or of the quiet hours after this
     /// device has missed it. To be kept before the alarm is set.
-    pub fn list_held(sources: &ReminderSources, local_time: &LocalTime) -> Vec<ReminderKey> {
+    pub fn list_held(sources: &ReminderSources, local_time: &LocalTime) -> Vec<HeldReminder> {
         if sources.device.is_silent {
             return Vec::new();
         }
         let schedule = Schedule::new(sources, local_time);
         let planned = schedule.planned.iter();
         let held = planned.filter(|planned| schedule.is_held(planned));
-        held.map(|planned| planned.key).collect()
+        held.map(|planned| schedule.create_held(planned)).collect()
     }
 
     /// What is to be shown now, all at once however long this device was off:
@@ -123,6 +124,7 @@ impl<'a> Schedule<'a> {
         let time = ReminderTime {
             preferences: &sources.preferences,
             spans: &spans,
+            held: &device.held,
             local_time,
         };
         let planned = PlannedReminders::list(sources, local_time).into_iter();
@@ -149,8 +151,20 @@ impl<'a> Schedule<'a> {
         if summary.is_none() && !self.planned.iter().any(|planned| self.is_due(planned)) {
             return Vec::new();
         }
+        let today = self.local_time.today;
+        let items = summary.map(|_| MorningSummary::list(self.sources, today, self.local_time));
+        let items = items.unwrap_or_default();
+        let named = list_named(&items);
+        // There is no room for it in the summary, so it comes at its own time.
+        let is_left_out = |planned: &&PlannedReminder| {
+            let subject = planned.key.subject;
+            let is_entry = matches!(subject, ReminderSubject::Entry(_));
+            let is_unnamed = is_entry && !named.contains(&subject);
+            summary.is_some() && is_unnamed && self.is_in_summary(planned) && !self.is_due(planned)
+        };
         let coming = self.planned.iter();
-        let mut coming: Vec<_> = coming.filter(|planned| self.comes_now(planned)).collect();
+        let coming = coming.filter(|planned| self.comes_now(planned));
+        let mut coming: Vec<_> = coming.filter(|planned| !is_left_out(planned)).collect();
         coming.sort_by_key(|planned| (planned.key.begins, planned.at));
         let (summed_up, others): (Vec<_>, Vec<_>) = coming
             .into_iter()
@@ -168,11 +182,11 @@ impl<'a> Schedule<'a> {
         let summary = summary.map(|at| ReminderBundle {
             at,
             channel: NotificationChannel::MorningSummary,
-            items: MorningSummary::list(self.sources, self.local_time.today, self.local_time),
+            items: items.into_iter().map(|summed_up| summed_up.item).collect(),
             keys: summed_up
                 .iter()
                 .map(|planned| planned.key)
-                .chain([create_summary_key(self.local_time.today)])
+                .chain([create_summary_key(today)])
                 .collect(),
         });
         summary.into_iter().chain(reminders).collect()
@@ -195,7 +209,7 @@ impl<'a> Schedule<'a> {
         if is_recent(planned.at, self.local_time) {
             planned.at.max(self.local_time.now)
         } else {
-            self.create_time().find_catch_up(planned)
+            self.create_time().find_catch_up(planned).at
         }
     }
 
@@ -205,9 +219,29 @@ impl<'a> Schedule<'a> {
 
     /// Whoever has refused what was held back may see it later.
     fn is_held(&self, planned: &PlannedReminder) -> bool {
-        let was_held = self.sources.device.held.contains(&planned.key);
+        let was_held = self.find_held(planned).is_some();
         let has_waited = planned.at <= self.local_time.now;
-        planned.is_held || (has_waited && (was_held || !self.is_due(planned)))
+        planned.held_since.is_some() || (has_waited && (was_held || !self.is_due(planned)))
+    }
+
+    /// What is due and still not shown keeps its time, so that it is given up
+    /// at some point.
+    fn create_held(&self, planned: &PlannedReminder) -> HeldReminder {
+        let held = self.find_held(planned);
+        let since = planned.held_since;
+        let since = since.or_else(|| self.create_time().find_catch_up(planned).held_since);
+        let at = self.find_time(planned);
+        let was_until = held.filter(|_| self.is_due(planned)).map(|held| held.until);
+        HeldReminder {
+            key: planned.key,
+            since: since.or(held.and_then(|held| held.since)),
+            until: was_until.map_or(at, |until| until.min(at)),
+        }
+    }
+
+    fn find_held(&self, planned: &PlannedReminder) -> Option<&HeldReminder> {
+        let mut held = self.sources.device.held.iter();
+        held.find(|held| held.key == planned.key)
     }
 
     fn find_missed_summary_time(&self) -> Option<Timestamp> {
@@ -223,6 +257,7 @@ impl<'a> Schedule<'a> {
         ReminderTime {
             preferences: &self.sources.preferences,
             spans: &self.spans,
+            held: &self.sources.device.held,
             local_time: self.local_time,
         }
     }
@@ -267,6 +302,15 @@ impl<'a> Schedule<'a> {
     fn convert(&self, at: Timestamp) -> DateTime {
         TimeZoneConversion::to_datetime(at, &self.local_time.time_zone).unwrap_or(DateTime::MAX)
     }
+}
+
+/// What the summary says by name. The rest is only counted.
+fn list_named(items: &[SummaryItem]) -> Vec<ReminderSubject> {
+    let named = items
+        .iter()
+        .filter(|summed_up| summed_up.item.title.is_some());
+    let named = named.map(|summed_up| summed_up.subject);
+    named.take(MOST_LINES).collect()
 }
 
 /// When the summary of that day comes, unless it was there already.
@@ -1182,6 +1226,55 @@ mod tests {
     }
 
     #[test]
+    fn what_waits_outlives_whatever_else_is_shown() {
+        let yesterday = TODAY.yesterday().unwrap();
+        let now = local(TODAY, 18, 0);
+        let mut sources = with_routines(nothing(), &[whole_evening(now.now, |run| run)]);
+        sources.device = ReminderHistory::begin(moment(yesterday, 8, 0));
+        sources.occurrences = vec![task("Missed", yesterday, at(9, 0))];
+        plan(&mut sources, &now);
+        remember(&mut sources, &now);
+        plan(&mut sources, &now);
+        let over = local(TODAY, 20, 0);
+        assert_eq!(next(&sources, &now), Some(over.now));
+        assert_eq!(due(&sources, &over), reminders(&["Missed"]));
+    }
+
+    #[test]
+    fn a_routine_that_is_gone_does_not_start_the_wait_again() {
+        let now = local(TODAY, 18, 0);
+        let mut sources = with_routines(nothing(), &[whole_evening(now.now, |run| run)]);
+        sources.occurrences = vec![task("Missed", TODAY, at(12, 0))];
+        plan(&mut sources, &now);
+        assert_eq!(sources.device.held[0].since, Some(moment(TODAY, 17, 20)));
+        // Another one takes its place.
+        let mut other = whole_evening(now.now, |run| run);
+        other.planned.steps[0].begins = moment(TODAY, 19, 50);
+        let span = [moment(TODAY, 19, 50), moment(TOMORROW, 0, 0)];
+        other.progress.steps.truncate(1);
+        other.progress.steps[0].begins = span[0];
+        other.progress.steps[0].step.minutes = 250;
+        other.progress.goal = span[1];
+        other.progress.hold_until = span[1];
+        sources.routines = vec![other];
+        let now = local(TODAY, 20, 0);
+        plan(&mut sources, &now);
+        assert_eq!(sources.device.held[0].until, moment(TODAY, 21, 20));
+    }
+
+    #[test]
+    fn the_summary_leaves_what_it_does_not_name_for_its_own_time() {
+        let mut sources = usual();
+        let early = (0..MOST_LINES).map(|number| task(&format!("Early {number}"), TODAY, at(6, 0)));
+        sources.occurrences = early.collect();
+        sources.occurrences.push(task("Bus", TODAY, at(7, 5)));
+        sources.device.private_times = vec![private_time(TODAY, Some(moment(TODAY, 7, 5)), false)];
+        let end = moment(TODAY, 8, 0);
+        let expected = ["01-05 07:00 MorningSummary 7", "01-05 07:05 Reminders 1"];
+        assert_eq!(play(sources, &local(TODAY, 6, 30), end), expected);
+    }
+
+    #[test]
     fn only_what_waits_is_held() {
         let mut sources = nothing();
         sources.occurrences = vec![
@@ -1196,8 +1289,20 @@ mod tests {
             let mut planned = planned.filter(|planned| planned.title.as_deref() == Some(title));
             planned.next().unwrap().key
         };
-        sources.device.held = vec![key(&sources, "Due"), key(&sources, "Later")];
-        let expected = [key(&sources, "Due")];
+        let known = sources.clone();
+        let held = |title, until| HeldReminder {
+            key: key(&known, title),
+            since: Some(moment(TODAY, 9, 0)),
+            until,
+        };
+        let (earlier, later) = (moment(TODAY, 12, 30), moment(TODAY, 18, 0));
+        let expected = [held("Due", earlier)];
+        let known_later = [held("Due", later)];
+        sources.device.held = vec![expected[0], held("Later", later)];
+        assert_eq!(ReminderSchedule::list_held(&sources, &now), expected);
+        // It is due earlier than was known.
+        sources.device.held = known_later.to_vec();
+        let expected = [held("Due", now.now)];
         assert_eq!(ReminderSchedule::list_held(&sources, &now), expected);
         sources.device.is_silent = true;
         assert_eq!(ReminderSchedule::list_held(&sources, &now), []);
@@ -1354,6 +1459,7 @@ mod tests {
         mut sources: ReminderSources,
         evenings: &[Evening],
         start: Timestamp,
+        delay: i64,
     ) -> Vec<(ReminderKey, Timestamp)> {
         let taps = evenings.iter().flat_map(|evening| &evening.taps);
         let heard: Vec<_> = taps.map(|tap| tap.heard_at).collect();
@@ -1376,7 +1482,8 @@ mod tests {
             let alarm = next(&sources, &local_time).unwrap();
             assert!(alarm > now, "the alarm rings in vain");
             let taps = heard.iter().copied().filter(|at| *at > now);
-            now = taps.chain([alarm]).min().unwrap();
+            // The phone may let the alarm ring late.
+            now = taps.chain([add(alarm, delay)]).min().unwrap();
             if now > end {
                 return shown;
             }
@@ -1415,18 +1522,24 @@ mod tests {
             let quiet = (quiet.total(jiff::Unit::Minute).unwrap() as i64).rem_euclid(24 * 60);
 
             let expected = PlannedReminders::list(&sources, &local(TODAY, 0, 0));
-            let shown = watch(sources, &evenings, start);
+            let delay = if seed % 4 > 1 {
+                dice.roll(15) * MINUTE
+            } else {
+                0
+            };
+            let shown = watch(sources, &evenings, start, delay);
             for planned in expected {
                 let times = shown.iter().filter(|(key, _)| *key == planned.key);
                 let times: Vec<_> = times.map(|(_, at)| *at).collect();
                 assert_eq!(times.len(), 1, "seed {seed}: {planned:?} {times:?}");
                 let late = (times[0].unix_millis - planned.at.unix_millis) / MINUTE;
                 let is_event = planned.kind == ReminderItemKind::Event;
-                assert!(!is_event || times[0] <= planned.key.begins, "seed {seed}");
                 assert!(
-                    is_heard_late || late <= 4 * 60 + quiet,
-                    "seed {seed}: {late}"
+                    !is_event || times[0] <= add(planned.key.begins, delay),
+                    "seed {seed}"
                 );
+                let longest = 4 * 60 + quiet + delay / MINUTE;
+                assert!(late <= longest, "seed {seed}: {late}");
             }
         }
     }

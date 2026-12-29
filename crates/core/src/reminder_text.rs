@@ -5,7 +5,7 @@ use std::{fmt::Display, sync::LazyLock};
 use serde::Deserialize;
 
 use crate::{
-    household::RoutineId,
+    household::{RoutineId, TaskId},
     reminder::{
         NotificationChannel, NotificationContent, ReminderBundle, ReminderItem, ReminderItemKind,
         ReminderSubject,
@@ -13,7 +13,7 @@ use crate::{
 };
 
 /// More lines do not fit into a notification.
-const MOST_LINES: usize = 5;
+pub(crate) const MOST_LINES: usize = 5;
 
 /// Most characters of a title. Another device can write a longer one.
 const MOST_CHARS: usize = 100;
@@ -96,7 +96,8 @@ impl ReminderText {
 /// the same time do not.
 fn create_tag(bundle: &ReminderBundle) -> String {
     let at = bundle.at.unix_millis;
-    let subject = bundle.keys.first().map(|key| (key.subject, key.begins));
+    let first = bundle.keys.first();
+    let subject = first.map(|key| (key.subject, key.begins));
     if let Some((
         ReminderSubject::RoutineStart(routine_id) | ReminderSubject::BreakEnd(routine_id),
         begins,
@@ -106,7 +107,18 @@ fn create_tag(bundle: &ReminderBundle) -> String {
         return format!("routine:{routine_id}:{}", begins.unix_millis);
     }
     match bundle.channel {
-        NotificationChannel::Reminders => format!("reminders:{at}"),
+        // When it comes may change until it is known to be shown.
+        NotificationChannel::Reminders => match first.map(|key| (key.begins, key.subject)) {
+            Some((begins, ReminderSubject::Entry(id))) => {
+                format!(
+                    "reminders:{}:{}",
+                    begins.unix_millis,
+                    TaskId::from_bytes(id)
+                )
+            }
+            Some((begins, _)) => format!("reminders:{}", begins.unix_millis),
+            None => format!("reminders:{at}"),
+        },
         _ => format!("summary:{at}"),
     }
 }
@@ -524,6 +536,15 @@ mod tests {
         assert_eq!(routine(1, 9), format!("routine:{}:9", "01".repeat(16)));
         assert_ne!(routine(1, 9), routine(2, 9));
         assert_ne!(routine(1, 9), routine(1, 10));
+        // It is the same one whenever it comes.
+        let remind = |subject| {
+            let begins = Timestamp { unix_millis: 7 };
+            let key = ReminderKey { begins, subject };
+            tag(NotificationChannel::Reminders, Some(key))
+        };
+        let expected = format!("reminders:7:{}", "01".repeat(16));
+        assert_eq!(remind(ReminderSubject::Entry([1; 16])), expected);
+        assert_eq!(remind(ReminderSubject::PrivateTask), "reminders:7");
         assert_eq!(tag(NotificationChannel::Reminders, None), "reminders:5");
         assert_eq!(tag(NotificationChannel::MorningSummary, None), "summary:5");
         let content = ReminderText::compose_test("en");

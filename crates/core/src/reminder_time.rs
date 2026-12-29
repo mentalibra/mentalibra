@@ -7,7 +7,7 @@ use crate::{
     local_time::LocalTime,
     planned_reminders::{PlannedReminder, to_timestamp},
     quiet_hours::QuietHours,
-    reminder::{ReminderItemKind, ReminderPreferences, TimeSpan},
+    reminder::{HeldReminder, ReminderItemKind, ReminderPreferences, TimeSpan},
     time_zone_conversion::TimeZoneConversion,
 };
 
@@ -27,7 +27,17 @@ pub(crate) struct ReminderTime<'a> {
     pub preferences: &'a ReminderPreferences,
     /// In order and without overlaps.
     pub spans: &'a [TimeSpan],
+    /// What waited already when this device looked last.
+    pub held: &'a [HeldReminder],
     pub local_time: &'a LocalTime,
+}
+
+/// When a reminder comes that was missed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CatchUp {
+    pub at: Timestamp,
+    /// Since when a routine holds it back, if one does.
+    pub held_since: Option<Timestamp>,
 }
 
 impl ReminderTime<'_> {
@@ -36,24 +46,42 @@ impl ReminderTime<'_> {
     pub fn postpone(&self, mut planned: PlannedReminder) -> Option<PlannedReminder> {
         planned.at = self.leave_quiet_hours(&planned)?;
         if let Some(span) = self.find_span(planned.at)
-            && let Some(release) = self.find_release(&planned, span, planned.at)
+            && let since = self.find_hold_start(&planned, planned.at)
+            && let Some(release) = self.find_release(&planned, span, since)
         {
             planned.at = release;
-            planned.is_held = true;
+            planned.held_since = Some(since);
         }
         Some(planned)
     }
 
     /// When a reminder comes that this device has missed. That is now, unless
     /// it is quiet or a routine has begun since.
-    pub fn find_catch_up(&self, planned: &PlannedReminder) -> Timestamp {
+    pub fn find_catch_up(&self, planned: &PlannedReminder) -> CatchUp {
         let now = self.local_time.now;
         let at = self.find_quiet_end(now).unwrap_or(now);
         let begun_since = |span: &&TimeSpan| planned.at < span.begins;
         let span = self.find_span(at).filter(begun_since);
         // Counted from its beginning, so that looking again changes nothing.
-        let release = span.and_then(|span| self.find_release(planned, span, span.begins));
-        release.map_or(at, |release| release.max(at))
+        let release = span.and_then(|span| {
+            let since = self.find_hold_start(planned, span.begins);
+            let release = self.find_release(planned, span, since)?;
+            (release > at).then_some(CatchUp {
+                at: release,
+                held_since: Some(since),
+            })
+        });
+        release.unwrap_or(CatchUp {
+            at,
+            held_since: None,
+        })
+    }
+
+    /// `begins`, unless another routine held it back before.
+    fn find_hold_start(&self, planned: &PlannedReminder, begins: Timestamp) -> Timestamp {
+        let mut held = self.held.iter().filter(|held| held.key == planned.key);
+        let since = held.find_map(|held| held.since);
+        since.map_or(begins, |since| since.min(begins))
     }
 
     /// When the quiet hours end, if there are any at `at`.
@@ -96,10 +124,12 @@ impl ReminderTime<'_> {
         from: Timestamp,
     ) -> Option<Timestamp> {
         let release = span.ends.min(add(from, LONGEST_HOLD));
+        // Somebody may have chosen another time for it since.
+        let is_over = release <= planned.at;
         let is_quiet = QuietHours::contain(self.preferences, self.to_local(release)?.time());
         let is_event = planned.kind == ReminderItemKind::Event;
         let is_too_late = is_event && release >= self.find_latest(planned.key.begins)?;
-        (!is_quiet && !is_too_late).then_some(release)
+        (!is_over && !is_quiet && !is_too_late).then_some(release)
     }
 
     /// The latest useful moment for the reminder of an event.
@@ -149,7 +179,7 @@ mod tests {
             kind,
             title: None,
             ends: None,
-            is_held: false,
+            held_since: None,
         }
     }
 
@@ -165,10 +195,11 @@ mod tests {
         let time = ReminderTime {
             preferences: &USUAL_PREFERENCES,
             spans,
+            held: &[],
             local_time: &local(TODAY, 6, 0),
         };
         let planned = time.postpone(planned(at, kind)).unwrap();
-        (planned.at, planned.is_held)
+        (planned.at, planned.held_since.is_some())
     }
 
     const TASK: ReminderItemKind = ReminderItemKind::Task;
@@ -264,9 +295,10 @@ mod tests {
         let time = ReminderTime {
             preferences: &USUAL_PREFERENCES,
             spans,
+            held: &[],
             local_time: now,
         };
-        time.find_catch_up(&planned(at, kind))
+        time.find_catch_up(&planned(at, kind)).at
     }
 
     #[test]
@@ -306,5 +338,57 @@ mod tests {
         assert_eq!(catch_up(&[], at, &night, TASK), seven);
         let eight = moment(TOMORROW, 8, 0);
         assert_eq!(catch_up(&morning, at, &night, TASK), eight);
+    }
+
+    /// Of a task that a routine holds back since ten o'clock.
+    fn held(at: Timestamp) -> [HeldReminder; 1] {
+        [HeldReminder {
+            key: planned(at, TASK).key,
+            since: Some(today(10, 0)),
+            until: today(14, 0),
+        }]
+    }
+
+    #[test]
+    fn another_routine_does_not_make_it_wait_longer() {
+        let afternoon = span(today(13, 0), today(17, 0));
+        let look = |at, now: &LocalTime| {
+            let held = held(at);
+            let time = ReminderTime {
+                preferences: &USUAL_PREFERENCES,
+                spans: &afternoon,
+                held: &held,
+                local_time: now,
+            };
+            let planned = planned(at, TASK);
+            (
+                time.find_catch_up(&planned),
+                time.postpone(planned).unwrap(),
+            )
+        };
+        let waits = |at| CatchUp {
+            at,
+            held_since: Some(today(10, 0)),
+        };
+        let missed = today(9, 0);
+        let now = local(TODAY, 13, 30);
+        assert_eq!(look(missed, &now).0, waits(today(14, 0)));
+        for (hour, minute) in [(14, 0), (15, 0)] {
+            let now = local(TODAY, hour, minute);
+            let expected = CatchUp {
+                at: now.now,
+                held_since: None,
+            };
+            assert_eq!(look(missed, &now).0, expected);
+        }
+        // Planned for a time within the routine.
+        let postponed = look(today(13, 10), &now).1;
+        assert_eq!(postponed.at, today(14, 0));
+        assert_eq!(postponed.held_since, Some(today(10, 0)));
+        // Somebody chose a later time for it.
+        for at in [today(14, 0), today(15, 0)] {
+            let postponed = look(at, &now).1;
+            assert_eq!((postponed.at, postponed.held_since), (at, None));
+        }
     }
 }

@@ -9,9 +9,17 @@ use crate::{
     household::Timestamp,
     local_time::LocalTime,
     planned_reminders::{find_end, is_open, to_timestamp},
-    reminder::{PrivateTime, ReminderItem, ReminderItemKind, ReminderSources},
+    reminder::{PrivateTime, ReminderItem, ReminderItemKind, ReminderSources, ReminderSubject},
     task_occurrence::TaskOccurrence,
+    time_zone_conversion::TimeZoneConversion,
 };
+
+/// One line of the summary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SummaryItem {
+    pub item: ReminderItem,
+    pub subject: ReminderSubject,
+}
 
 /// Selects the same as the page of today: every event of the household, my
 /// own tasks and those nobody has taken on.
@@ -32,9 +40,9 @@ impl MorningSummary {
 
     /// First what has a time, last what nobody has taken on. Whatever is over
     /// by now is left out.
-    pub fn list(sources: &ReminderSources, day: Date, local_time: &LocalTime) -> Vec<ReminderItem> {
+    pub fn list(sources: &ReminderSources, day: Date, local_time: &LocalTime) -> Vec<SummaryItem> {
         let mut items: Vec<_> = list_items(sources, day, local_time).collect();
-        items.sort_by_key(|item| {
+        items.sort_by_key(|SummaryItem { item, .. }| {
             let is_unassigned = item.kind == ReminderItemKind::UnassignedTask;
             (is_unassigned, item.time.is_none(), item.time)
         });
@@ -46,7 +54,7 @@ fn list_items(
     sources: &ReminderSources,
     day: Date,
     local_time: &LocalTime,
-) -> impl Iterator<Item = ReminderItem> {
+) -> impl Iterator<Item = SummaryItem> {
     let events = sources.entries.iter();
     let tasks = sources.occurrences.iter();
     let private_times = sources.device.private_times.iter();
@@ -56,7 +64,7 @@ fn list_items(
         .chain(private_times.filter_map(move |time| create_private(time, day, local_time)))
 }
 
-fn create_event(entry: &CalendarEntry, day: Date, local_time: &LocalTime) -> Option<ReminderItem> {
+fn create_event(entry: &CalendarEntry, day: Date, local_time: &LocalTime) -> Option<SummaryItem> {
     let CalendarSubject::Event(occurrence) = &entry.subject else {
         return None;
     };
@@ -69,12 +77,15 @@ fn create_event(entry: &CalendarEntry, day: Date, local_time: &LocalTime) -> Opt
     let is_that_day = entry.first_day <= day && day <= last_day;
     let is_over = find_end(entry, &local_time.time_zone)? <= local_time.now;
     let starts = entry.hours.filter(|_| entry.first_day == day);
-    (is_shared && is_that_day && !is_over).then(|| ReminderItem {
-        kind: ReminderItemKind::Event,
-        title: Some(occurrence.entry.event.title.clone()),
-        time: starts.map(|hours| hours.start),
-        is_tomorrow: false,
-        minutes_left: None,
+    (is_shared && is_that_day && !is_over).then(|| SummaryItem {
+        subject: ReminderSubject::Entry(occurrence.entry.event.event_id.to_bytes()),
+        item: ReminderItem {
+            kind: ReminderItemKind::Event,
+            title: Some(occurrence.entry.event.title.clone()),
+            time: starts.map(|hours| hours.start),
+            is_tomorrow: false,
+            minutes_left: None,
+        },
     })
 }
 
@@ -82,7 +93,7 @@ fn create_task(
     sources: &ReminderSources,
     occurrence: &TaskOccurrence,
     day: Date,
-) -> Option<ReminderItem> {
+) -> Option<SummaryItem> {
     let due = occurrence.due.filter(|due| due.date <= day)?;
     let assignee = occurrence.assignee;
     let assignee = assignee.filter(|assignee| sources.member_ids.contains(assignee));
@@ -91,27 +102,41 @@ fn create_task(
         Some(assignee) if assignee == sources.me => ReminderItemKind::Task,
         Some(_) => return None,
     };
-    is_open(occurrence).then(|| ReminderItem {
-        kind,
-        title: Some(occurrence.entry.task.title.clone()),
-        time: due.time.filter(|_| due.date == day),
-        is_tomorrow: false,
-        minutes_left: None,
+    is_open(occurrence).then(|| SummaryItem {
+        subject: ReminderSubject::Entry(occurrence.entry.task.task_id.to_bytes()),
+        item: ReminderItem {
+            kind,
+            title: Some(occurrence.entry.task.title.clone()),
+            time: due.time.filter(|_| due.date == day),
+            is_tomorrow: false,
+            minutes_left: None,
+        },
     })
 }
 
-fn create_private(time: &PrivateTime, day: Date, local_time: &LocalTime) -> Option<ReminderItem> {
+fn create_private(time: &PrivateTime, day: Date, local_time: &LocalTime) -> Option<SummaryItem> {
+    // Its time says on which day it is here, wherever it was typed.
+    let here = time
+        .at
+        .and_then(|at| TimeZoneConversion::to_datetime(at, &local_time.time_zone).ok());
+    let date = here.map_or(time.date, |here| here.date());
     let is_over = time.ends.is_some_and(|ends| ends <= local_time.now);
     let (kind, counts) = match time.is_event {
-        true => (ReminderItemKind::Event, time.date == day && !is_over),
-        false => (ReminderItemKind::Task, time.date <= day),
+        true => (ReminderItemKind::Event, date == day && !is_over),
+        false => (ReminderItemKind::Task, date <= day),
     };
-    counts.then_some(ReminderItem {
-        kind,
-        title: None,
-        time: None,
-        is_tomorrow: false,
-        minutes_left: None,
+    counts.then_some(SummaryItem {
+        subject: match time.is_event {
+            true => ReminderSubject::PrivateEvent,
+            false => ReminderSubject::PrivateTask,
+        },
+        item: ReminderItem {
+            kind,
+            title: None,
+            time: None,
+            is_tomorrow: false,
+            minutes_left: None,
+        },
     })
 }
 
@@ -130,11 +155,9 @@ mod tests {
     }
 
     fn list(sources: &ReminderSources, hour: i8) -> Vec<String> {
-        describe(&MorningSummary::list(
-            sources,
-            TODAY,
-            &local(TODAY, hour, 0),
-        ))
+        let items = MorningSummary::list(sources, TODAY, &local(TODAY, hour, 0)).into_iter();
+        let items: Vec<_> = items.map(|summed_up| summed_up.item).collect();
+        describe(&items)
     }
 
     #[test]
@@ -230,6 +253,18 @@ mod tests {
             .filter(|line| !gone.contains(line))
             .collect();
         assert_eq!(later, expected);
+    }
+
+    #[test]
+    fn after_a_journey_something_private_is_on_the_day_it_has_here() {
+        let mut sources = usual();
+        sources.device.private_times = vec![
+            private_time(TOMORROW, Some(moment(TODAY, 23, 0)), true),
+            private_time(TOMORROW, Some(moment(TODAY, 23, 0)), false),
+            private_time(TODAY, Some(moment(TOMORROW, 1, 0)), true),
+            private_time(TODAY, Some(moment(TOMORROW, 1, 0)), false),
+        ];
+        assert_eq!(list(&sources, 7), ["Event private ", "Task private "]);
     }
 
     #[test]

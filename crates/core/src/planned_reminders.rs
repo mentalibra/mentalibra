@@ -32,8 +32,8 @@ pub(crate) struct PlannedReminder {
     pub title: Option<String>,
     /// Missing for a task: it can still be done later.
     pub ends: Option<Timestamp>,
-    /// A routine has moved it.
-    pub is_held: bool,
+    /// Since when a routine holds it back, if one has moved it.
+    pub held_since: Option<Timestamp>,
 }
 
 /// Finds out who is reminded of what, and when they want to be.
@@ -103,7 +103,7 @@ fn plan_break_end(steps: &[RunStep], routine_id: [u8; 16]) -> Option<PlannedRemi
         kind: ReminderItemKind::BreakEnd,
         title: Some(next.step.title.clone()),
         ends: Some(add(ends, LATEST_NUDGE)),
-        is_held: false,
+        held_since: None,
     })
 }
 
@@ -120,7 +120,7 @@ fn plan_routine_start(planned: &PlannedRoutine) -> Option<PlannedReminder> {
         kind: ReminderItemKind::RoutineStart,
         title: Some(first.step.title.clone()),
         ends: Some(add(first.begins, LATEST_NUDGE)),
-        is_held: false,
+        held_since: None,
     })
 }
 
@@ -191,7 +191,7 @@ impl Clock<'_> {
             kind: ReminderItemKind::Task,
             title: Some(occurrence.entry.task.title.clone()),
             ends: None,
-            is_held: false,
+            held_since: None,
         })
     }
 
@@ -218,7 +218,7 @@ impl Clock<'_> {
             kind: ReminderItemKind::Event,
             title: Some(event.title.clone()),
             ends: Some(find_end(entry, self.time_zone)?),
-            is_held: false,
+            held_since: None,
         })
     }
 
@@ -242,7 +242,7 @@ impl Clock<'_> {
             },
             title: None,
             ends: private.ends.map(|ends| ends.max(find_shortest_end(begins))),
-            is_held: false,
+            held_since: None,
         })
     }
 
@@ -300,7 +300,7 @@ mod tests {
                 kind: ReminderItemKind::Task,
                 title: Some("Laundry".into()),
                 ends: None,
-                is_held: false,
+                held_since: None,
             },
             PlannedReminder {
                 key: ReminderKey {
@@ -311,7 +311,7 @@ mod tests {
                 kind: ReminderItemKind::Event,
                 title: Some("Doctor".into()),
                 ends: Some(moment(TODAY, 17, 0)),
-                is_held: false,
+                held_since: None,
             },
         ];
         assert_eq!(planned, expected);
@@ -420,7 +420,7 @@ mod tests {
             kind,
             title: None,
             ends,
-            is_held: false,
+            held_since: None,
         };
         let expected = [
             expect(

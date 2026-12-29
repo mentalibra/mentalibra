@@ -58,7 +58,18 @@ pub struct DeviceReminders {
     /// What waits for the end of a routine or of the quiet hours. It comes
     /// however long ago it was planned for, if that turns out to be over.
     /// New fields only ever come last: the order is stored.
-    pub held: Vec<ReminderKey>,
+    pub held: Vec<HeldReminder>,
+}
+
+/// A reminder that waits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeldReminder {
+    pub key: ReminderKey,
+    /// Since when a routine holds it back. Whatever happens to the routines
+    /// after that, it does not wait longer than from then on.
+    pub since: Option<Timestamp>,
+    /// When it was to come, as far as was known last.
+    pub until: Timestamp,
 }
 
 /// From one point in time until just before another.

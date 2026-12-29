@@ -112,7 +112,7 @@ fn decode(bytes: &[u8]) -> Option<DeviceReminders> {
 
 #[cfg(test)]
 mod tests {
-    use mentalibra_core::reminder::{PrivateTime, ReminderKey, ReminderSubject};
+    use mentalibra_core::reminder::{HeldReminder, PrivateTime, ReminderKey, ReminderSubject};
     use tempfile::{TempDir, tempdir};
 
     use super::*;
@@ -138,9 +138,13 @@ mod tests {
             ends: Some(at(60)),
             is_event: true,
         }];
-        record.held = vec![ReminderKey {
-            begins: at(70),
-            subject: ReminderSubject::PrivateTask,
+        record.held = vec![HeldReminder {
+            key: ReminderKey {
+                begins: at(70),
+                subject: ReminderSubject::PrivateTask,
+            },
+            since: Some(at(75)),
+            until: at(80),
         }];
         record
     }

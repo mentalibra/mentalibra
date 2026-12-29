@@ -8,7 +8,7 @@ use std::{
 use mentalibra_core::{
     household::Timestamp,
     local_time::LocalTime,
-    reminder::{AlarmKind, ReminderKey, ReminderSources},
+    reminder::{AlarmKind, HeldReminder, ReminderKey, ReminderSources},
     reminder_history::ReminderHistory,
     reminder_schedule::ReminderSchedule,
     reminder_text::ReminderText,
@@ -109,7 +109,8 @@ impl ReminderInteractors {
             done.extend(keys);
         }
         if !done.is_empty() {
-            self.remember(&done, is_refused, local_time.now);
+            let held = sources.device.held.clone();
+            self.remember(&done, held, is_refused, local_time.now);
         }
         self.alarm.update(&sources, local_time);
         is_shown
@@ -145,10 +146,22 @@ impl ReminderInteractors {
 
     /// Only after it was shown: twice is better than never, and the second one
     /// replaces the first. What was refused stays due.
-    fn remember(&self, shown: &[ReminderKey], is_refused: bool, now: Timestamp) {
-        let saved = self.store.change(now, |device| match is_refused {
-            true => ReminderHistory::add_some(device, shown, now),
-            false => ReminderHistory::add(device, shown, now),
+    ///
+    /// What waits is kept in the same step: after this, it would not count as
+    /// new any more.
+    fn remember(
+        &self,
+        shown: &[ReminderKey],
+        held: Vec<HeldReminder>,
+        is_refused: bool,
+        now: Timestamp,
+    ) {
+        let saved = self.store.change(now, |device| {
+            let device = ReminderHistory::hold(device, held);
+            match is_refused {
+                true => ReminderHistory::add_some(device, shown, now),
+                false => ReminderHistory::add(device, shown, now),
+            }
         });
         if let Err(error) = saved {
             warn!("the same reminders may come again: {error}");
@@ -421,7 +434,7 @@ mod tests {
                 .system
                 .take_titles()
                 .iter()
-                .all(|title| title != "Laundry")
+                .all(|title| !title.contains("Laundry"))
         );
         assert_eq!(held(), 1);
         assert!(fixture.alarm().unwrap() > ClockProvider::read_clock());
