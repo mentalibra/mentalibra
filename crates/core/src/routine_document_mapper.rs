@@ -9,8 +9,10 @@ use crate::{
     area_schema as schema,
     document_fields::{child, delete, map_in, new_map, number, put, scalar, text, values},
     household::{AreaDocument, MemberId, RoutineId, Timestamp},
+    plan_symbol_rules::PlanSymbolRules,
     routine::{Routine, RoutineStep},
     routine_steps_codec::RoutineStepsCodec,
+    week_plan::PlanSymbol,
 };
 
 /// How long before the first step the reminder comes, unless it can be read.
@@ -61,6 +63,11 @@ impl RoutineDocumentMapper {
         if stored.and_then(|stored| stored.paused_until) != routine.paused_until {
             let last_day = routine.paused_until.map(|day| day.to_string());
             put_or_delete(document, &entry, schema::PAUSED_UNTIL, last_day);
+        }
+        if stored.and_then(|stored| stored.symbol.as_ref()) != routine.symbol.as_ref() {
+            let symbol = routine.symbol.as_ref();
+            let symbol = symbol.map(|symbol| symbol.0.as_str());
+            put_or_delete(document, &entry, schema::SYMBOL, symbol);
         }
         if stored.and_then(|stored| stored.trashed_at) != routine.trashed_at {
             let trashed_at = routine.trashed_at.map(|at| at.unix_millis);
@@ -151,6 +158,9 @@ fn routine_in(document: &AutoCommit, entry: &ObjId, routine_id: RoutineId) -> Op
             .unwrap_or(USUAL_LEAD_MINUTES),
         holds_back: scalar(document, entry, schema::HOLDS_BACK) == Some(true.into()),
         paused_until: paused_until.and_then(|day| day.parse().ok()),
+        symbol: text(document, entry, schema::SYMBOL)
+            .filter(|name| PlanSymbolRules::is_possible(name))
+            .map(PlanSymbol),
         created_at: time_in(schema::CREATED_AT).unwrap_or(Timestamp { unix_millis: 0 }),
         trashed_at: time_in(schema::TRASHED_AT),
     })
@@ -230,6 +240,7 @@ mod tests {
     fn full() -> Routine {
         Routine {
             title: "Bed".into(),
+            symbol: Some(PlanSymbol("bed".into())),
             goal_time: time(19, 30, 0, 0),
             weekdays: vec![Weekday::Monday, Weekday::Sunday],
             steps: vec![step(6, "Read", 20)],

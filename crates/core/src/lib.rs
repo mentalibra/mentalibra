@@ -38,6 +38,7 @@ pub mod event_placement;
 mod event_problem_mapping;
 pub mod event_rules;
 mod event_schedule_factory;
+pub mod event_symbol_document_mapper;
 mod event_time_codec;
 pub mod event_update;
 pub mod family_key_update_codec;
@@ -89,6 +90,7 @@ pub mod person_document_mapper;
 pub mod person_factory;
 pub mod person_rules;
 pub mod person_update;
+pub mod plan_symbol_rules;
 mod planned_reminders;
 pub mod private_times;
 mod quiet_hours;
@@ -146,3 +148,5 @@ pub mod wake_endpoint_rules;
 
 /// Core version as shown in the app.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub mod week_plan;
+pub mod week_plan_factory;

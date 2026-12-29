@@ -940,3 +940,69 @@ pub enum CreateRoutineOutcome {
     Saved,
     Invalid(RoutineProblem),
 }
+
+/// What the plan of the week is to show.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct WeekPlanChoice {
+    /// Everybody if there are none.
+    pub person_ids: Vec<String>,
+    /// Also what is for nobody in particular.
+    pub with_unassigned: bool,
+    /// Any day of the week to show. The usual week without one.
+    pub week_of: Option<Date>,
+}
+
+/// The plan of a week.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WeekPlanSummary {
+    /// Whom it can be made for.
+    pub persons: Vec<PersonName>,
+    pub today: Date,
+    /// From Monday on.
+    pub days: Vec<WeekPlanDayRow>,
+}
+
+/// One day of the plan.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WeekPlanDayRow {
+    pub morning: Vec<WeekPlanRow>,
+    pub afternoon: Vec<WeekPlanRow>,
+    pub evening: Vec<WeekPlanRow>,
+}
+
+/// A box of the plan.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WeekPlanRow {
+    pub target: SymbolTargetInput,
+    pub title: String,
+    pub symbol: Option<String>,
+    /// Missing if it takes all day.
+    pub time: Option<Time>,
+    /// More than one if it does not take place every week.
+    pub every_weeks: u16,
+    /// Whoever left the household is left out.
+    pub person_names: Vec<String>,
+}
+
+/// What a picture belongs to, by its identifier.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value")]
+pub enum SymbolTargetInput {
+    Event(String),
+    Routine(String),
+}
+
+/// Which picture somebody has chosen. None takes it away.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct SymbolChoice {
+    pub target: SymbolTargetInput,
+    pub symbol: Option<String>,
+}
+
+/// How choosing a picture ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum ChooseSymbolOutcome {
+    Saved,
+    /// It is gone or private by now.
+    Missing,
+}

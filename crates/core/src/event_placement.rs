@@ -12,6 +12,7 @@ use crate::{
     event::BusyBlock,
     event_document_mapper::EventDocumentMapper,
     event_draft::EventEntry,
+    event_symbol_document_mapper::EventSymbolDocumentMapper,
     household::{AreaDocument, BusyId, EventId},
     task_move::MovedAreas,
     visibility::Visibility,
@@ -72,6 +73,8 @@ impl EventPlacement {
             .map(|(field, value)| (field, Some(value)));
         EntryFields::write(&mut private.document, &prefix, fields);
         EntryFields::remove(&mut family.document, &prefix);
+        // A picture would still say what kind of event it is.
+        let family = EventSymbolDocumentMapper::write(family, event_id, None);
         finish_after(
             areas,
             write_private(private, entry),
@@ -339,6 +342,7 @@ mod tests {
         event_draft::EventVisibility,
         household::{AreaId, MemberId, Timestamp},
         series_update::SeriesUpdate,
+        week_plan::PlanSymbol,
     };
 
     use EventVisibility::{BusyOnly, Private, Shared};
@@ -477,6 +481,18 @@ mod tests {
         assert_eq!(ids.len(), blocks.len());
         let ids = EntryFields::list_ids(&areas.family.document, schema::EVENT);
         assert_eq!(ids.len(), expected_shared.len());
+    }
+
+    #[test]
+    fn a_picture_does_not_tell_of_a_private_event() {
+        let mut entry = entry(Shared, 1);
+        let event_id = entry.event.event_id;
+        let mut areas = areas(&entry);
+        let symbol = PlanSymbol("doctor".into());
+        areas.family = EventSymbolDocumentMapper::write(areas.family, event_id, Some(&symbol));
+        entry.visibility = Private;
+        let areas = after(&areas, EventPlacement::to_private(&areas, &entry, None));
+        assert!(EventSymbolDocumentMapper::list(&areas.family).is_empty());
     }
 
     #[test]

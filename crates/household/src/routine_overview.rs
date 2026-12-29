@@ -136,6 +136,7 @@ mod tests {
                 paused_until: None,
                 created_at: Timestamp { unix_millis: 0 },
                 trashed_at: None,
+                symbol: None,
             };
             let local_time = LocalTime {
                 now: Timestamp { unix_millis: 0 },
