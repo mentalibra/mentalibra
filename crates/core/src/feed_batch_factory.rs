@@ -11,7 +11,8 @@ use crate::{
     feed::{Feed, FeedContent, ImportBatch, ImportedEvent, ServerEvent},
 };
 
-/// Whatever ended before that is left out.
+/// Whatever ended before the month that long ago is left out. By months, so
+/// that a calendar in which nothing changes does not change every day.
 const MONTHS_BACK: i32 = 12;
 
 /// Brings the events of a file into the form of the household.
@@ -23,7 +24,7 @@ impl FeedBatchFactory {
     /// the series leaves that day out. If the file has two of the same name,
     /// the last one counts.
     pub fn create(feed: &Feed, content: FeedContent, today: Date) -> ImportBatch {
-        let first_day = today.saturating_sub(MONTHS_BACK.months());
+        let first_day = today.first_of_month().saturating_sub(MONTHS_BACK.months());
         let mut replaced: BTreeMap<String, BTreeSet<Date>> = BTreeMap::new();
         for event in &content.events {
             if let (Some(uid), Some(day)) = (&event.uid, event.replaced_day) {
@@ -204,16 +205,16 @@ mod tests {
     }
 
     #[test]
-    fn what_ended_a_year_ago_or_was_cancelled_is_left_out() {
+    fn what_ended_before_this_month_a_year_ago_or_was_cancelled_is_left_out() {
         let ends = |last_day| {
             let mut event = server_event("a");
             event.content.time = whole_days(date(2025, 1, 1), last_day);
             create(vec![event]).len()
         };
-        assert_eq!(ends(date(2026, 1, 4)), 0);
-        assert_eq!(ends(date(2026, 1, 5)), 1);
+        assert_eq!(ends(date(2025, 12, 31)), 0);
+        assert_eq!(ends(date(2026, 1, 1)), 1);
         let mut timed = server_event("a");
-        timed.content.time = afternoon(date(2026, 1, 4));
+        timed.content.time = afternoon(date(2025, 12, 31));
         assert_eq!(create(vec![timed]).len(), 0);
 
         let since_2020 = |last_date| {
@@ -222,8 +223,8 @@ mod tests {
             create(vec![series]).len()
         };
         assert_eq!(since_2020(None), 1);
-        assert_eq!(since_2020(Some(date(2026, 1, 5))), 1);
-        assert_eq!(since_2020(Some(date(2026, 1, 4))), 0);
+        assert_eq!(since_2020(Some(date(2026, 1, 1))), 1);
+        assert_eq!(since_2020(Some(date(2025, 12, 31))), 0);
 
         let mut cancelled = server_event("a");
         cancelled.is_cancelled = true;
