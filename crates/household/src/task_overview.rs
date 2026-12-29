@@ -461,7 +461,7 @@ mod tests {
             completed_by,
         };
         let (last_day, day_before) = (date(2026, 11, 23), date(2026, 11, 22));
-        let recurring = TaskOccurrence {
+        let mut recurring = TaskOccurrence {
             number: 4,
             completions: vec![
                 done(1, day_before, 1, ALEX),
@@ -471,6 +471,11 @@ mod tests {
             can_reopen: true,
             ..due("a recurring", TODAY, Some(9))
         };
+        // About the next one.
+        recurring.entry.task.offers = vec![TaskOffer {
+            number: 4,
+            ..offer(ROBIN, None, ALEX)
+        }];
         let once = TaskOccurrence {
             is_done: true,
             completions: vec![Completion {
@@ -492,6 +497,8 @@ mod tests {
         let rows = build(TaskFilter::Done);
         // The time is the one of the next occurrence.
         assert!(rows.iter().all(|row| row.time.is_none()));
+        assert!(rows.iter().all(|row| row.offer.is_none()));
+        assert!(rows.iter().all(|row| row.choices.is_empty()));
         let rows: Vec<_> = rows
             .into_iter()
             .map(|row| (row.title, row.number, row.date, row.completion.unwrap()))
@@ -528,6 +535,7 @@ mod tests {
         let open = build(TaskFilter::All);
         assert_eq!(titles(&open), ["a recurring"]);
         assert_eq!((open[0].number, open[0].completion.as_ref()), (4, None));
+        assert!(open[0].offer.is_some() && !open[0].choices.is_empty());
         assert_eq!(build(TaskFilter::Mine), []);
         assert_eq!(build(TaskFilter::Private), []);
     }
