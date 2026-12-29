@@ -44,7 +44,7 @@ impl PrintDialog {
                     // Any later call would fail because of it.
                     drop(env.exception_clear());
                 }
-                drop(answer.send(is_open.unwrap_or(false)));
+                let _ = answer.send(is_open.unwrap_or(false));
             });
         });
         let is_open = asked.is_ok()
