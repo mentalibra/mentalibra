@@ -57,6 +57,7 @@ impl ReminderHistory {
                 offer_id,
                 seen_at: now,
                 is_shown: false,
+                is_shown_again: false,
             })
         });
         DeviceReminders {
@@ -129,6 +130,9 @@ impl ReminderHistory {
         };
         let is_new = |planned: &PlannedReminder| match planned.key.subject {
             ReminderSubject::Offer(offer_id) => is_new_offer(device, offer_id),
+            ReminderSubject::Unanswered(offer_id) => {
+                planned.at >= device.starts_at && !was_shown_again(device, offer_id)
+            }
             _ => is_new_entry(planned),
         };
         planned.into_iter().filter(is_new).collect()
@@ -152,6 +156,11 @@ fn is_new_offer(device: &DeviceReminders, offer_id: [u8; 16]) -> bool {
     seen.any(|seen| seen.offer_id == offer_id && !seen.is_shown && seen.seen_at >= device.starts_at)
 }
 
+fn was_shown_again(device: &DeviceReminders, offer_id: [u8; 16]) -> bool {
+    let mut seen = device.seen_offers.iter();
+    seen.any(|seen| seen.offer_id == offer_id && seen.is_shown_again)
+}
+
 fn remember(
     mut device: DeviceReminders,
     shown: &[ReminderKey],
@@ -159,10 +168,16 @@ fn remember(
 ) -> DeviceReminders {
     device.last_check_at = last_check_at;
     for seen in &mut device.seen_offers {
-        let subject = ReminderSubject::Offer(seen.offer_id);
-        seen.is_shown |= shown.iter().any(|key| key.subject == subject);
+        let has = |subject| shown.iter().any(|key| key.subject == subject);
+        seen.is_shown |= has(ReminderSubject::Offer(seen.offer_id));
+        seen.is_shown_again |= has(ReminderSubject::Unanswered(seen.offer_id));
     }
-    let is_offer = |key: &&ReminderKey| matches!(key.subject, ReminderSubject::Offer(_));
+    let is_offer = |key: &&ReminderKey| {
+        matches!(
+            key.subject,
+            ReminderSubject::Offer(_) | ReminderSubject::Unanswered(_)
+        )
+    };
     device
         .shown
         .extend(shown.iter().filter(|key| !is_offer(key)));
@@ -250,6 +265,8 @@ mod tests {
             title: "Shoes".into(),
             is_request: false,
             is_urgent: true,
+            due: None,
+            follow_up_days: 3,
         }
     }
 
@@ -277,6 +294,26 @@ mod tests {
         let device = ReminderHistory::see_offers(device, &[offer(1)], at(500));
         assert_eq!(list_new(&device, &keys), []);
         assert_eq!(device.seen_offers.len(), 1);
+    }
+
+    #[test]
+    fn an_unanswered_question_is_named_once_more_and_no_more() {
+        let again = |hours| key(hours, ReminderSubject::Unanswered([1; 16]));
+        let device = ReminderHistory::begin(at(10));
+        let device = ReminderHistory::see_offers(device, &[offer(1)], at(10));
+        assert_eq!(list_new(&device, &[again(20)]), [again(20)]);
+        assert_eq!(list_new(&device, &[again(10)]), [again(10)]);
+        assert_eq!(list_new(&device, &[again(9)]), [], "before the start");
+        // The first time it was named does not count.
+        let device = ReminderHistory::add(device, &[question(1)], at(20));
+        let other = key(20, ReminderSubject::Unanswered([2; 16]));
+        let device = ReminderHistory::add(device, &[other], at(20));
+        assert_eq!(list_new(&device, &[again(15)]), [again(15)]);
+        let device = ReminderHistory::add(device, &[again(15)], at(20));
+        assert_eq!(device.shown, []);
+        // Also if the date of the task has changed.
+        let device = ReminderHistory::see_offers(device, &[offer(1)], at(30));
+        assert_eq!(list_new(&device, &[again(40)]), []);
     }
 
     #[test]

@@ -156,6 +156,7 @@ mod tests {
             offer_id: [8; 16],
             seen_at: at(1),
             is_shown: true,
+            is_shown_again: true,
         }];
         record
     }

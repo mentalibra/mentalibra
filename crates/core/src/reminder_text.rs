@@ -60,6 +60,8 @@ struct Texts {
     still_open_who: String,
     can_you_take_over: String,
     can_you_hand_over: String,
+    should_somebody_relieve_you: String,
+    answer_is_missing: String,
     one_question: String,
     question_count: String,
     more_lines: String,
@@ -120,7 +122,14 @@ fn create_tag(bundle: &ReminderBundle) -> String {
                     TaskId::from_bytes(id)
                 )
             }
-            Some((_, ReminderSubject::Offer(id))) => format!("offer:{}", OfferId::from_bytes(id)),
+            Some((begins, ReminderSubject::StillOpen(id) | ReminderSubject::OfferRelief(id))) => {
+                let task_id = TaskId::from_bytes(id);
+                format!("follow-up:{}:{task_id}", begins.unix_millis)
+            }
+            // Takes the place of the first one, if that is still there.
+            Some((_, ReminderSubject::Offer(id) | ReminderSubject::Unanswered(id))) => {
+                format!("offer:{}", OfferId::from_bytes(id))
+            }
             Some((begins, _)) => format!("reminders:{}", begins.unix_millis),
             None => format!("reminders:{at}"),
         },
@@ -203,6 +212,8 @@ impl Texts {
         match kind {
             ReminderItemKind::Offer => Some(&self.can_you_take_over),
             ReminderItemKind::Request => Some(&self.can_you_hand_over),
+            ReminderItemKind::OfferRelief => Some(&self.should_somebody_relieve_you),
+            ReminderItemKind::Unanswered => Some(&self.answer_is_missing),
             _ => None,
         }
     }
@@ -579,6 +590,28 @@ mod tests {
     }
 
     #[test]
+    fn whoever_did_not_react_is_asked_kindly() {
+        for (kind, english, german) in [
+            (
+                ReminderItemKind::OfferRelief,
+                "Should somebody take this off you? Boots",
+                "Soll dich dabei jemand entlasten? Boots",
+            ),
+            (
+                ReminderItemKind::Unanswered,
+                "Still waiting for your answer: Boots",
+                "Deine Antwort fehlt noch: Boots",
+            ),
+        ] {
+            let say = |language| {
+                let items = vec![item(kind, Some("Boots"), None)];
+                compose(NotificationChannel::Reminders, items, language).0
+            };
+            assert_eq!((say("en").as_str(), say("de").as_str()), (english, german));
+        }
+    }
+
+    #[test]
     fn only_routines_that_begin_together_are_two_notifications() {
         let tag = |channel, key: Option<ReminderKey>| {
             let bundle = ReminderBundle {
@@ -607,6 +640,12 @@ mod tests {
         let expected = format!("reminders:7:{}", "01".repeat(16));
         assert_eq!(remind(ReminderSubject::Entry([1; 16])), expected);
         assert_eq!(remind(ReminderSubject::PrivateTask), "reminders:7");
+        let expected = format!("follow-up:7:{}", "01".repeat(16));
+        assert_eq!(remind(ReminderSubject::StillOpen([1; 16])), expected);
+        assert_eq!(remind(ReminderSubject::OfferRelief([1; 16])), expected);
+        let expected = format!("offer:{}", "01".repeat(16));
+        assert_eq!(remind(ReminderSubject::Offer([1; 16])), expected);
+        assert_eq!(remind(ReminderSubject::Unanswered([1; 16])), expected);
         assert_eq!(tag(NotificationChannel::Reminders, None), "reminders:5");
         assert_eq!(tag(NotificationChannel::MorningSummary, None), "summary:5");
         let content = ReminderText::compose_test("en");

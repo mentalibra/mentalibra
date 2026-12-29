@@ -98,6 +98,10 @@
 //!   inbox:<id>:sealed
 //!              what a private calendar brought, sealed (bytes). See
 //!              `InboxCodec`
+//!   pause:<task id>
+//!              number, until (JSON): nothing is asked about it until then
+//!   relief:<responsibility id>
+//!              doing_id, member_id (JSON): who is asked in my place
 //!
 //! Events, blocks, runs and jobs have no map of their own: each field is a value at the
 //! root. So several devices can create the same one at the same time, and
@@ -260,6 +264,10 @@ pub(crate) const RUN: &str = "run:";
 pub(crate) const PERSON: &str = "person:";
 /// Starts the key of the reminder preferences of a member.
 pub(crate) const REMINDERS: &str = "reminders:";
+/// Starts the key of until when nothing is asked about a task.
+pub(crate) const PAUSE: &str = "pause:";
+/// Starts the key of who is asked in my place.
+pub(crate) const RELIEF: &str = "relief:";
 /// Starts the key of where a phone can be woken.
 pub(crate) const WAKE_ENDPOINT: &str = "wake_endpoint:";
 pub(crate) const FAMILY_KEY_UPDATE_OF: &str = "family_key_update:";
@@ -279,6 +287,16 @@ pub(crate) fn task_key(task_id: TaskId) -> String {
 /// Where it says that an offer for a task is over, at the root of the area.
 pub(crate) fn closed_offer_key(offer_id: OfferId) -> String {
     format!("{TASK_OFFER}{offer_id}:closed")
+}
+
+/// Where the pause of a task is, at the root of the background area.
+pub(crate) fn pause_key(task_id: TaskId) -> String {
+    format!("{PAUSE}{task_id}")
+}
+
+/// Where it says who is asked in my place, at the root of the background area.
+pub(crate) fn relief_key(responsibility_id: ResponsibilityId) -> String {
+    format!("{RELIEF}{responsibility_id}")
 }
 
 /// Where the responsibility is, at the root of the family area.

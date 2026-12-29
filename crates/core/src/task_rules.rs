@@ -103,6 +103,24 @@ impl TaskRules {
         }
         Ok(EditStep::Apply)
     }
+
+    /// Whether I can put off this occurrence. Only where somebody is asked
+    /// again: what belongs to a responsibility and is due at some point.
+    pub fn can_postpone(occurrence: &TaskOccurrence, number: u32, me: MemberId) -> bool {
+        let TaskEntry {
+            task,
+            visibility,
+            responsibility,
+            ..
+        } = &occurrence.entry;
+        occurrence.number == number
+            && occurrence.assignee == Some(me)
+            && occurrence.due.is_some()
+            && !occurrence.is_done
+            && *visibility == Visibility::Shared
+            && task.trashed_at.is_none()
+            && responsibility.is_some()
+    }
 }
 
 /// Whether the task is what the form said. A private one is always mine and
@@ -141,6 +159,7 @@ mod tests {
     use super::*;
     use crate::{
         household::{ResponsibilityId, Timestamp},
+        reminder::test_data::{PARTNER, task},
         responsibility::{
             PartOwner, Responsibility,
             test_data::{owners, shoes},
@@ -528,5 +547,29 @@ mod tests {
         let weeks = |weekdays| check(1, Rhythm::Weeks { weekdays });
         assert_eq!(weeks(vec![Weekday::Monday]), Ok(()));
         assert_eq!(weeks(Vec::new()), Err(TaskProblem::NoWeekday));
+    }
+
+    #[test]
+    fn only_my_open_task_of_a_responsibility_can_be_put_off() {
+        type Change = fn(&mut TaskOccurrence);
+        let can = |number, change: Change| {
+            let mut occurrence = task("Boots", date(2027, 1, 5), None);
+            occurrence.entry.responsibility = Some(shoes());
+            change(&mut occurrence);
+            TaskRules::can_postpone(&occurrence, number, ME)
+        };
+        assert!(can(1, |_| {}));
+        assert!(!can(2, |_| {}));
+        let changes: [Change; 6] = [
+            |it| it.assignee = Some(PARTNER),
+            |it| it.due = None,
+            |it| it.is_done = true,
+            |it| it.entry.visibility = Visibility::Private,
+            |it| it.entry.task.trashed_at = Some(Timestamp { unix_millis: 1 }),
+            |it| it.entry.responsibility = None,
+        ];
+        for change in changes {
+            assert!(!can(1, change));
+        }
     }
 }

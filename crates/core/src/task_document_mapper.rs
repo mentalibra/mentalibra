@@ -15,7 +15,8 @@ use crate::{
         read_all, scalar, shorten, text, update_long_text,
     },
     household::{
-        AreaDocument, AssignmentId, DeviceId, MemberId, ResponsibilityId, TaskId, Timestamp,
+        AreaDocument, AssignmentId, DeviceId, MemberId, OfferId, ResponsibilityId, TaskId,
+        Timestamp,
     },
     responsibility::Refusal,
     responsibility_codec::ResponsibilityCodec,
@@ -103,6 +104,14 @@ impl TaskDocumentMapper {
             }
         }
         area
+    }
+
+    /// Whether there was ever an offer with this identifier, also if it is
+    /// closed by now.
+    pub fn knows_offer(area: &AreaDocument, task: &Task, offer_id: OfferId) -> bool {
+        let key = schema::closed_offer_key(offer_id);
+        let is_closed = matches!(area.document.get(ROOT, &key), Ok(Some(_)));
+        is_closed || task.offers.iter().any(|offer| offer.offer_id == offer_id)
     }
 
     /// Every task with a readable title, ordered by identifier.
@@ -862,6 +871,19 @@ mod tests {
             put(&mut area.document, &entry, schema::OFFER, offer);
             assert_eq!(tasks(&area), [task(1)]);
         }
+    }
+
+    #[test]
+    fn an_offer_is_known_for_good() {
+        let area = Mapper::write(family(), &offered(vec![task_offer(1)]));
+        let knows = |area: &AreaDocument, number| {
+            let task = tasks(area).remove(0);
+            Mapper::knows_offer(area, &task, task_offer(number).offer_id)
+        };
+        assert!(knows(&area, 1));
+        assert!(!knows(&area, 2));
+        let area = Mapper::write(area, &task(1));
+        assert!(knows(&area, 1), "also if it was taken back");
     }
 
     #[test]

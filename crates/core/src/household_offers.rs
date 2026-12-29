@@ -1,8 +1,11 @@
 //! What others ask me.
 
 use crate::{
-    membership::Membership, offer_rules::OfferRules, reminder::OpenOffer,
-    responsibility::Responsibility, task_occurrence::TaskOccurrence,
+    membership::Membership,
+    offer_rules::OfferRules,
+    reminder::OpenOffer,
+    responsibility::{Responsibility, USUAL_FOLLOW_UP_DAYS},
+    task_occurrence::TaskOccurrence,
     task_offer_rules::TaskOfferRules,
 };
 
@@ -27,10 +30,13 @@ impl HouseholdOffers {
                 title: one.title.clone(),
                 is_request: offer.proposed_by == offer.to,
                 is_urgent: false,
+                due: None,
+                follow_up_days: one.follow_up_days,
             })
         });
         let tasks = occurrences.iter().filter_map(|occurrence| {
             let task = &occurrence.entry.task;
+            let responsibility = occurrence.entry.responsibility.as_ref();
             let offer = TaskOfferRules::find_current(occurrence, membership)?;
             let asked = TaskOfferRules::find_asked_member(offer);
             let is_mine = offer.declined.is_none() && asked == me;
@@ -40,6 +46,9 @@ impl HouseholdOffers {
                 title: task.title.clone(),
                 is_request: offer.proposed_by == offer.to,
                 is_urgent: offer.is_urgent,
+                due: occurrence.due,
+                follow_up_days: responsibility
+                    .map_or(USUAL_FOLLOW_UP_DAYS, |one| one.follow_up_days),
             })
         });
         responsibilities.chain(tasks).collect()
@@ -58,6 +67,7 @@ mod tests {
             PartOwner, Refusal,
             test_data::{offer, owners, shoes},
         },
+        task_occurrence::LocalDue,
         task_offer::{TaskOffer, test_data::task_offer},
     };
 
@@ -100,6 +110,8 @@ mod tests {
                     title: shoes().title,
                     is_request,
                     is_urgent: false,
+                    due: None,
+                    follow_up_days: 3,
                 },
                 OpenOffer {
                     offer_id: given.offer_id,
@@ -107,6 +119,11 @@ mod tests {
                     title: "Paper".into(),
                     is_request,
                     is_urgent: true,
+                    due: Some(LocalDue {
+                        date: TODAY,
+                        time: None,
+                    }),
+                    follow_up_days: 3,
                 },
             ]
         };

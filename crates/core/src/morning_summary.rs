@@ -295,6 +295,8 @@ mod tests {
             title: title.into(),
             is_request,
             is_urgent: false,
+            due: None,
+            follow_up_days: 3,
         };
         let task_id = Some(open.entry.task.task_id);
         let mut other = open.clone();

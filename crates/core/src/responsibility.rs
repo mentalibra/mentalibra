@@ -6,6 +6,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::household::{AssignmentId, DoingId, MemberId, OfferId, ResponsibilityId, Timestamp};
 
+/// How long nothing is asked again unless somebody chose something else.
+pub const USUAL_FOLLOW_UP_DAYS: u16 = 3;
+
 /// A topic somebody takes care of for good, such as shoes or the car.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Responsibility {

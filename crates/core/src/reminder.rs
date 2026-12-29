@@ -7,9 +7,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     event::CalendarEntry,
+    follow_up::FollowUp,
     household::{FeedId, MemberId, OfferId, TaskId, Timestamp},
     run::RoutineDay,
-    task_occurrence::TaskOccurrence,
+    task_occurrence::{LocalDue, TaskOccurrence},
 };
 
 /// How a member wants to be reminded, on all devices.
@@ -71,6 +72,8 @@ pub struct SeenOffer {
     pub seen_at: Timestamp,
     /// It was named in a notification.
     pub is_shown: bool,
+    /// It was named once more because I did not answer.
+    pub is_shown_again: bool,
 }
 
 /// An offer that waits for my answer.
@@ -84,6 +87,10 @@ pub struct OpenOffer {
     pub is_request: bool,
     /// I am to hear of it at once.
     pub is_urgent: bool,
+    /// Of the task.
+    pub due: Option<LocalDue>,
+    /// After this long I am asked once more.
+    pub follow_up_days: u16,
 }
 
 /// A reminder that waits.
@@ -128,6 +135,12 @@ pub enum ReminderSubject {
     /// A question to me. It begins at zero: when it got here is told by
     /// `seen_offers`.
     Offer([u8; 16]),
+    /// A task is still open. It begins when it is said.
+    StillOpen([u8; 16]),
+    /// The same, and whether somebody should relieve me.
+    OfferRelief([u8; 16]),
+    /// I did not answer a question.
+    Unanswered([u8; 16]),
 }
 
 /// When something private takes place, and nothing about what it is.
@@ -154,6 +167,7 @@ pub struct ReminderSources {
     pub routines: Vec<RoutineDay>,
     /// What others ask me.
     pub offers: Vec<OpenOffer>,
+    pub follow_ups: Vec<FollowUp>,
     /// The feeds that remind like events of our own.
     pub reminding_feeds: BTreeSet<FeedId>,
     pub preferences: ReminderPreferences,
@@ -200,6 +214,10 @@ pub enum ReminderItemKind {
     Offer,
     /// Whether somebody else may have what is mine.
     Request,
+    /// Whether somebody should relieve me.
+    OfferRelief,
+    /// A question I did not answer.
+    Unanswered,
 }
 
 /// People can set these apart in the settings of their phone.
@@ -293,6 +311,7 @@ pub(crate) mod test_data {
     pub fn nothing() -> ReminderSources {
         ReminderSources {
             offers: Vec::new(),
+            follow_ups: Vec::new(),
             me: ME,
             member_ids: BTreeSet::from([ME, PARTNER]),
             occurrences: Vec::new(),

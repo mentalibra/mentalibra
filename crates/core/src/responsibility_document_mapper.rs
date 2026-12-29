@@ -9,14 +9,13 @@ use crate::{
         read_all, shorten, text, update_long_text, write_ids,
     },
     household::{AreaDocument, AssignmentId, DoingId, OfferId, ResponsibilityId, Timestamp},
-    responsibility::{Owners, PartOwner, Refusal, Responsibility, ResponsibilityOffer},
+    responsibility::{
+        Owners, PartOwner, Refusal, Responsibility, ResponsibilityOffer, USUAL_FOLLOW_UP_DAYS,
+    },
     responsibility_codec::ResponsibilityCodec,
     responsibility_rules::ResponsibilityRules,
     schema_version_update::SchemaVersionUpdate,
 };
-
-/// How long a follow-up waits, unless it can be read.
-const USUAL_FOLLOW_UP_DAYS: u16 = 3;
 
 /// If nobody can tell who owns it.
 const NO_OWNERS: Owners = Owners {
