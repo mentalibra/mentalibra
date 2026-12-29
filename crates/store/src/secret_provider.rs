@@ -3,6 +3,7 @@
 use std::iter;
 
 use mentalibra_core::{
+    hand_over::OfferIds,
     household::{
         AreaId, AssignmentId, BusyId, DoingId, EventId, FeedId, ItemId, ListId, MemberId,
         NewHouseholdIds, OfferId, ResponsibilityId, RoutineId, StepId, TaskId,
@@ -147,6 +148,15 @@ impl SecretProvider {
             assignment_id: Self::draw_assignment_id(),
             doing_id: DoingId::from_bytes(draw_bytes()),
             offer_id: OfferId::from_bytes(draw_bytes()),
+        }
+    }
+
+    /// Names an offer and the assignment that may come of it.
+    pub fn draw_offer_ids() -> OfferIds {
+        OfferIds {
+            offer_id: OfferId::from_bytes(draw_bytes()),
+            assignment_id: Self::draw_assignment_id(),
+            doing_id: DoingId::from_bytes(draw_bytes()),
         }
     }
 

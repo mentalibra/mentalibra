@@ -18,6 +18,7 @@ use mentalibra_household::{
     private_interactors::PrivateInteractors,
     recovery_interactors::RecoveryInteractors,
     recovery_notice_interactors::RecoveryNoticeInteractors,
+    responsibility_interactors::ResponsibilityInteractors,
     restore_interactors::RestoreInteractors,
     routine_interactors::RoutineInteractors,
     run_interactors::RunInteractors,
@@ -54,6 +55,7 @@ pub struct Interactors {
     pub calendar: CalendarInteractors,
     pub feeds: FeedInteractors,
     pub lists: ListInteractors,
+    pub responsibilities: ResponsibilityInteractors,
     pub routines: RoutineInteractors,
     pub week_plan: WeekPlanInteractors,
     pub runs: RunInteractors,
@@ -133,6 +135,12 @@ impl Interactors {
                 household.files.clone(),
             ),
             lists: ListInteractors::new(
+                &folder,
+                household.session.clone(),
+                household.sync_queue.clone(),
+                household.notices.clone(),
+            ),
+            responsibilities: ResponsibilityInteractors::new(
                 &folder,
                 household.session.clone(),
                 household.sync_queue.clone(),

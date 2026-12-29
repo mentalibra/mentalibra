@@ -2,6 +2,8 @@
 
 use std::collections::BTreeSet;
 
+use serde::{Deserialize, Serialize};
+
 use crate::household::{AssignmentId, DoingId, MemberId, OfferId, ResponsibilityId, Timestamp};
 
 /// A topic somebody takes care of for good, such as shoes or the car.
@@ -47,7 +49,7 @@ pub enum PartOwner {
 }
 
 /// A part of a responsibility.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum OwnerPart {
     Remembering,
     Doing,

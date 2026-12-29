@@ -34,6 +34,7 @@ mod print_dialog;
 mod private;
 mod recovery;
 mod reminder_system;
+mod responsibilities;
 mod routines;
 mod runs;
 mod scan_spike;
@@ -196,6 +197,15 @@ pub fn run() {
             lists::uncheck_list_item,
             lists::remove_list_item,
             lists::turn_item_into_task,
+            responsibilities::show_responsibilities,
+            responsibilities::show_responsibility,
+            responsibilities::create_responsibility,
+            responsibilities::edit_responsibility,
+            responsibilities::delete_responsibility,
+            responsibilities::restore_responsibility,
+            responsibilities::hand_over_responsibility,
+            responsibilities::answer_offer,
+            responsibilities::withdraw_offer,
             routines::show_routines,
             routines::preview_routine,
             routines::create_routine,

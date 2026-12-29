@@ -9,9 +9,6 @@ use crate::{
     responsibility::{OwnerPart, PartOwner, Responsibility, ResponsibilityOffer},
 };
 
-/// Most characters of a note.
-const MAX_NOTE_CHARS: usize = 500;
-
 /// Decides who has to agree, and which offer counts.
 ///
 /// Nobody gets a part without a say, and nobody loses one. Another device can
@@ -20,6 +17,9 @@ const MAX_NOTE_CHARS: usize = 500;
 pub struct OfferRules;
 
 impl OfferRules {
+    /// Most characters of a note.
+    pub const MAX_NOTE_CHARS: usize = 500;
+
     /// `None` if it is not possible: the parts belong to somebody who is not
     /// asked, they already are where they should go, or they need different
     /// answers.
@@ -28,7 +28,9 @@ impl OfferRules {
         hand_over: &HandOver,
         membership: &Membership,
     ) -> Option<HandOverStep> {
-        if hand_over.note.chars().count() > MAX_NOTE_CHARS || responsibility.trashed_at.is_some() {
+        if hand_over.note.chars().count() > Self::MAX_NOTE_CHARS
+            || responsibility.trashed_at.is_some()
+        {
             return None;
         }
         let mut steps = hand_over.parts.iter().map(|part| {

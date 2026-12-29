@@ -113,7 +113,7 @@ impl HouseholdResponsibilities {
 #[cfg(test)]
 mod tests {
     use mentalibra_core::{
-        local_time::LocalTime, responsibility::PartOwner,
+        local_time::LocalTime, membership::Membership, responsibility::PartOwner,
         responsibility_draft::ResponsibilityDraft, responsibility_factory::ResponsibilityFactory,
         responsibility_update::ResponsibilityUpdate,
     };
@@ -152,7 +152,12 @@ mod tests {
             follow_up_days: 3,
         };
         let ids = SecretProvider::draw_responsibility_ids();
-        ResponsibilityFactory::create(draft, ME, ids, local_time).unwrap()
+        let membership = Membership {
+            me: ME,
+            member_ids: [ME].into(),
+            reachable_ids: [ME].into(),
+        };
+        ResponsibilityFactory::create(draft, &membership, ids, local_time).unwrap()
     }
 
     #[test]

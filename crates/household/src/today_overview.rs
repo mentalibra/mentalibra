@@ -13,7 +13,9 @@ use mentalibra_core::{
 
 use crate::{
     calendar_overview::{CalendarNames, CalendarOverview},
-    dialog::{CalendarRow, PersonName, TaskFilter, TaskGroup, TaskRow, TodaySummary},
+    dialog::{
+        CalendarRow, PersonName, ResponsibilityRow, TaskFilter, TaskGroup, TaskRow, TodaySummary,
+    },
     task_overview::TaskOverview,
 };
 
@@ -26,6 +28,7 @@ impl TodayOverview {
         items: ScheduledItems,
         persons: Vec<PersonName>,
         feeds: &[Feed],
+        offers: Vec<ResponsibilityRow>,
         local_time: &LocalTime,
     ) -> TodaySummary {
         let ScheduledItems {
@@ -53,6 +56,7 @@ impl TodayOverview {
                     (&planned.routine, planned.day, progress, local_time).into()
                 })
                 .collect(),
+            offers,
             first_event_tomorrow: find_first_tomorrow(&entries, names, local_time),
             events: list_rows(entries, names, local_time),
             due_today,
@@ -199,6 +203,7 @@ mod tests {
                 self.list(today),
                 self.persons.clone(),
                 &[],
+                Vec::new(),
                 &local_time(today),
             )
         }
@@ -266,6 +271,7 @@ mod tests {
         fixture.add_task("Some day too", false, None, Visibility::Shared);
         let expected = TodaySummary {
             routines: Vec::new(),
+            offers: Vec::new(),
             date: TODAY,
             events: Vec::new(),
             due_today: Vec::new(),
@@ -315,7 +321,8 @@ mod tests {
             let mut items = fixture.list(TODAY);
             // Only this time, for example.
             items.occurrences[0].assignee = assignee;
-            let today = TodayOverview::build(items, persons.to_vec(), &[], &local_time(TODAY));
+            let today =
+                TodayOverview::build(items, persons.to_vec(), &[], Vec::new(), &local_time(TODAY));
             (today.due_today.len(), today.unassigned.len())
         };
         assert_eq!(show(Some(fixture.me()), &persons), (1, 0));
@@ -326,7 +333,7 @@ mod tests {
         items.occurrences[0].assignee = None;
         items.occurrences[0].entry.visibility = Visibility::Private;
         // Only shared tasks can be taken on.
-        let today = TodayOverview::build(items, persons, &[], &local_time(TODAY));
+        let today = TodayOverview::build(items, persons, &[], Vec::new(), &local_time(TODAY));
         assert_eq!(today.unassigned, []);
     }
 
@@ -473,7 +480,13 @@ mod tests {
             holidays.last_day = last_day;
             holidays.hours = None;
             items.entries = vec![holidays];
-            TodayOverview::build(items, fixture.persons.clone(), &[], &local_time(TODAY))
+            TodayOverview::build(
+                items,
+                fixture.persons.clone(),
+                &[],
+                Vec::new(),
+                &local_time(TODAY),
+            )
         };
         let first = holidays(TODAY, TOMORROW);
         assert!(first.events[0].is_notice);

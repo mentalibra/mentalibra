@@ -3,8 +3,8 @@
 use std::collections::BTreeSet;
 
 use crate::{
-    household::MemberId,
     local_time::LocalTime,
+    membership::Membership,
     responsibility::{
         OwnerPart, Owners, PartOwner, Responsibility, ResponsibilityIds, ResponsibilityOffer,
     },
@@ -16,16 +16,18 @@ use crate::{
 pub struct ResponsibilityFactory;
 
 impl ResponsibilityFactory {
-    /// Nobody gets a part without a say: only `me` and Mentalibra have theirs
+    /// Nobody gets a part without a say: only I and Mentalibra have theirs
     /// at once. A part for somebody else stays open and is offered to them.
     ///
-    /// `None` if the parts are for two others. There is one offer at a time.
+    /// `None` if the parts are for two others, as there is one offer at a time,
+    /// or for somebody who would not hear of it.
     pub fn create(
         draft: ResponsibilityDraft,
-        me: MemberId,
+        membership: &Membership,
         ids: ResponsibilityIds,
         local_time: &LocalTime,
     ) -> Option<Responsibility> {
+        let me = membership.me;
         let own = |owner| match owner {
             PartOwner::Member(member_id) if member_id != me => PartOwner::Nobody,
             owner => owner,
@@ -45,7 +47,7 @@ impl ResponsibilityFactory {
             _ => None,
         });
         let (others, parts): (BTreeSet<_>, BTreeSet<_>) = for_others.unzip();
-        if others.len() > 1 {
+        if others.len() > 1 || !others.is_subset(&membership.reachable_ids) {
             return None;
         }
         let offer = others.first().map(|to| ResponsibilityOffer {
@@ -79,7 +81,7 @@ impl ResponsibilityFactory {
 mod tests {
     use super::*;
     use crate::{
-        household::{AssignmentId, DoingId, OfferId, ResponsibilityId},
+        household::{AssignmentId, DoingId, MemberId, OfferId, ResponsibilityId},
         reminder::test_data::{CHILD, ME, PARTNER, TODAY, local},
         responsibility::test_data::shoes,
         responsibility_draft::test_data::shoes_draft,
@@ -95,13 +97,21 @@ mod tests {
         offer_id: OfferId::from_bytes([4; 16]),
     };
 
+    /// Every device of theirs is suspended.
+    const ASLEEP: MemberId = MemberId::from_bytes([9; 16]);
+
     fn create(remembering: PartOwner, doing: PartOwner) -> Option<Responsibility> {
         let draft = ResponsibilityDraft {
             remembering,
             doing,
             ..shoes_draft()
         };
-        ResponsibilityFactory::create(draft, ME, IDS, &local(TODAY, 12, 0))
+        let membership = Membership {
+            me: ME,
+            member_ids: [ME, PARTNER, CHILD, ASLEEP].into(),
+            reachable_ids: [ME, PARTNER, CHILD].into(),
+        };
+        ResponsibilityFactory::create(draft, &membership, IDS, &local(TODAY, 12, 0))
     }
 
     #[test]
@@ -147,5 +157,10 @@ mod tests {
     #[test]
     fn two_others_cannot_be_asked_at_once() {
         assert_eq!(create(Member(PARTNER), Member(CHILD)), None);
+    }
+
+    #[test]
+    fn whoever_hears_of_nothing_cannot_be_asked() {
+        assert_eq!(create(Member(ME), Member(ASLEEP)), None);
     }
 }

@@ -533,7 +533,7 @@ mod tests {
             AreaDocument, DeviceId, DevicePublicKeys, FamilyKeyUpdate, MemberId, SignedKeyUpdate,
         },
         log_identifiers::LogIdentifiers,
-        responsibility::PartOwner,
+        responsibility::{OwnerPart, PartOwner},
         responsibility_draft::ResponsibilityDraft,
         responsibility_factory::ResponsibilityFactory,
         task_draft::{TaskDraft, TaskEntry},
@@ -555,15 +555,21 @@ mod tests {
     use crate::{
         clock_provider::ClockProvider,
         device_sync::list_entries,
-        dialog::SyncNoticeKind,
+        dialog::{
+            CreateResponsibilityOutcome, HandOverInput, HandOverOutcome, OfferAnswerInput,
+            OfferKind, OfferSummary, PartOwnerInput, PartOwnerName, ResponsibilityFilter,
+            ResponsibilityInput, ResponsibilityOfferKey, ResponsibilityRow,
+            ShowResponsibilityOutcome, SyncNoticeKind, TodaySummary,
+        },
         family_key_update_factory::FamilyKeyUpdateFactory,
         household_devices::HouseholdDevices,
         household_invitation_rules::HouseholdInvitationPurpose,
         household_persons::HouseholdPersons,
-        household_responsibilities::HouseholdResponsibilities,
+        household_responsibilities::{ChangeResponsibilityOutcome, HouseholdResponsibilities},
         household_tasks::HouseholdTasks,
         key_rotation_rules::KeyRotationRules,
         log_entry_factory::LogEntryFactory,
+        responsibility_interactors::ResponsibilityInteractors,
         restored_household::RestoredHousehold,
         session::OpenHousehold,
         setup_interactors::{
@@ -571,6 +577,7 @@ mod tests {
             test_data::{PIN, consent_with, draft, offer},
         },
         sync_notices::SyncNotice,
+        today_interactors::TodayInteractors,
     };
 
     /// The phone confirms a recovery sheet. A new device restores with it
@@ -1980,8 +1987,8 @@ mod tests {
             .collect()
     }
 
-    fn find_me(home: &TestHome) -> MemberId {
-        HouseholdPersons::new(home.session.clone(), home.changes()).find_own()
+    fn persons(home: &TestHome) -> HouseholdPersons {
+        HouseholdPersons::new(home.session.clone(), home.changes())
     }
 
     #[test]
@@ -1992,7 +1999,8 @@ mod tests {
         phone.sync.start_answering();
         robins.sync.start_answering();
         let local_time = ClockProvider::read_local_time();
-        let (alex, robin) = (find_me(&phone), find_me(&robins));
+        let membership = persons(&robins).find_membership();
+        let (alex, robin) = (persons(&phone).find_own(), membership.me);
 
         // Alex adds a task while Robin takes on the shoes.
         let ids = SecretProvider::draw_responsibility_ids();
@@ -2004,7 +2012,7 @@ mod tests {
             knowledge: String::new(),
             follow_up_days: 3,
         };
-        let shoes = ResponsibilityFactory::create(shoes, robin, ids, &local_time).unwrap();
+        let shoes = ResponsibilityFactory::create(shoes, &membership, ids, &local_time).unwrap();
         let responsibilities =
             |home: &TestHome| HouseholdResponsibilities::new(home.session.clone(), home.changes());
         responsibilities(&robins).save(&shoes).unwrap();
@@ -2038,5 +2046,128 @@ mod tests {
         // Nobody has to write anything when Robin leaves.
         phone.remove(robins.device_id());
         assert_eq!(list_assignees(&phone), boots(None));
+    }
+
+    /// The page of the responsibilities on this device.
+    fn open_page(home: &TestHome) -> ResponsibilityInteractors {
+        let session = home.session.clone();
+        let (queue, notices) = (home.queue.clone(), home.notices.clone());
+        ResponsibilityInteractors::new(home.device.folder.path(), session, queue, notices)
+    }
+
+    fn list_offers(home: &TestHome) -> Vec<ResponsibilityRow> {
+        let page = open_page(home);
+        page.show_responsibilities(ResponsibilityFilter::Active)
+            .offers
+    }
+
+    fn show_today(home: &TestHome) -> TodaySummary {
+        let session = home.session.clone();
+        let (queue, notices) = (home.queue.clone(), home.notices.clone());
+        TodayInteractors::new(home.device.folder.path(), session, queue, notices).show_today()
+    }
+
+    #[test]
+    fn a_responsibility_changes_hands_once_the_other_side_agrees() {
+        let mut peers = loopback_peers(2).into_iter();
+        let phone = TestHome::founded(peers.next().unwrap());
+        let robins = phone.invite(peers.next().unwrap(), robin());
+        phone.sync.start_answering();
+        robins.sync.start_answering();
+        let (alex, robin) = (persons(&phone).find_own(), persons(&robins).find_own());
+        let (alexs_page, robins_page) = (open_page(&phone), open_page(&robins));
+        let own = PartOwnerInput::Member(alex.to_string());
+        let shoes = ResponsibilityInput {
+            title: "Shoes".into(),
+            person_ids: Vec::new(),
+            remembering: own.clone(),
+            doing: own,
+            knowledge: "Size 31".into(),
+            follow_up_days: 3,
+        };
+        let created = alexs_page.create_responsibility(shoes).unwrap();
+        assert_eq!(created, CreateResponsibilityOutcome::Saved);
+        let active = ResponsibilityFilter::Active;
+        let shown = alexs_page.show_responsibilities(active);
+        assert_eq!(shown.askable_ids, [robin.to_string()]);
+        let id = shown.groups[0].rows[0].responsibility_id.clone();
+        let offer = |parts: &[OwnerPart], note: &str| {
+            let input = HandOverInput {
+                responsibility_id: id.clone(),
+                parts: parts.to_vec(),
+                to: PartOwnerInput::Member(robin.to_string()),
+                note: note.into(),
+            };
+            let outcome = alexs_page.hand_over_responsibility(input).unwrap();
+            assert_eq!(outcome, HandOverOutcome::Offered);
+        };
+        let find_offer = |home: &TestHome| list_offers(home).remove(0).offer.unwrap();
+        let answer = |offer: &OfferSummary, is_accepted| {
+            let input = OfferAnswerInput {
+                key: ResponsibilityOfferKey {
+                    responsibility_id: id.clone(),
+                    offer_id: offer.offer_id.clone(),
+                },
+                is_accepted,
+                note: " Next month ".into(),
+            };
+            robins_page.answer_offer(input).unwrap()
+        };
+        let withdraw = |page: &ResponsibilityInteractors, offer: &OfferSummary| {
+            let key = ResponsibilityOfferKey {
+                responsibility_id: id.clone(),
+                offer_id: offer.offer_id.clone(),
+            };
+            page.withdraw_offer(&key).unwrap()
+        };
+        let saved = ChangeResponsibilityOutcome::Saved;
+        let outdated = ChangeResponsibilityOutcome::Outdated;
+
+        // Robin would rather not take on everything.
+        offer(&[OwnerPart::Remembering, OwnerPart::Doing], " Please ");
+        phone.sync_until(|| !list_offers(&robins).is_empty());
+        let asked = find_offer(&robins);
+        assert_eq!(
+            (asked.kind, asked.note.as_str()),
+            (OfferKind::OfferedToMe, "Please")
+        );
+        assert_eq!(withdraw(&robins_page, &asked), outdated, "not Robin's");
+        assert_eq!(answer(&asked, false), saved);
+        assert_eq!(answer(&asked, true), outdated, "already answered");
+        assert_eq!(list_offers(&robins), []);
+        phone.sync_until(|| find_offer(&phone).refusal.is_some());
+        assert_eq!(show_today(&phone).offers, list_offers(&phone));
+        let declined = find_offer(&phone);
+        assert_eq!(declined.refusal.as_deref(), Some("Next month"));
+        assert_eq!(declined.kind, OfferKind::WaitingForOther);
+        assert_eq!(withdraw(&alexs_page, &declined), saved);
+        assert_eq!(withdraw(&alexs_page, &declined), outdated);
+        assert_eq!(list_offers(&phone), []);
+
+        // But getting the shoes is fine.
+        offer(&[OwnerPart::Doing], "");
+        phone.sync_until(|| !list_offers(&robins).is_empty());
+        assert_eq!(answer(&asked, true), outdated, "not the one that is shown");
+        assert_eq!(answer(&find_offer(&robins), true), saved);
+        phone.sync_until(|| list_offers(&phone).is_empty());
+        for (page, remembering, doing) in [
+            (
+                &alexs_page,
+                PartOwnerName::Me,
+                PartOwnerName::Other("Robin".into()),
+            ),
+            (
+                &robins_page,
+                PartOwnerName::Other("Alex".into()),
+                PartOwnerName::Me,
+            ),
+        ] {
+            let ShowResponsibilityOutcome::Found(details) = page.show_responsibility(&id) else {
+                panic!("it is gone");
+            };
+            let row = details.row;
+            assert_eq!((row.remembering, row.doing), (remembering, doing));
+            assert_eq!(details.draft.knowledge, "Size 31");
+        }
     }
 }
