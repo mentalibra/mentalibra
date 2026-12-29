@@ -100,6 +100,13 @@ pub fn run() {
         // Local notifications: AlarmManager on Android (no Google services),
         // toast notifications on Windows. Spike #3.
         .plugin(tauri_plugin_notification::init())
+        // Links from notes, in the browser. The page asks first, so a tap
+        // alone opens nothing.
+        .plugin(
+            tauri_plugin_opener::Builder::new()
+                .open_js_links_on_click(false)
+                .build(),
+        )
         .manage(ai_spike::AiState::default())
         .manage(scan_spike::ScanState::default())
         .manage(sync_spike::SpikeState::default())

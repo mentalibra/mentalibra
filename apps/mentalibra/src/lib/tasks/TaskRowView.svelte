@@ -2,6 +2,7 @@
   import type { Snippet } from "svelte";
   import { pickLocale, t } from "#lib/i18n.ts";
   import type { ListKey } from "#lib/lists/lists.ts";
+  import NotesView from "./NotesView.svelte";
   import { rhythmText } from "./rhythm.ts";
   import TaskOfferView from "./TaskOfferView.svelte";
   import { dueText, type TaskRow } from "./tasks.ts";
@@ -99,6 +100,9 @@
       <button class="text list" onclick={() => onopenlist?.(key)}>
         {t(locale, "taskFromListNamed").replace("{name}", () => name)}
       </button>
+    {/if}
+    {#if row.draft.notes}
+      <NotesView notes={row.draft.notes} />
     {/if}
   </div>
   {@render children?.()}
