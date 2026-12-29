@@ -197,6 +197,7 @@ pub(crate) const STORE: &str = "store";
 pub(crate) const URGENCY: &str = "urgency";
 pub(crate) const DONE: &str = "done";
 pub(crate) const MOVED_AT: &str = "moved_at";
+pub(crate) const RESET_ID: &str = "reset_id";
 
 pub(crate) const PLACE: &str = "place";
 pub(crate) const BUSY_ID: &str = "busy_id";

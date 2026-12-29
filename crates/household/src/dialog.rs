@@ -736,6 +736,44 @@ pub enum CreateListOutcome {
     PrivateAreaLocked,
 }
 
+/// What resetting a list has changed. The page hands it back to undo it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListReset {
+    /// Hexadecimal.
+    pub reset_id: String,
+    pub items: Vec<ResetItem>,
+}
+
+/// How an entry was checked off before.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResetItem {
+    /// Hexadecimal.
+    pub item_id: String,
+    pub done_at: Timestamp,
+    /// Hexadecimal.
+    pub done_by: String,
+}
+
+/// How resetting a list ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", content = "value")]
+pub enum ResetListOutcome {
+    Reset(ListReset),
+    /// It is gone, in the trash, or private and locked by now.
+    Missing,
+}
+
+/// How copying a list ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", content = "value")]
+pub enum CopyListOutcome {
+    /// The new list.
+    Saved(ListKey),
+    Invalid(ListProblem),
+    /// It is gone, in the trash, or private and locked by now.
+    Missing,
+}
+
 /// Which entries of all shopping lists the page shows.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct ShoppingFilter {

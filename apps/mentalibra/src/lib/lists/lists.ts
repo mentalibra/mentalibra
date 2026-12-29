@@ -62,7 +62,12 @@ export type ItemGroup = { store: string | null; items: ItemRow[] };
 
 export type ShoppingSummary = { stores: string[]; groups: ItemGroup[] };
 
-export type ListProblem = "NameMissing" | "TextMissing" | "TextTooLong";
+export type ListProblem =
+  | "NameMissing"
+  | "TextMissing"
+  | "TextTooLong"
+  /** To copy it. */
+  | "TooManyItems";
 
 export type CreateListOutcome =
   | { kind: "Saved"; value: ListKey }
@@ -72,6 +77,20 @@ export type CreateListOutcome =
 /** Missing: gone, in the trash, or private and locked by now. */
 export type ChangeListOutcome =
   | { kind: "Saved" }
+  | { kind: "Invalid"; value: ListProblem }
+  | { kind: "Missing" };
+
+/** Handed back to undo it. */
+export type ListReset = {
+  reset_id: string;
+  items: { item_id: string; done_at: number; done_by: string }[];
+};
+
+export type ResetListOutcome =
+  { kind: "Reset"; value: ListReset } | { kind: "Missing" };
+
+export type CopyListOutcome =
+  | { kind: "Saved"; value: ListKey }
   | { kind: "Invalid"; value: ListProblem }
   | { kind: "Missing" };
 
@@ -105,6 +124,18 @@ export const deleteList = (key: ListKey) =>
 
 export const restoreList = (key: ListKey) =>
   invoke<ChangeListOutcome>("restore_list", { key });
+
+/** Opens everything that was checked off. */
+export const resetList = (key: ListKey) =>
+  invoke<ResetListOutcome>("reset_list", { key });
+
+/** What somebody has touched since stays as it is. */
+export const undoListReset = (key: ListKey, reset: ListReset) =>
+  invoke<ChangeListOutcome>("undo_list_reset", { key, reset });
+
+/** A new list with the same entries, all open. */
+export const copyList = (key: ListKey, name: string) =>
+  invoke<CopyListOutcome>("copy_list", { key, name });
 
 export const addListItem = (key: ListKey, input: ItemInput) =>
   invoke<ChangeListOutcome>("add_list_item", { key, input });

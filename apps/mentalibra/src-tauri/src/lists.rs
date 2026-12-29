@@ -2,8 +2,9 @@
 
 use mentalibra_household::{
     dialog::{
-        CreateListOutcome, ItemEditInput, ItemInput, ItemKey, ListFilter, ListInput, ListKey,
-        ListSummary, ListsSummary, ShoppingFilter, ShoppingSummary, TaskInput,
+        CopyListOutcome, CreateListOutcome, ItemEditInput, ItemInput, ItemKey, ListFilter,
+        ListInput, ListKey, ListReset, ListSummary, ListsSummary, ResetListOutcome, ShoppingFilter,
+        ShoppingSummary, TaskInput,
     },
     household_lists::{ChangeListOutcome, TurnIntoTaskOutcome},
 };
@@ -158,5 +159,42 @@ pub fn turn_item_into_task(
         .run(&app, |interactors| {
             interactors.lists.turn_item_into_task(&key, input)
         })
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(async)]
+pub fn reset_list(
+    app: AppHandle,
+    interactors: State<'_, SharedInteractors>,
+    key: ListKey,
+) -> Result<ResetListOutcome, String> {
+    interactors
+        .run(&app, |interactors| interactors.lists.reset_list(&key))
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(async)]
+pub fn undo_list_reset(
+    app: AppHandle,
+    interactors: State<'_, SharedInteractors>,
+    key: ListKey,
+    reset: ListReset,
+) -> Result<ChangeListOutcome, String> {
+    interactors
+        .run(&app, |interactors| {
+            interactors.lists.undo_list_reset(&key, reset)
+        })
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(async)]
+pub fn copy_list(
+    app: AppHandle,
+    interactors: State<'_, SharedInteractors>,
+    key: ListKey,
+    name: String,
+) -> Result<CopyListOutcome, String> {
+    interactors
+        .run(&app, |interactors| interactors.lists.copy_list(&key, &name))
         .map_err(|error| error.to_string())
 }

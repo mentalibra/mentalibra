@@ -7,7 +7,7 @@ use automerge::{AutoCommit, ObjId, ROOT, ReadDoc, ScalarValue};
 use crate::{
     area_schema as schema,
     document_fields::{child, delete, new_map, number, put, text},
-    household::{AreaDocument, ItemId, ListId, MemberId, Timestamp},
+    household::{AreaDocument, ItemId, ListId, MemberId, ResetId, Timestamp},
     list::{HouseholdList, ItemDone, ListItem, ListKind, Urgency},
     list_draft::ListEntry,
     visibility::Visibility,
@@ -60,6 +60,10 @@ impl ListDocumentMapper {
             write_done(document, &entry, item.done);
         }
         write_time(document, &entry, schema::MOVED_AT, item.moved_at);
+        if reset_id_in(document, &entry) != item.reset_id {
+            let reset_id = item.reset_id.map(|id| id.to_string());
+            put_or_delete(document, &entry, schema::RESET_ID, reset_id);
+        }
         area
     }
 
@@ -157,6 +161,7 @@ fn item_in(document: &AutoCommit, field: &str) -> Option<ListItem> {
         urgency: urgency_in(document, &entry),
         done: done_in(document, &entry),
         moved_at: time_in(document, &entry, schema::MOVED_AT),
+        reset_id: reset_id_in(document, &entry),
         created_at: created_at_in(document, &entry),
     })
 }
@@ -169,6 +174,10 @@ fn time_in(document: &AutoCommit, entry: &ObjId, key: &str) -> Option<Timestamp>
 fn created_at_in(document: &AutoCommit, entry: &ObjId) -> Timestamp {
     let unset = Timestamp { unix_millis: 0 };
     time_in(document, entry, schema::CREATED_AT).unwrap_or(unset)
+}
+
+fn reset_id_in(document: &AutoCommit, entry: &ObjId) -> Option<ResetId> {
+    ResetId::parse(&text(document, entry, schema::RESET_ID)?)
 }
 
 fn done_in(document: &AutoCommit, entry: &ObjId) -> Option<ItemDone> {
@@ -215,6 +224,7 @@ mod tests {
     use crate::{
         household_document_mapper::{HouseholdDocumentMapper, test_data::*},
         list_draft::test_data::{item, list},
+        list_item_update::ListItemUpdate,
         task_document_mapper::TaskDocumentMapper,
         task_draft::test_data::task_entry,
     };
@@ -256,6 +266,7 @@ mod tests {
             store: Some("Rossmann".into()),
             urgency: Some(Urgency::Soon),
             moved_at: Some(AT),
+            reset_id: Some(ResetId::from_bytes([3; 16])),
             ..done_by(ALEX, item)
         }
     }
@@ -358,6 +369,26 @@ mod tests {
     }
 
     #[test]
+    fn a_reset_opens_only_what_was_done_before() {
+        let reset_id = ResetId::from_bytes([3; 16]);
+        let reset = |area: AreaDocument| {
+            let items = lists(&area).remove(0).items;
+            let (items, _) = ListItemUpdate::reset(items, reset_id);
+            items.iter().fold(area, Mapper::write_item)
+        };
+        let mut one = Mapper::write_item(family(), &done_by(ALEX, item(1, 11)));
+        let mut other = fork(&mut one);
+        one = reset(one);
+        other = Mapper::write_item(other, &done_by(ROBIN, item(1, 10)));
+        let open = ListItem {
+            reset_id: Some(reset_id),
+            ..item(1, 11)
+        };
+        let expected = [done_by(ROBIN, item(1, 10)), open];
+        assert_eq!(items_after_merge(one, other), expected);
+    }
+
+    #[test]
     fn turned_into_a_task_twice_there_is_one_task() {
         let mut one = family();
         let mut other = fork(&mut one);
@@ -428,6 +459,7 @@ mod tests {
         put(document, &broken, schema::URGENCY, "never");
         put(document, &broken, schema::DONE, true);
         put(document, &broken, schema::MOVED_AT, "now");
+        put(document, &broken, schema::RESET_ID, 1);
         delete(document, &broken, schema::CREATED_AT);
         let without_text = entry_of(document, item_field(14));
         put(document, &without_text, schema::TEXT, 1);

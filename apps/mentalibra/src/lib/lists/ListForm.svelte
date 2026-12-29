@@ -5,6 +5,7 @@
   import PrivatePinForm from "#lib/household/PrivatePinForm.svelte";
   import { pickLocale, t, type MessageKey } from "#lib/i18n.ts";
   import {
+    copyList,
     createList,
     renameList,
     type ListKey,
@@ -13,13 +14,14 @@
   } from "./lists.ts";
 
   type Props = {
-    /** The list to rename. Without it a new one is created. */
+    /** The list to rename or copy. Without it a new one is created. */
     list?: { key: ListKey; name: string };
+    copies?: boolean;
     onsaved: (key: ListKey) => void;
     onclose: () => void;
   };
 
-  let { list, onsaved, onclose }: Props = $props();
+  let { list, copies = false, onsaved, onclose }: Props = $props();
 
   const locale = pickLocale(navigator.language);
   const kinds: [ListKind, MessageKey, MessageKey][] = [
@@ -28,8 +30,14 @@
   ];
   // The form keeps what it began with, whatever a sync brings meanwhile.
   // svelte-ignore state_referenced_locally
-  const renamed = $state.snapshot(list);
-  let name = $state(renamed?.name ?? "");
+  const known = $state.snapshot(list);
+  const problems: Record<ListProblem, MessageKey> = {
+    NameMissing: "listNameMissing",
+    TextMissing: "listNameMissing",
+    TextTooLong: "textTooLong",
+    TooManyItems: "listTooLongToCopy",
+  };
+  let name = $state(known?.name ?? "");
   let kind = $state<ListKind>("Topic");
   let isPrivate = $state(false);
   let problem = $state<ListProblem | null>(null);
@@ -37,7 +45,7 @@
   let needsPin = $state(false);
   let busy = $state(false);
 
-  const hasChanges = () => name !== (renamed?.name ?? "") || isPrivate;
+  const hasChanges = () => name !== (known?.name ?? "") || isPrivate;
 
   async function save() {
     if (busy) return;
@@ -47,11 +55,13 @@
     needsPin = false;
     leaving.asked = false;
     try {
-      if (renamed) {
-        const outcome = await renameList(renamed.key, name);
+      if (known) {
+        const outcome = copies
+          ? await copyList(known.key, name)
+          : { value: known.key, ...(await renameList(known.key, name)) };
         if (outcome.kind === "Invalid") problem = outcome.value;
         else if (outcome.kind === "Missing") failure = "listMissing";
-        else onsaved(renamed.key);
+        else onsaved(outcome.value);
       } else {
         const visibility = isPrivate ? "Private" : "Shared";
         const outcome = await createList({ name, kind, visibility });
@@ -83,13 +93,11 @@
 >
   <Field
     label={t(locale, "listName")}
-    problem={problem
-      ? t(locale, problem === "NameMissing" ? "listNameMissing" : "textTooLong")
-      : undefined}
+    problem={problem ? t(locale, problems[problem]) : undefined}
     bind:value={name}
     autocomplete="off"
   />
-  {#if !renamed}
+  {#if !known}
     <fieldset>
       <legend>{t(locale, "listKind")}</legend>
       {#each kinds as [value, label, hint] (value)}

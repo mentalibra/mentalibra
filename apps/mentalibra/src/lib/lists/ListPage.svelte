@@ -22,17 +22,20 @@
     itemKey,
     keepChecked,
     removeListItem,
+    resetList,
     showList,
     suggestItems,
     taskFilterOf,
     turnItemIntoTask,
     toggled,
     uncheckListItem,
+    undoListReset,
     type ChangeListOutcome,
     type ItemRow,
     type ItemTask,
     type ListKey,
     type ListProblem,
+    type ListReset,
     type ListSummary,
     type Urgency,
   } from "./lists.ts";
@@ -41,12 +44,14 @@
     list: ListKey;
     household: HouseholdSummary;
     onclose: () => void;
+    onopen: (list: ListKey) => void;
     ondelete: (list: ListSummary) => void;
     /** Leads to the task an entry was turned into. */
     onopentask: (taskId: string, filter: TaskFilter) => void;
   };
 
-  let { list, household, onclose, ondelete, onopentask }: Props = $props();
+  let { list, household, onclose, onopen, ondelete, onopentask }: Props =
+    $props();
 
   const UNDO_MILLIS = 10_000;
 
@@ -60,7 +65,7 @@
   let shown = $state.raw<ListSummary | null>(null);
   let failed = $state(false);
   let isMissing = $state(false);
-  let view = $state<"list" | "rename" | "edit" | "task">("list");
+  let view = $state<"list" | "rename" | "copy" | "edit" | "task">("list");
   /** The entry on the form. */
   let chosen = $state.raw<ItemRow | null>(null);
   let persons = $state.raw<PersonName[]>([]);
@@ -68,6 +73,8 @@
   let checked = $state.raw<ReadonlySet<string>>(new Set());
   /** What was just removed, as long as it can be undone here. */
   let removed = $state.raw<ItemRow | null>(null);
+  /** The same for the whole list. */
+  let reset = $state.raw<ListReset | null>(null);
   let problem = $state<MessageKey | null>(null);
 
   let text = $state("");
@@ -84,11 +91,13 @@
   const title = $derived(
     view === "rename"
       ? t(locale, "renameList")
-      : view === "edit"
-        ? t(locale, "editItem")
-        : view === "task"
-          ? t(locale, "turnIntoTask")
-          : (shown?.name ?? ""),
+      : view === "copy"
+        ? t(locale, "copyList")
+        : view === "edit"
+          ? t(locale, "editItem")
+          : view === "task"
+            ? t(locale, "turnIntoTask")
+            : (shown?.name ?? ""),
   );
 
   async function load() {
@@ -115,6 +124,7 @@
   async function change(changing: Promise<ChangeListOutcome>) {
     problem = null;
     removed = null;
+    reset = null;
     try {
       const outcome = await changing;
       if (outcome.kind === "Missing") problem = "itemMissing";
@@ -168,6 +178,20 @@
     if (await change(removeListItem(row.key))) removed = row;
   }
 
+  async function startAnew() {
+    problem = null;
+    removed = null;
+    try {
+      const outcome = await resetList(list);
+      checked = new Set();
+      if (outcome.kind === "Missing") problem = "listMissing";
+      else reset = outcome.value;
+      await load();
+    } catch {
+      problem = "listNotSaved";
+    }
+  }
+
   /** The form of a task needs to know who there is. */
   async function openTaskForm() {
     try {
@@ -187,8 +211,8 @@
 
   // Undoing is offered for a while.
   $effect(() => {
-    if (!removed) return;
-    const timer = setTimeout(() => (removed = null), UNDO_MILLIS);
+    if (!removed && !reset) return;
+    const timer = setTimeout(() => (removed = reset = null), UNDO_MILLIS);
     return () => clearTimeout(timer);
   });
 
@@ -217,6 +241,14 @@
     <ListForm
       list={{ key: list, name: shown.name }}
       onsaved={finish}
+      onclose={finish}
+    />
+  {:else if view === "copy" && shown}
+    <p>{t(locale, "copyListIntro")}</p>
+    <ListForm
+      list={{ key: list, name: shown.name }}
+      copies
+      onsaved={onopen}
       onclose={finish}
     />
   {:else if view === "edit" && shown && chosen}
@@ -385,6 +417,14 @@
           </ul>
         </details>
       {/if}
+      {#if summary.done_items.some((row) => row.task === null)}
+        <button class="quiet" onclick={startAnew}>
+          {t(locale, "resetList")}
+        </button>
+      {/if}
+      <button class="quiet" onclick={() => (view = "copy")}>
+        {t(locale, "copyList")}
+      </button>
       <button class="quiet" onclick={() => (view = "rename")}>
         {t(locale, "rename")}
       </button>
@@ -400,6 +440,17 @@
           <button
             class="quiet"
             onclick={() => change(addListItem(list, row.draft))}
+          >
+            {t(locale, "undo")}
+          </button>
+        </div>
+      {:else if reset}
+        {@const done = reset}
+        <div class="undo" role="status">
+          <span>{t(locale, "listWasReset")}</span>
+          <button
+            class="quiet"
+            onclick={() => change(undoListReset(list, done))}
           >
             {t(locale, "undo")}
           </button>

@@ -6,7 +6,7 @@ use mentalibra_core::{
     due_factory::DueFactory,
     household::{ItemId, ListId},
     list::ListItem,
-    list_draft::{ListDraft, ListItemDraft, ListItemEdit},
+    list_draft::{ListDraft, ListEntry, ListItemDraft, ListItemEdit},
     list_entries::ListEntries,
     list_factory::ListFactory,
     list_item_factory::ListItemFactory,
@@ -28,8 +28,9 @@ use crate::{
     area_changes::AreaChanges,
     clock_provider::ClockProvider,
     dialog::{
-        CreateListOutcome, ItemEditInput, ItemInput, ItemKey, ListFilter, ListInput, ListKey,
-        ListSummary, ListsSummary, ShoppingFilter, ShoppingSummary, TaskInput,
+        CopyListOutcome, CreateListOutcome, ItemEditInput, ItemInput, ItemKey, ListFilter,
+        ListInput, ListKey, ListReset, ListSummary, ListsSummary, ResetListOutcome, ShoppingFilter,
+        ShoppingSummary, TaskInput,
     },
     household_lists::{ChangeListOutcome, HouseholdLists, SaveListOutcome, TurnIntoTaskOutcome},
     household_persons::HouseholdPersons,
@@ -86,10 +87,7 @@ impl ListInteractors {
     /// # Panics
     /// If the household is locked.
     pub fn show_list(&self, key: &ListKey) -> Option<ListSummary> {
-        let list_id = ListId::parse(&key.list_id)?;
-        let mut lists = ListEntries::list_active(self.lists.list());
-        lists.retain(|entry| entry.visibility == visibility_of(key.is_private));
-        let entry = ListEntries::find(lists, list_id)?;
+        let entry = self.find_list(key)?;
         let local_time = ClockProvider::read_local_time();
         let tasks = TaskOccurrences::list(self.tasks.list(), &local_time);
         Some(ListOverview::build_list(entry, &tasks))
@@ -129,6 +127,67 @@ impl ListInteractors {
                 let is_active = list.trashed_at.is_none();
                 is_active.then(|| ListUpdate::rename(list, name.to_owned()))
             })
+        })
+    }
+
+    /// Opens everything that was checked off, to use the list again.
+    pub fn reset_list(&self, key: &ListKey) -> Result<ResetListOutcome, SaveError> {
+        let reset_id = SecretProvider::draw_reset_id();
+        let mut done = None;
+        self.change_list(key, |lists, list_id, visibility| {
+            lists.change_items(list_id, visibility, |items| {
+                let (items, reset) = ListItemUpdate::reset(items, reset_id);
+                done = Some(reset);
+                items
+            })
+        })?;
+        let done = done.as_ref().map(Into::into);
+        Ok(done.map_or(ResetListOutcome::Missing, ResetListOutcome::Reset))
+    }
+
+    /// Whatever somebody has touched since stays as it is.
+    pub fn undo_list_reset(
+        &self,
+        key: &ListKey,
+        reset: ListReset,
+    ) -> Result<ChangeListOutcome, SaveError> {
+        let Some(reset) = reset.into() else {
+            return Ok(ChangeListOutcome::Missing);
+        };
+        self.change_list(key, |lists, list_id, visibility| {
+            lists.change_items(list_id, visibility, |items| {
+                ListItemUpdate::undo_reset(items, &reset)
+            })
+        })
+    }
+
+    /// Creates a list with the same entries, all open, where the other one is.
+    ///
+    /// # Panics
+    /// If the household is locked.
+    pub fn copy_list(&self, key: &ListKey, name: &str) -> Result<CopyListOutcome, SaveError> {
+        let name = name.trim();
+        let Some(original) = self.find_list(key) else {
+            return Ok(CopyListOutcome::Missing);
+        };
+        let checked = ListRules::check_name(name).and_then(|()| ListRules::check_copy(&original));
+        if let Err(problem) = checked {
+            return Ok(CopyListOutcome::Invalid(problem));
+        }
+        let list_id = SecretProvider::draw_list_id();
+        let item_ids = original
+            .items
+            .iter()
+            .map(|_| SecretProvider::draw_item_id());
+        let item_ids = item_ids.collect();
+        let local_time = ClockProvider::read_local_time();
+        let copy = ListFactory::copy(original, name.to_owned(), list_id, item_ids, &local_time);
+        Ok(match self.lists.save(&copy)? {
+            SaveListOutcome::Saved => CopyListOutcome::Saved(ListKey {
+                list_id: list_id.to_string(),
+                is_private: key.is_private,
+            }),
+            SaveListOutcome::PrivateAreaLocked => CopyListOutcome::Missing,
         })
     }
 
@@ -246,6 +305,13 @@ impl ListInteractors {
         Ok(refused.map_or(outcome, TurnIntoTaskOutcome::Invalid))
     }
 
+    fn find_list(&self, key: &ListKey) -> Option<ListEntry> {
+        let list_id = ListId::parse(&key.list_id)?;
+        let mut lists = ListEntries::list_active(self.lists.list());
+        lists.retain(|entry| entry.visibility == visibility_of(key.is_private));
+        ListEntries::find(lists, list_id)
+    }
+
     /// The page hands back what it was given. Anything else is no list.
     fn change_list(
         &self,
@@ -294,8 +360,8 @@ mod tests {
     use super::*;
     use crate::{
         dialog::{
-            DueInput, ItemTask, OccurrenceKey, RhythmInput, RhythmUnit, TaskEditInput, TaskFilter,
-            TaskRow,
+            DueInput, ItemTask, OccurrenceKey, ResetItem, RhythmInput, RhythmUnit, TaskEditInput,
+            TaskFilter, TaskRow,
         },
         setup_interactors::test_data::*,
         task_interactors::TaskInteractors,
@@ -678,5 +744,82 @@ mod tests {
         let row = fixture.tasks(TaskFilter::All).remove(0);
         assert_eq!(row.date, Some(jiff::civil::date(2027, 1, 4)));
         assert!(row.is_recurring);
+    }
+
+    #[test]
+    fn a_reset_list_can_be_used_again_and_the_reset_taken_back() {
+        for visibility in [Visibility::Shared, Visibility::Private] {
+            let (fixture, key) = Fixture::with_item(visibility);
+            let lists = &fixture.lists;
+            lists.add_list_item(&key, item("Towel")).unwrap();
+            lists.add_list_item(&key, item("Hat")).unwrap();
+            for _ in 0..2 {
+                lists.check_off_list_item(&fixture.item(&key)).unwrap();
+            }
+            let before = fixture.list(&key);
+            assert_eq!((before.open_items.len(), before.done_items.len()), (1, 2));
+            let ResetListOutcome::Reset(reset) = lists.reset_list(&key).unwrap() else {
+                panic!("the list was not reset")
+            };
+            assert_eq!(reset.items.len(), 2);
+            assert_eq!(fixture.list(&key).open_items.len(), 3);
+            let undo = |reset| lists.undo_list_reset(&key, reset).unwrap();
+            assert_eq!(undo(reset.clone()), SAVED);
+            assert_eq!(fixture.list(&key), before);
+            for broken in [
+                ListReset {
+                    reset_id: "?".into(),
+                    ..reset.clone()
+                },
+                ListReset {
+                    items: vec![ResetItem {
+                        done_by: "?".into(),
+                        ..reset.items[0].clone()
+                    }],
+                    ..reset.clone()
+                },
+                ListReset {
+                    items: vec![ResetItem {
+                        item_id: "?".into(),
+                        ..reset.items[0].clone()
+                    }],
+                    ..reset.clone()
+                },
+            ] {
+                assert_eq!(undo(broken), MISSING);
+            }
+            lists.delete_list(&key).unwrap();
+            assert_eq!(lists.reset_list(&key).unwrap(), ResetListOutcome::Missing);
+            assert_eq!(undo(reset), MISSING);
+        }
+    }
+
+    #[test]
+    fn a_copy_stays_where_the_list_is() {
+        for visibility in [Visibility::Shared, Visibility::Private] {
+            let (fixture, key) = Fixture::with_item(visibility);
+            let lists = &fixture.lists;
+            lists.check_off_list_item(&fixture.item(&key)).unwrap();
+            let family = fixture.file(Visibility::Shared);
+            let CopyListOutcome::Saved(copy) = lists.copy_list(&key, " Baltic Sea ").unwrap()
+            else {
+                panic!("the list was not copied")
+            };
+            let is_private = visibility == Visibility::Private;
+            assert_eq!(copy.is_private, is_private);
+            assert_eq!(fixture.file(Visibility::Shared) == family, is_private);
+            let shown = fixture.list(&copy);
+            assert_eq!(shown.name, "Baltic Sea");
+            assert_eq!(shown.open_items[0].draft, item("Soap"));
+            assert_eq!(shown.done_items, []);
+            assert_eq!(fixture.list(&key).done_items.len(), 1, "it is as it was");
+
+            let missing = ListProblem::NameMissing;
+            let outcome = lists.copy_list(&key, " ").unwrap();
+            assert_eq!(outcome, CopyListOutcome::Invalid(missing));
+            lists.delete_list(&key).unwrap();
+            let outcome = lists.copy_list(&key, "Alps").unwrap();
+            assert_eq!(outcome, CopyListOutcome::Missing);
+        }
     }
 }

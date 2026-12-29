@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::household::{ItemId, ListId, MemberId, Timestamp};
+use crate::household::{ItemId, ListId, MemberId, ResetId, Timestamp};
 
 /// A list of things to do, to remember or to buy. Who may see it follows from
 /// the area it is kept in, together with its entries.
@@ -37,6 +37,9 @@ pub struct ListItem {
     pub done: Option<ItemDone>,
     /// Since when it is a task. The task has the same identifier.
     pub moved_at: Option<Timestamp>,
+    /// Set if it is open because the list was reset, and nobody has touched
+    /// its check mark since.
+    pub reset_id: Option<ResetId>,
     pub created_at: Timestamp,
 }
 
@@ -45,6 +48,20 @@ pub struct ListItem {
 pub struct ItemDone {
     pub at: Timestamp,
     pub by: MemberId,
+}
+
+/// What resetting a list has changed, to take it back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListReset {
+    pub reset_id: ResetId,
+    pub items: Vec<ResetItem>,
+}
+
+/// An entry that was checked off before the list was reset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResetItem {
+    pub item_id: ItemId,
+    pub done: ItemDone,
 }
 
 /// How soon something is needed.

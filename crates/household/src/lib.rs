@@ -73,6 +73,7 @@ pub mod keyring_changes;
 pub mod list_draft_mapping;
 pub mod list_interactors;
 pub mod list_overview;
+mod list_reset_mapping;
 pub mod log_entry_factory;
 mod member_factory;
 mod member_handover;

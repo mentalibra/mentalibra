@@ -6,7 +6,8 @@ use mentalibra_core::{
     hand_over::OfferIds,
     household::{
         AreaId, AssignmentId, BusyId, DoingId, EventId, FeedId, ItemId, ListId, MemberId,
-        NewHouseholdIds, NextStepId, OfferId, ResponsibilityId, RoutineId, SizeId, StepId, TaskId,
+        NewHouseholdIds, NextStepId, OfferId, ResetId, ResponsibilityId, RoutineId, SizeId, StepId,
+        TaskId,
     },
     log_identifiers::LogIdentifiers,
     number_comparison::ComparisonNonce,
@@ -117,6 +118,10 @@ impl SecretProvider {
     }
 
     /// Names an entry of a list.
+    pub fn draw_reset_id() -> ResetId {
+        ResetId::from_bytes(draw_bytes())
+    }
+
     pub fn draw_item_id() -> ItemId {
         ItemId::from_bytes(draw_bytes())
     }
