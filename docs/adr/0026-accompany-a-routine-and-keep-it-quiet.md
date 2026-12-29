@@ -1,6 +1,6 @@
 # 0026 – Accompany a routine and keep it quiet
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-28
 
 ## Context
