@@ -3,9 +3,10 @@
 use std::collections::BTreeSet;
 
 use mentalibra_core::{
-    inbox::{InboxContent, OpenedInbox},
+    inbox::{InboxContent, OpenedEntry, OpenedInbox, SealedEntry},
     inbox_codec::InboxCodec,
     inbox_document_mapper::InboxDocumentMapper,
+    inbox_rules::InboxRules,
 };
 use mentalibra_store::{
     background_key_deriver::BackgroundKeyDeriver, encryptor::Encryptor, keys::KeyedArea,
@@ -66,33 +67,39 @@ impl SealedInbox {
         let personal_key = keys.find(|key| key.area_id == personal_key_id)?;
         let secret = BackgroundKeyDeriver::derive_inbox_secret(personal_key);
         let area = open.into_area(area_id)?;
-        let mut contents = Vec::new();
+        let mut entries = Vec::new();
         let mut damaged = BTreeSet::new();
         for entry in InboxDocumentMapper::list(&area.document) {
-            let plaintext = Encryptor::open_from_inbox(&secret, area_id, &entry);
-            match plaintext.and_then(|plaintext| InboxCodec::decode_content(&plaintext)) {
-                Some(content) => contents.push(content),
+            let opened = entry.sealed.and_then(|sealed| {
+                let plaintext = Encryptor::open_from_inbox(&secret, area_id, &sealed)?;
+                let content = InboxCodec::decode_content(&plaintext)?;
+                Some(OpenedEntry { content, sealed })
+            });
+            match opened {
+                Some(opened) => entries.push(opened),
                 None => {
                     damaged.insert(entry.entry_id);
                 }
             }
         }
         Some(OpenedInbox {
-            contents,
+            entries,
             damaged_entry_ids: damaged.into_iter().collect(),
         })
     }
 
-    /// Only call it with what is saved in the private area already. If a file
-    /// has another version waiting by now, or a damaged one, that stays.
-    pub fn remove(&self, taken_over: &[InboxContent]) -> Result<(), SaveError> {
+    /// Only call it with what is saved in the private area already. If
+    /// anything else waits for the same file by now, all of it stays.
+    pub fn remove(&self, taken_over: &[SealedEntry]) -> Result<(), SaveError> {
         if taken_over.is_empty() {
             return Ok(());
         }
         self.area_changes.save_quietly(|open| {
             let area_id = open.keyring.background.as_ref()?.area_key.area_id;
             let KeyedArea { document, key } = open.into_area(area_id)?;
-            let document = InboxDocumentMapper::remove(document, taken_over);
+            let waiting = InboxDocumentMapper::list(&document);
+            let finished = InboxRules::select_finished(&waiting, taken_over);
+            let document = InboxDocumentMapper::remove(document, finished);
             Some(vec![KeyedArea { document, key }])
         })?;
         Ok(())
@@ -126,9 +133,8 @@ mod tests {
     fn content(id: u8, version: &str) -> InboxContent {
         let day = date(2026, 12, 28);
         InboxContent {
-            entry_id: InboxEntryId::from_bytes([id; 16]),
             source: EventSource::Feed(FeedId::from_bytes([1; 16])),
-            href: "/made-up.ics".into(),
+            href: format!("/{id}.ics"),
             state: ObjectState::Present(version.into()),
             events: vec![ImportedEvent {
                 event_id: EventId::from_bytes([id; 16]),
@@ -147,11 +153,31 @@ mod tests {
         }
     }
 
-    fn opened(contents: &[InboxContent]) -> OpenedInbox {
-        OpenedInbox {
-            contents: contents.to_vec(),
-            damaged_entry_ids: Vec::new(),
-        }
+    fn id_of(content: &InboxContent) -> InboxEntryId {
+        InboxCodec::encode_content(content).entry_id
+    }
+
+    /// In the order of the inbox.
+    fn sorted(mut contents: Vec<InboxContent>) -> Vec<InboxContent> {
+        contents.sort_by_key(id_of);
+        contents
+    }
+
+    fn contents_of(inbox: OpenedInbox) -> Vec<InboxContent> {
+        assert_eq!(inbox.damaged_entry_ids, []);
+        inbox
+            .entries
+            .into_iter()
+            .map(|entry| entry.content)
+            .collect()
+    }
+
+    fn sealed_in(inbox: OpenedInbox) -> Vec<SealedEntry> {
+        inbox
+            .entries
+            .into_iter()
+            .map(|entry| entry.sealed)
+            .collect()
     }
 
     fn inbox(home: &TestHome) -> SealedInbox {
@@ -168,13 +194,18 @@ mod tests {
     }
 
     fn waiting(home: &TestHome) -> Vec<SealedEntry> {
-        InboxDocumentMapper::list(&background(home).document)
+        let waiting = InboxDocumentMapper::list(&background(home).document);
+        waiting
+            .into_iter()
+            .filter_map(|entry| entry.sealed)
+            .collect()
     }
 
-    /// What a device that got hold of the area could do to the first entry.
-    fn alter(home: &TestHome, change: impl FnOnce(&mut SealedEntry)) {
+    /// What a device that got hold of the area could do to an entry.
+    fn alter(home: &TestHome, id: InboxEntryId, change: impl FnOnce(&mut SealedEntry)) {
         let mut area = background(home);
-        let mut entry = waiting(home).remove(0);
+        let mut entries = waiting(home).into_iter();
+        let mut entry = entries.find(|entry| entry.entry_id == id).unwrap();
         change(&mut entry);
         area.document = InboxDocumentMapper::write(area.document, &[entry]);
         home.changes().commit(area).unwrap();
@@ -242,7 +273,7 @@ mod tests {
         }
 
         app.unlock_app(PIN).unwrap();
-        assert_eq!(inbox.open(), opened(&contents));
+        assert_eq!(contents_of(inbox.open()), sorted(contents.to_vec()));
         home.session.forget_private_area();
         assert_eq!(inbox.open(), OpenedInbox::default());
     }
@@ -259,19 +290,52 @@ mod tests {
         let home = phone();
         let inbox = inbox(&home);
         inbox.add(&[content(1, "v1"), content(2, "v1")]).unwrap();
-        let taken_over = inbox.open().contents;
+        let taken_over = sealed_in(inbox.open());
         // Fetched again in the meantime.
         inbox.add(&[content(2, "v2")]).unwrap();
         inbox.remove(&[]).unwrap();
         assert_eq!(waiting(&home).len(), 2);
         inbox.remove(&taken_over).unwrap();
-        assert_eq!(inbox.open(), opened(&[content(2, "v2")]));
+        assert_eq!(contents_of(inbox.open()), [content(2, "v2")]);
 
         // Also after a restart.
         let mut app = home.device.launch_app(&home.session);
         app.start();
         app.unlock_app(PIN).unwrap();
-        assert_eq!(inbox.open(), opened(&[content(2, "v2")]));
+        assert_eq!(contents_of(inbox.open()), [content(2, "v2")]);
+    }
+
+    /// The first fetch could not read everything.
+    #[test]
+    fn the_same_version_fetched_again_is_not_removed_with_the_first_one() {
+        let home = phone();
+        let inbox = inbox(&home);
+        let mut incomplete = content(1, "v1");
+        incomplete.is_complete = false;
+        inbox.add(&[incomplete]).unwrap();
+        let taken_over = sealed_in(inbox.open());
+        inbox.add(&[content(1, "v1")]).unwrap();
+        inbox.remove(&taken_over).unwrap();
+        assert_eq!(contents_of(inbox.open()), [content(1, "v1")]);
+    }
+
+    #[test]
+    fn what_is_no_entry_at_all_is_reported_too() {
+        let home = phone();
+        let inbox = inbox(&home);
+        inbox.add(&[content(1, "v1")]).unwrap();
+        let mut area = background(&home);
+        let id = id_of(&content(2, "v1"));
+        let document = &mut area.document.document;
+        document
+            .put(ROOT, format!("inbox:{id}:sealed"), vec![1, 2])
+            .unwrap();
+        home.changes().commit(area).unwrap();
+        let opened = inbox.open();
+        assert_eq!(opened.entries.len(), 1);
+        assert_eq!(opened.damaged_entry_ids, [id]);
+        inbox.remove(&sealed_in(opened)).unwrap();
+        assert_eq!(inbox.open().damaged_entry_ids, [id]);
     }
 
     #[test]
@@ -291,18 +355,17 @@ mod tests {
             let inbox = inbox(&home);
             let contents = [content(1, "v1"), content(2, "v1")];
             inbox.add(&contents).unwrap();
-            alter(&home, damage);
-            let expected = OpenedInbox {
-                contents: vec![content(2, "v1")],
-                damaged_entry_ids: vec![content(1, "v1").entry_id],
-            };
-            assert_eq!(inbox.open(), expected);
-            inbox.remove(&expected.contents).unwrap();
+            alter(&home, id_of(&contents[0]), damage);
+            let opened = inbox.open();
+            assert_eq!(opened.damaged_entry_ids, [id_of(&contents[0])]);
+            assert_eq!(opened.entries.len(), 1);
+            assert_eq!(opened.entries[0].content, contents[1]);
+            inbox.remove(&sealed_in(opened)).unwrap();
             assert_eq!(waiting(&home).len(), 1);
 
             // The next fetch heals it.
             inbox.add(&contents[..1]).unwrap();
-            assert_eq!(inbox.open(), opened(&contents[..1]));
+            assert_eq!(contents_of(inbox.open()), contents[..1]);
         }
     }
 
@@ -312,13 +375,14 @@ mod tests {
         let home = phone();
         let inbox = inbox(&home);
         inbox.add(&[content(1, "v1")]).unwrap();
-        let other_id = content(2, "v1").entry_id;
-        alter(&home, |entry| entry.entry_id = other_id);
-        let expected = OpenedInbox {
-            contents: vec![content(1, "v1")],
-            damaged_entry_ids: vec![other_id],
-        };
-        assert_eq!(inbox.open(), expected);
+        let other_id = id_of(&content(2, "v1"));
+        alter(&home, id_of(&content(1, "v1")), |entry| {
+            entry.entry_id = other_id;
+        });
+        let opened = inbox.open();
+        assert_eq!(opened.entries.len(), 1);
+        assert_eq!(opened.entries[0].content, content(1, "v1"));
+        assert_eq!(opened.damaged_entry_ids, [other_id]);
     }
 
     /// Robin writes a key of their own wherever this app might look for one.
@@ -337,7 +401,7 @@ mod tests {
         }
         let inbox = inbox(&home);
         inbox.add(&[content(1, "v1")]).unwrap();
-        assert_eq!(inbox.open(), opened(&[content(1, "v1")]));
+        assert_eq!(contents_of(inbox.open()), [content(1, "v1")]);
         let area_id = background(&home).key.area_id;
         for entry in waiting(&home) {
             for secret in [&thief_secret, &InboxSecret(Secret::new([0; 32]))] {
@@ -360,17 +424,20 @@ mod tests {
         let contents = [content(1, "v1"), content(2, "v1")];
         inbox(&phone).add(&contents).unwrap();
         phone.note_for_family("milk");
-        phone.sync_until(|| inbox(&laptop).open() == opened(&contents) && robin.has_note("milk").0);
+        let is_there = || inbox(&laptop).open().entries.len() == 2;
+        phone.sync_until(|| is_there() && robin.has_note("milk").0);
+        assert_eq!(
+            contents_of(inbox(&laptop).open()),
+            sorted(contents.to_vec())
+        );
 
         // One device takes over what the other one replaces.
-        inbox(&laptop).remove(&contents).unwrap();
+        let taken_over = sealed_in(inbox(&laptop).open());
+        inbox(&laptop).remove(&taken_over).unwrap();
         inbox(&phone).add(&[content(2, "v2")]).unwrap();
-        let new = opened(&[content(2, "v2")]);
-        phone.sync_until(|| {
-            [&phone, &laptop]
-                .iter()
-                .all(|home| inbox(home).open() == new)
-        });
+        let new = [content(2, "v2")];
+        let has_new = |home| contents_of(inbox(home).open()) == new;
+        phone.sync_until(|| has_new(&phone) && has_new(&laptop));
 
         let area_id = background(&phone).key.area_id;
         assert!(!robin.session.is_area_held(area_id));

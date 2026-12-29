@@ -55,6 +55,8 @@ pub mod household_replacement;
 pub mod inbox;
 pub mod inbox_codec;
 pub mod inbox_document_mapper;
+mod inbox_identifiers;
+pub mod inbox_rules;
 pub mod job;
 pub mod job_claim_factory;
 pub mod job_document_mapper;

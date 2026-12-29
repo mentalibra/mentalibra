@@ -20,7 +20,6 @@ pub enum ObjectState {
 /// has no events.
 #[derive(Clone, PartialEq, Eq)]
 pub struct InboxContent {
-    pub entry_id: InboxEntryId,
     pub source: EventSource,
     /// Where the file is on the server.
     pub href: String,
@@ -34,7 +33,7 @@ pub struct InboxContent {
 impl fmt::Debug for InboxContent {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("InboxContent")
-            .field("entry_id", &self.entry_id)
+            .field("source", &self.source)
             .finish_non_exhaustive()
     }
 }
@@ -68,12 +67,28 @@ pub struct SealedEntry {
     pub ciphertext: Vec<u8>,
 }
 
+/// What a document holds for one file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WaitingEntry {
+    pub entry_id: InboxEntryId,
+    /// Missing if it is damaged or written by a newer app.
+    pub sealed: Option<SealedEntry>,
+}
+
+/// An entry with what was in it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenedEntry {
+    pub content: InboxContent,
+    /// Tells exactly which one was taken over.
+    pub sealed: SealedEntry,
+}
+
 /// What was in the inbox.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OpenedInbox {
-    /// Two of the same file if two devices fetched different versions.
-    pub contents: Vec<InboxContent>,
-    /// Once each.
+    /// Two of the same file if two devices fetched it at the same time.
+    pub entries: Vec<OpenedEntry>,
+    /// Also those only a newer app can read. Once each.
     pub damaged_entry_ids: Vec<InboxEntryId>,
 }
 
@@ -98,7 +113,6 @@ pub(crate) mod test_data {
         series.recurrence = Some(every_tuesday(None));
         series.excluded_days = [DAY].into();
         InboxContent {
-            entry_id: ENTRY_ID,
             source: EventSource::Feed(FEED_ID),
             href: "/calendars/made-up.ics".into(),
             state,

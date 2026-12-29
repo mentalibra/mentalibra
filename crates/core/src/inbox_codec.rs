@@ -11,6 +11,7 @@ use crate::{
     feed::ImportedEvent,
     household::{EventId, FeedId, InboxEntryId},
     inbox::{InboxContent, InboxPlaintext, ObjectState, SealedEntry},
+    inbox_identifiers::InboxIdentifiers,
 };
 
 /// Encodes contents before they are sealed, and entries afterwards. Bytes
@@ -79,7 +80,7 @@ impl InboxCodec {
         // JSON may end with any number of spaces.
         bytes.resize(bytes.len().next_multiple_of(BLOCK_BYTES), b' ');
         InboxPlaintext {
-            entry_id: content.entry_id,
+            entry_id: InboxIdentifiers::from_file(content.source, &content.href),
             source: content.source,
             state: content.state.clone(),
             bytes,
@@ -87,14 +88,15 @@ impl InboxCodec {
     }
 
     /// `None` if it is unreadable, or if the entry around it said something
-    /// else about where it comes from or which version it is.
+    /// else about which file and version it is.
     pub fn decode_content(plaintext: &InboxPlaintext) -> Option<InboxContent> {
         let stored: StoredContent = serde_json::from_slice(&plaintext.bytes).ok()?;
-        let is_same = stored.source == encode_source(plaintext.source)
+        let entry_id = InboxIdentifiers::from_file(plaintext.source, &stored.href);
+        let is_same = entry_id == plaintext.entry_id
+            && stored.source == encode_source(plaintext.source)
             && stored.state == encode_state(&plaintext.state);
         let events = stored.events.into_iter().map(decode_event);
         is_same.then_some(InboxContent {
-            entry_id: plaintext.entry_id,
             source: plaintext.source,
             href: stored.href,
             state: plaintext.state.clone(),
@@ -224,11 +226,24 @@ mod tests {
             };
             assert_eq!(InboxCodec::decode_content(&relabelled), None);
         }
-        let relabelled = InboxPlaintext {
-            source: EventSource::Feed(FeedId::from_bytes([9; 16])),
+        // Even in the place where it would belong then.
+        let source = EventSource::Feed(FeedId::from_bytes([9; 16]));
+        for entry_id in [
+            plaintext.entry_id,
+            InboxIdentifiers::from_file(source, "/calendars/made-up.ics"),
+        ] {
+            let relabelled = InboxPlaintext {
+                source,
+                entry_id,
+                ..plaintext.clone()
+            };
+            assert_eq!(InboxCodec::decode_content(&relabelled), None);
+        }
+        let moved = InboxPlaintext {
+            entry_id: ENTRY_ID,
             ..plaintext
         };
-        assert_eq!(InboxCodec::decode_content(&relabelled), None);
+        assert_eq!(InboxCodec::decode_content(&moved), None);
     }
 
     /// Half of it would look as if the rest was gone.

@@ -40,9 +40,10 @@ Calendars of an account are fetched while nobody uses the app. That takes creden
 
 What a private calendar brings while the private area is closed waits in the background area, sealed with the public half of the inbox key.
 
-- One entry for each file on a server. It has a single value, so that the parts of two versions never mix. A new version replaces the old one, also if another device removes the old one at the same time.
+- One entry for each file on a server: its identifier is worked out from the calendar and the address of the file, and checked when it is opened. It has a single value, so that the parts of two versions never mix. A new version replaces the old one, also if another device removes the old one at the same time. Only exactly what was taken over is removed, not the same version sealed once more.
+- Which version is the newest is not decided here. A slow device may replace a newer version with the older one it fetched. Before anything is taken over, the version has to match the one last seen on the server; otherwise the file is fetched again.
 - Sealed like a key for a device ([0016](0016-family-key-rotation.md)): X25519 with a new key pair for each entry, HKDF, XChaCha20-Poly1305, with a purpose of its own. The entry is bound to its area and its place. Which calendar and which version it is can be read by the own devices, and has to match what is sealed.
-- The content is filled up to whole kilobytes, so its size tells little.
-- That an entry opens does not prove who sealed it: whoever has the public half can do that. Before anything is taken over, it has to belong to a calendar that is private here.
-- A damaged entry is reported and stays until the file is fetched again.
+- The content is filled up to whole kilobytes, so its size tells little. What can be read anyway, like the version, is not filled up.
+- That an entry opens does not prove who sealed it: whoever has the public half can do that. Before anything is taken over, it has to belong to a calendar that is private here. A removed device can still slip in, bring back or remove entries through another own device that has not heard of the removal yet. That costs a fetch, it does not let it read anything.
+- An entry that cannot be read, because it is damaged or because a newer app wrote it, is reported and stays until the file is fetched again.
 - What was removed stays in the history of the area, sealed. It cannot be read without the personal key, but it takes up space.

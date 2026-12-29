@@ -7,7 +7,7 @@ use crate::{
     document_fields::values,
     entry_fields::EntryFields,
     household::{AreaDocument, InboxEntryId},
-    inbox::{InboxContent, SealedEntry},
+    inbox::{SealedEntry, WaitingEntry},
     inbox_codec::InboxCodec,
 };
 
@@ -30,50 +30,43 @@ impl InboxDocumentMapper {
     }
 
     /// Several of the same file, if several devices wrote one at the same
-    /// time: only the server knows which version is the newest. Without what
-    /// only a newer app can read.
-    pub fn list(area: &AreaDocument) -> Vec<SealedEntry> {
+    /// time: only the server knows which version is the newest.
+    pub fn list(area: &AreaDocument) -> Vec<WaitingEntry> {
         EntryFields::list_ids(&area.document, schema::INBOX)
             .iter()
             .filter_map(|id| InboxEntryId::parse(id))
-            .flat_map(|entry_id| find_all(area, entry_id).into_iter().flatten())
+            .flat_map(|entry_id| {
+                let key = format!("{}{}", schema::inbox_prefix(entry_id), schema::SEALED);
+                let values = values(&area.document, &ROOT, &key);
+                let entries = values.map(|(value, _)| WaitingEntry {
+                    entry_id,
+                    sealed: value
+                        .as_bytes()
+                        .and_then(|bytes| InboxCodec::decode_entry(entry_id, bytes)),
+                });
+                entries.collect::<Vec<_>>()
+            })
             .collect()
     }
 
-    /// Removes what was taken over. If anything but these versions waits for
-    /// the same file now, all of it stays.
-    pub fn remove(mut area: AreaDocument, taken_over: &[InboxContent]) -> AreaDocument {
-        for InboxContent { entry_id, .. } in taken_over {
-            let is_taken_over = |entry: &Option<SealedEntry>| {
-                let mut contents = taken_over.iter();
-                entry.as_ref().is_some_and(|entry| {
-                    contents.any(|content| {
-                        content.entry_id == *entry_id
-                            && content.source == entry.source
-                            && content.state == entry.state
-                    })
-                })
-            };
-            if find_all(&area, *entry_id).iter().all(is_taken_over) {
-                let prefix = schema::inbox_prefix(*entry_id);
-                EntryFields::remove(&mut area.document, &prefix);
-            }
+    /// Everything that waits for these files. Not what another device writes
+    /// at the same time.
+    pub fn remove(
+        mut area: AreaDocument,
+        entry_ids: impl IntoIterator<Item = InboxEntryId>,
+    ) -> AreaDocument {
+        for entry_id in entry_ids {
+            let prefix = schema::inbox_prefix(entry_id);
+            let sealed = (schema::SEALED.to_owned(), None);
+            EntryFields::write(&mut area.document, &prefix, [sealed]);
         }
         area
     }
 }
 
-/// `None` for each one that is unreadable.
-fn find_all(area: &AreaDocument, entry_id: InboxEntryId) -> Vec<Option<SealedEntry>> {
-    let key = format!("{}{}", schema::inbox_prefix(entry_id), schema::SEALED);
-    values(&area.document, &ROOT, &key)
-        .map(|(value, _)| InboxCodec::decode_entry(entry_id, value.as_bytes()?))
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
-    use automerge::{AutoCommit, transaction::Transactable};
+    use automerge::{AutoCommit, ReadDoc, ScalarValue, transaction::Transactable};
 
     use super::*;
     use crate::{
@@ -92,6 +85,10 @@ mod tests {
         InboxDocumentMapper::write(area, &[sealed_entry(state)])
     }
 
+    fn remove(area: AreaDocument) -> AreaDocument {
+        InboxDocumentMapper::remove(area, [ENTRY_ID])
+    }
+
     /// What waits after two devices did something at the same time.
     fn at_once(
         mut area: AreaDocument,
@@ -107,15 +104,9 @@ mod tests {
         one
     }
 
-    fn remove(area: AreaDocument, state: ObjectState) -> AreaDocument {
-        InboxDocumentMapper::remove(area, &[inbox_content(state)])
-    }
-
-    fn states(area: &AreaDocument) -> Vec<ObjectState> {
+    fn list(area: &AreaDocument) -> Vec<SealedEntry> {
         let entries = InboxDocumentMapper::list(area).into_iter();
-        let mut states: Vec<_> = entries.map(|entry| entry.state).collect();
-        states.sort_by_key(|state| format!("{state:?}"));
-        states
+        entries.map(|entry| entry.sealed.unwrap()).collect()
     }
 
     #[test]
@@ -124,58 +115,29 @@ mod tests {
         other.entry_id = InboxEntryId::from_bytes([0x1f; 16]);
         let both = [sealed_entry(present("v1")), other.clone()];
         let area = InboxDocumentMapper::write(area(), &both);
-        assert_eq!(InboxDocumentMapper::list(&area), both);
+        assert_eq!(list(&area), both);
 
         let area = write(area, ObjectState::Gone);
-        let both = [sealed_entry(ObjectState::Gone), other.clone()];
-        assert_eq!(InboxDocumentMapper::list(&area), both);
-
-        let area = remove(area, ObjectState::Gone);
-        assert_eq!(InboxDocumentMapper::list(&area), [other]);
-    }
-
-    #[test]
-    fn only_the_version_that_was_taken_over_is_removed() {
-        let area = write(area(), present("v2"));
-        let area = remove(area, present("v1"));
-        assert_eq!(states(&area), [present("v2")]);
-
-        let mut elsewhere = inbox_content(present("v2"));
-        elsewhere.source = crate::event::EventSource::Unknown;
-        let mut other_file = inbox_content(present("v2"));
-        other_file.entry_id = InboxEntryId::from_bytes([0x1f; 16]);
-        // Its own version waits no more.
-        let own = inbox_content(present("v1"));
-        let taken_over = [elsewhere, other_file, own];
-        let area = InboxDocumentMapper::remove(area, &taken_over);
-        assert_eq!(states(&area), [present("v2")]);
-    }
-
-    #[test]
-    fn a_new_version_survives_that_the_old_one_is_removed_at_the_same_time() {
-        for swapped in [false, true] {
-            let replace = |area| write(area, present("v2"));
-            let take_over = |area| remove(area, present("v1"));
-            let area = write(area(), present("v1"));
-            let area = if swapped {
-                at_once(area, take_over, replace)
-            } else {
-                at_once(area, replace, take_over)
-            };
-            assert_eq!(states(&area), [present("v2")]);
-        }
-    }
-
-    /// Fetched again, because the entry was damaged.
-    #[test]
-    fn the_same_version_written_again_survives_a_removal_too() {
-        let area = write(area(), present("v1"));
-        let area = at_once(
-            area,
-            |area| write(area, present("v1")),
-            |area| remove(area, present("v1")),
+        assert_eq!(
+            list(&area),
+            [sealed_entry(ObjectState::Gone), other.clone()]
         );
-        assert_eq!(states(&area), [present("v1")]);
+        assert_eq!(list(&remove(area)), [other]);
+    }
+
+    /// Also the same version, fetched again because the entry was damaged.
+    #[test]
+    fn what_is_written_while_the_old_entry_is_removed_stays() {
+        for version in ["v1", "v2"] {
+            let old = || write(area(), present("v1"));
+            let replace = |area| write(area, present(version));
+            for area in [
+                at_once(old(), remove, replace),
+                at_once(old(), replace, remove),
+            ] {
+                assert_eq!(list(&area), [sealed_entry(present(version))]);
+            }
+        }
     }
 
     #[test]
@@ -185,29 +147,40 @@ mod tests {
             |area| write(area, present("v1")),
             |area| write(area, ObjectState::Gone),
         );
-        let both = [ObjectState::Gone, present("v1")];
-        assert_eq!(states(&area), both);
-        // Nobody has seen the other one yet.
-        let area = remove(area, present("v1"));
-        assert_eq!(states(&area), both);
-        let taken_over = both.map(inbox_content);
-        let area = InboxDocumentMapper::remove(area, &taken_over);
-        assert_eq!(states(&area), []);
+        let entries = list(&area);
+        assert_eq!(entries.len(), 2);
+        for state in [present("v1"), ObjectState::Gone] {
+            assert!(entries.contains(&sealed_entry(state)));
+        }
+        assert_eq!(list(&remove(area)), []);
     }
 
     #[test]
-    fn what_a_newer_app_wrote_is_skipped_and_stays() {
+    fn what_is_damaged_or_newer_is_listed_as_unreadable() {
         let key = format!("{}{}", schema::inbox_prefix(ENTRY_ID), schema::SEALED);
-        for value in [automerge::ScalarValue::from(vec![9]), "newer".into()] {
-            let mut newer = area();
-            newer.document.put(ROOT, &key, value).unwrap();
-            assert_eq!(states(&newer), []);
-            let area = at_once(newer, |area| area, |area| area);
-            let area = remove(area, present("v1"));
-            assert!(!EntryFields::list_ids(&area.document, schema::INBOX).is_empty());
+        let mut cut = InboxCodec::encode_entry(&sealed_entry(present("v1")));
+        cut.pop();
+        for value in [ScalarValue::from(vec![9]), cut.into(), "newer".into()] {
+            let mut area = area();
+            area.document.put(ROOT, &key, value).unwrap();
+            let unreadable = WaitingEntry {
+                entry_id: ENTRY_ID,
+                sealed: None,
+            };
+            assert_eq!(InboxDocumentMapper::list(&area), [unreadable]);
         }
         let mut stray = area();
         stray.document.put(ROOT, "inbox:nobody:sealed", 1).unwrap();
-        assert_eq!(states(&stray), []);
+        assert_eq!(InboxDocumentMapper::list(&stray), []);
+    }
+
+    #[test]
+    fn a_field_of_a_newer_app_stays() {
+        let key = format!("{}newer", schema::inbox_prefix(ENTRY_ID));
+        let mut area = write(area(), present("v1"));
+        area.document.put(ROOT, &key, true).unwrap();
+        let area = remove(area);
+        assert_eq!(InboxDocumentMapper::list(&area), []);
+        assert!(area.document.get(ROOT, &key).unwrap().is_some());
     }
 }

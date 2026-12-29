@@ -127,6 +127,10 @@ impl Encryptor {
         let secret = StaticSecret::from(*secret.0.expose());
         let ephemeral_public = PublicKey::from(entry.ephemeral_public_key);
         let shared = secret.diffie_hellman(&ephemeral_public);
+        // Then everybody would know the key.
+        if !shared.was_contributory() {
+            return None;
+        }
         let recipient = PublicKey::from(&secret);
         let key = derive_wrapping_key(INBOX_CONTEXT, &shared, &ephemeral_public, &recipient);
         let header = inbox_header(area_id, entry.entry_id);
@@ -336,6 +340,29 @@ mod tests {
             Encryptor::open_from_inbox(&secret, elsewhere, &sealed),
             None
         );
+    }
+
+    /// Of low order, so that both sides get the same secret as everybody.
+    #[test]
+    fn an_inbox_entry_with_a_key_that_hides_nothing_does_not_open() {
+        let personal_key = area_key();
+        let keys = BackgroundKeyDeriver::derive(&personal_key);
+        let area_id = keys.area_key.area_id;
+        let plaintext = plaintext();
+        let useless = PublicKey::from([0; 32]);
+        let shared = StaticSecret::from([1; 32]).diffie_hellman(&useless);
+        let recipient = PublicKey::from(keys.inbox_public_key);
+        let key = derive_wrapping_key(INBOX_CONTEXT, &shared, &useless, &recipient);
+        let header = inbox_header(area_id, plaintext.entry_id);
+        let (nonce, ciphertext) = aead::seal(&key, &header, &plaintext.bytes);
+        let forged = SealedEntry {
+            ephemeral_public_key: [0; 32],
+            nonce,
+            ciphertext,
+            ..Encryptor::seal_for_inbox(&keys, &plaintext)
+        };
+        let secret = BackgroundKeyDeriver::derive_inbox_secret(&personal_key);
+        assert_eq!(Encryptor::open_from_inbox(&secret, area_id, &forged), None);
     }
 
     #[test]
