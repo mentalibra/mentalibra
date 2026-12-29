@@ -124,8 +124,11 @@ impl HouseholdFollowUps {
 
 #[cfg(test)]
 mod tests {
-    use jiff::ToSpan;
-    use mentalibra_core::{household::MemberId, responsibility::Refusal};
+    use jiff::{ToSpan, civil::Time};
+    use mentalibra_core::{
+        household::MemberId, responsibility::Refusal, task::DueTime,
+        time_zone_conversion::TimeZoneConversion,
+    };
     use mentalibra_store::{
         household_file_provider::HouseholdFileProvider, reminder_store::ReminderStore,
     };
@@ -369,6 +372,30 @@ mod tests {
         for _ in 0..20 {
             assert!(!ask(&phone) && !ask(&laptop));
         }
+    }
+
+    #[test]
+    fn nobody_is_asked_before_it_is_up() {
+        let mut peers = loopback_peers(2).into_iter();
+        let phone = TestHome::founded(peers.next().unwrap());
+        let robins = phone.invite(peers.next().unwrap(), robin());
+        let membership = find_membership(&phone);
+        let id = add_responsibility(&phone);
+        agree(&phone, &id, Some(find_membership(&robins).me));
+        // Three times three days later, at five.
+        add_task(&phone, &id, "Boots", 0);
+        let mut later = ClockProvider::read_local_time();
+        later.today = later.today.checked_add(9.days()).unwrap();
+        let at_five = DueTime {
+            time: Time::constant(17, 0, 0, 0),
+            time_zone: later.time_zone.clone(),
+        };
+        let up = TimeZoneConversion::to_timestamp(later.today, &at_five).unwrap();
+        let follow_ups = HouseholdFollowUps::new(phone.changes());
+        later.now.unix_millis = up.unix_millis - 1;
+        assert!(!follow_ups.offer_relief(&membership, &later).unwrap());
+        later.now = up;
+        assert!(follow_ups.offer_relief(&membership, &later).unwrap());
     }
 
     #[test]
