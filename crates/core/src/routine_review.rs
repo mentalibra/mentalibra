@@ -287,6 +287,27 @@ mod tests {
         };
         assert_eq!(hikes(5), None);
         assert_eq!(hikes(6), longer(1, 75));
+        // Twice as long, but only by ten minutes.
+        routine.steps = vec![step(1, "Set the table", 10), step(2, "Eat", 40)];
+        let begun = |minute| [(1, 19, 10), (2, 19, minute)];
+        let meals = |minute| {
+            let runs = (1..5).map(|day| went(&routine, day, &begun(minute), None));
+            RoutineReview::find(&routine, &runs.collect::<Vec<_>>(), &here())
+        };
+        assert_eq!(meals(30), None);
+        assert_eq!(meals(31), longer(1, 20));
+    }
+
+    #[test]
+    fn only_the_step_itself_gets_more_time() {
+        let mut routine = evening();
+        // If all of them took as long as the hike, it would be too much.
+        let rests = (2..8).map(|number| step(number, "Rest", 10));
+        routine.steps = [step(1, "Hike", 60)].into_iter().chain(rests).collect();
+        let begun = [(1, 18, 0), (2, 20, 0)];
+        let runs = (1..5).map(|day| went(&routine, day, &begun, None));
+        let found = RoutineReview::find(&routine, &runs.collect::<Vec<_>>(), &here());
+        assert_eq!(found, longer(1, 120));
     }
 
     #[test]
@@ -326,6 +347,9 @@ mod tests {
             .map(|day| went(&evening(), day, &begun, None))
             .collect();
         assert_eq!(find(&runs), None);
+        // Tapped twice at once, because nobody had tapped in time.
+        let runs = dinners(&[55, 55, 55, 55, 0, 0, 0, 0]);
+        assert_eq!(find(&runs), longer(2, 55));
     }
 
     #[test]
