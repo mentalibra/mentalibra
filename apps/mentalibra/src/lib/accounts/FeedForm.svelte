@@ -248,6 +248,10 @@
     min-height: var(--touch-size);
   }
 
+  form > .choice {
+    margin-top: 1rem;
+  }
+
   .choice input {
     flex: none;
     width: 1.35rem;
