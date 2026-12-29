@@ -235,7 +235,8 @@ mod tests {
 
     use super::{test_data::FakeSystem, *};
     use crate::{
-        dialog::{DueInput, TaskInput},
+        dialog::{DueInput, RoutineInput, StepInput, TaskInput},
+        routine_interactors::RoutineInteractors,
         setup_interactors::{SetupInteractors, test_data::*},
         task_interactors::TaskInteractors,
     };
@@ -322,6 +323,36 @@ mod tests {
             tasks.create_task(input).unwrap();
         }
 
+        /// Its only step began a moment ago.
+        fn add_running_routine(&self, step: &str, member_id: &str) {
+            let zone = ClockProvider::read_local_time().time_zone;
+            let ends = Timestamp {
+                unix_millis: ClockProvider::read_clock().unix_millis + 25 * 60_000,
+            };
+            let input = RoutineInput {
+                title: "Evening".into(),
+                goal_time: TimeZoneConversion::to_datetime(ends, &zone).unwrap().time(),
+                time_zone: Some(zone),
+                weekdays: (1..=7).collect(),
+                steps: vec![StepInput {
+                    step_id: None,
+                    title: step.into(),
+                    minutes: 30,
+                    is_break: false,
+                }],
+                member_ids: vec![member_id.into()],
+                person_ids: Vec::new(),
+                lead_minutes: 15,
+                holds_back: true,
+                paused_until: None,
+            };
+            let folder = self.device.folder.path();
+            let session = self.session.clone();
+            let notices = SyncNotices::default();
+            let routines = RoutineInteractors::new(folder, session, unheard_queue(), notices);
+            routines.create_routine(input).unwrap();
+        }
+
         /// As if this device had been off.
         fn miss(&self, hours: i64) {
             let now = in_hours(-hours);
@@ -359,6 +390,30 @@ mod tests {
         assert!(fixture.alarm().unwrap() > in_hours(24));
         assert!(!fixture.interactors.send_reminders(AlarmKind::NextReminder));
         assert!(fixture.system.take_titles().is_empty());
+    }
+
+    #[test]
+    fn a_routine_reminds_whoever_carries_it_out_even_while_the_app_is_locked() {
+        let partner = "5".repeat(32);
+        for (carried_out_by_me, expected) in [(true, vec!["Jetzt: Cook"]), (false, vec![])] {
+            let mut fixture = founded();
+            fixture.miss(3);
+            let who = if carried_out_by_me {
+                &fixture.me
+            } else {
+                &partner
+            };
+            fixture.add_running_routine("Cook", who);
+            fixture.setup.start();
+            fixture.interactors.plan_reminders();
+            let is_due = fixture.alarm().unwrap() <= ClockProvider::read_clock();
+            assert_eq!(is_due, carried_out_by_me);
+            let is_shown = fixture.interactors.send_reminders(AlarmKind::NextReminder);
+            assert_eq!(is_shown, carried_out_by_me);
+            assert_eq!(fixture.system.take_titles(), expected);
+            // Once is enough.
+            assert!(!fixture.interactors.send_reminders(AlarmKind::NextReminder));
+        }
     }
 
     #[test]

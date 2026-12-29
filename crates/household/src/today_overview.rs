@@ -30,6 +30,7 @@ impl TodayOverview {
             occurrences,
             entries,
             is_private_area_open,
+            ..
         } = items;
         let mine = TaskOverview::build(TaskFilter::Mine, occurrences.clone(), &persons, local_time);
         let all = TaskOverview::build(TaskFilter::All, occurrences, &persons, local_time);
@@ -409,6 +410,7 @@ mod tests {
         };
         let items = fixture.list(TODAY);
         let sources = ReminderSources {
+            routines: Vec::new(),
             reminding_feeds: std::collections::BTreeSet::new(),
             me: fixture.me(),
             member_ids: [fixture.me()].into(),

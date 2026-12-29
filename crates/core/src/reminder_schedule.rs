@@ -41,8 +41,12 @@ impl ReminderSchedule {
             return None;
         }
         let schedule = Schedule::new(sources, local_time);
+        // Whatever is due already is shown now.
+        let starts = schedule.starts.iter();
+        let starts = starts.map(|start| start.at.max(local_time.now)).min();
         if schedule.has_missed() {
-            return Some(schedule.find_quiet_end().unwrap_or(local_time.now));
+            let others = schedule.find_quiet_end().unwrap_or(local_time.now);
+            return Some(starts.map_or(others, |start| start.min(others)));
         }
         // Nothing of it was missed, so all of it is still to come.
         let upcoming = schedule.planned.iter().map(|planned| planned.at);
@@ -51,50 +55,28 @@ impl ReminderSchedule {
         upcoming
             .chain(schedule.next_summary)
             .chain(tomorrow)
+            .chain(starts)
             .chain([add(local_time.now, LONGEST_WAIT)])
             .min()
     }
 
     /// What is to be shown now, all at once however long this device was off:
-    /// at most one bundle of each kind.
+    /// at most one bundle of each kind, but every routine on its own.
     pub fn list_due(sources: &ReminderSources, local_time: &LocalTime) -> Vec<ReminderBundle> {
         if sources.device.is_silent {
             return Vec::new();
         }
         let schedule = Schedule::new(sources, local_time);
-        if !schedule.has_missed() || schedule.is_too_quiet() {
-            return Vec::new();
-        }
-        let summary = schedule.missed_summary;
-        let coming = schedule.planned.iter();
-        let mut coming: Vec<_> = coming
-            .filter(|planned| schedule.comes_now(planned))
-            .collect();
-        coming.sort_by_key(|planned| (planned.key.begins, planned.at));
-        let (others, summed_up): (Vec<_>, Vec<_>) = coming.into_iter().partition(|planned| {
-            summary.is_none() || schedule.find_day(planned) > local_time.today
-        });
-        let reminders = others.iter().map(|planned| planned.at).min();
-        let reminders = reminders.map(|at| ReminderBundle {
-            at,
-            channel: NotificationChannel::Reminders,
-            items: others
-                .iter()
-                .map(|planned| schedule.create_item(planned))
-                .collect(),
-            keys: others.iter().map(|planned| planned.key).collect(),
-        });
-        let summary = summary.map(|at| ReminderBundle {
-            at,
-            channel: NotificationChannel::MorningSummary,
-            items: MorningSummary::list(sources, local_time.today, local_time),
-            keys: summed_up
-                .iter()
-                .map(|planned| planned.key)
-                .chain([create_summary_key(local_time.today)])
-                .collect(),
-        });
-        summary.into_iter().chain(reminders).collect()
+        let starts = schedule.starts.iter();
+        let starts = starts.filter(|start| start.at <= local_time.now);
+        let mut bundles = schedule.list_due_together();
+        bundles.extend(starts.map(|start| ReminderBundle {
+            at: start.at,
+            channel: NotificationChannel::Routines,
+            items: vec![schedule.create_item(start)],
+            keys: vec![start.key],
+        }));
+        bundles
     }
 
     /// Soon enough to wait for it, late enough to turn the screen off.
@@ -108,6 +90,9 @@ struct Schedule<'a> {
     sources: &'a ReminderSources,
     local_time: &'a LocalTime,
     planned: Vec<PlannedReminder>,
+    /// Routines that are about to begin. They neither wait for anything nor
+    /// come along with something else.
+    starts: Vec<PlannedReminder>,
     /// When the summary of today should have come.
     missed_summary: Option<Timestamp>,
     /// When it is going to come.
@@ -117,18 +102,56 @@ struct Schedule<'a> {
 impl<'a> Schedule<'a> {
     fn new(sources: &'a ReminderSources, local_time: &'a LocalTime) -> Self {
         let device = &sources.device;
-        let planned = PlannedReminders::list(sources, local_time);
-        let mut planned = ReminderHistory::list_new(device, planned);
-        planned.retain(|planned| planned.ends.is_none_or(|ends| ends > local_time.now));
+        let list_new = |planned| {
+            let mut planned = ReminderHistory::list_new(device, planned);
+            planned.retain(|planned| planned.ends.is_none_or(|ends| ends > local_time.now));
+            planned
+        };
         let summary = find_new_summary(sources, local_time.today, local_time);
         let is_missed = |at: &Timestamp| *at <= local_time.now;
         Self {
             sources,
             local_time,
-            planned,
+            planned: list_new(PlannedReminders::list(sources, local_time)),
+            starts: list_new(PlannedReminders::list_routine_starts(sources)),
             missed_summary: summary.filter(is_missed),
             next_summary: summary.filter(|at| !is_missed(at)),
         }
+    }
+
+    /// Tasks and events in one bundle, and the summary of the day.
+    fn list_due_together(&self) -> Vec<ReminderBundle> {
+        if !self.has_missed() || self.is_too_quiet() {
+            return Vec::new();
+        }
+        let summary = self.missed_summary;
+        let coming = self.planned.iter();
+        let mut coming: Vec<_> = coming.filter(|planned| self.comes_now(planned)).collect();
+        coming.sort_by_key(|planned| (planned.key.begins, planned.at));
+        let (others, summed_up): (Vec<_>, Vec<_>) = coming.into_iter().partition(|planned| {
+            summary.is_none() || self.find_day(planned) > self.local_time.today
+        });
+        let reminders = others.iter().map(|planned| planned.at).min();
+        let reminders = reminders.map(|at| ReminderBundle {
+            at,
+            channel: NotificationChannel::Reminders,
+            items: others
+                .iter()
+                .map(|planned| self.create_item(planned))
+                .collect(),
+            keys: others.iter().map(|planned| planned.key).collect(),
+        });
+        let summary = summary.map(|at| ReminderBundle {
+            at,
+            channel: NotificationChannel::MorningSummary,
+            items: MorningSummary::list(self.sources, self.local_time.today, self.local_time),
+            keys: summed_up
+                .iter()
+                .map(|planned| planned.key)
+                .chain([create_summary_key(self.local_time.today)])
+                .collect(),
+        });
+        summary.into_iter().chain(reminders).collect()
     }
 
     fn list_missed(&self) -> impl Iterator<Item = Timestamp> {
@@ -187,7 +210,15 @@ impl<'a> Schedule<'a> {
             title: planned.title.clone(),
             time: (!is_late).then_some(begins.time()),
             is_tomorrow: begins.date() > self.local_time.today,
+            minutes_left: (planned.kind == ReminderItemKind::RoutineStart)
+                .then(|| self.count_minutes(planned.key.begins)),
         }
+    }
+
+    /// The alarm rings some seconds into the minute, which still counts.
+    fn count_minutes(&self, until: Timestamp) -> i64 {
+        let left = until.unix_millis - self.local_time.now.unix_millis;
+        (left + MINUTE - 1).div_euclid(MINUTE).max(0)
     }
 
     fn find_day(&self, planned: &PlannedReminder) -> Date {
@@ -245,7 +276,11 @@ mod tests {
     };
 
     use super::*;
-    use crate::{household::TaskId, reminder::test_data::*};
+    use crate::{
+        household::{RoutineId, TaskId},
+        reminder::test_data::*,
+        routine::{PlannedRoutine, PlannedStep, Routine, test_data::evening},
+    };
 
     fn next(sources: &ReminderSources, now: &LocalTime) -> Option<Timestamp> {
         ReminderSchedule::find_next(sources, now)
@@ -737,5 +772,174 @@ mod tests {
     fn the_test_reminder_comes_in_a_minute() {
         let at = ReminderSchedule::find_test_time(&local(TODAY, 15, 0));
         assert_eq!(at, moment(TODAY, 15, 1));
+    }
+
+    /// Reminds of its first step, "Cook", a quarter of an hour before.
+    fn routine(number: u8, day: Date, hour: i8, minute: i8) -> PlannedRoutine {
+        let routine = Routine {
+            routine_id: RoutineId::from_bytes([number; 16]),
+            ..evening()
+        };
+        let begins = moment(day, hour, minute);
+        let steps = [begins, add(begins, 30 * MINUTE)];
+        let steps = steps.into_iter().zip(routine.steps.clone());
+        PlannedRoutine {
+            day,
+            steps: steps
+                .map(|(begins, step)| PlannedStep {
+                    step,
+                    begins,
+                    ends: add(begins, 30 * MINUTE),
+                })
+                .collect(),
+            routine,
+        }
+    }
+
+    fn with_routines(sources: ReminderSources, routines: &[PlannedRoutine]) -> ReminderSources {
+        ReminderSources {
+            routines: routines.to_vec(),
+            ..sources
+        }
+    }
+
+    const START: NotificationChannel = NotificationChannel::Routines;
+
+    #[test]
+    fn a_routine_reminds_once_before_its_first_step() {
+        let mut sources = with_routines(nothing(), &[routine(1, TODAY, 17, 20)]);
+        let at = moment(TODAY, 17, 5);
+        assert_eq!(next(&sources, &local(TODAY, 12, 0)), Some(at));
+        assert!(due(&sources, &local(TODAY, 17, 4)).is_empty());
+        let now = LocalTime {
+            now: add(at, 3_000),
+            ..local(TODAY, 17, 5)
+        };
+        let bundles = ReminderSchedule::list_due(&sources, &now);
+        let item = ReminderItem {
+            kind: ReminderItemKind::RoutineStart,
+            title: Some("Cook".into()),
+            time: self::at(17, 20),
+            is_tomorrow: false,
+            minutes_left: Some(15),
+        };
+        let key = ReminderKey {
+            begins: moment(TODAY, 17, 20),
+            subject: ReminderSubject::RoutineStart([1; 16]),
+        };
+        let expected = ReminderBundle {
+            at,
+            channel: START,
+            items: vec![item],
+            keys: vec![key],
+        };
+        assert_eq!(bundles, [expected]);
+        remember(&mut sources, &now);
+        assert!(due(&sources, &now).is_empty());
+        assert_eq!(next(&sources, &now), Some(add(now.now, LONGEST_WAIT)));
+    }
+
+    #[test]
+    fn the_time_left_is_what_the_clock_says() {
+        let sources = with_routines(nothing(), &[routine(1, TODAY, 17, 20)]);
+        for ((hour, minute, seconds), expected) in [
+            ((17, 5, 0), 15),
+            ((17, 5, 59), 15),
+            ((17, 18, 0), 2),
+            ((17, 19, 30), 1),
+            ((17, 20, 0), 0),
+            ((17, 25, 0), 0),
+        ] {
+            let mut now = local(TODAY, hour, minute);
+            now.now = add(now.now, seconds * 1_000);
+            let bundles = ReminderSchedule::list_due(&sources, &now);
+            assert_eq!(bundles[0].items[0].minutes_left, Some(expected));
+        }
+    }
+
+    #[test]
+    fn a_quarter_of_an_hour_after_the_begin_it_is_too_late() {
+        let sources = with_routines(nothing(), &[routine(1, TODAY, 17, 20)]);
+        assert_eq!(due(&sources, &local(TODAY, 17, 34)).len(), 1);
+        assert!(due(&sources, &local(TODAY, 17, 35)).is_empty());
+        let later = local(TODAY, 17, 35);
+        assert_eq!(next(&sources, &later), Some(add(later.now, LONGEST_WAIT)));
+    }
+
+    #[test]
+    fn two_routines_at_the_same_time_are_two_notifications() {
+        let both = [routine(1, TODAY, 17, 20), routine(2, TODAY, 17, 20)];
+        let sources = with_routines(nothing(), &both);
+        let cook = (START, vec!["Cook".to_owned()]);
+        let now = local(TODAY, 17, 5);
+        assert_eq!(due(&sources, &now), [cook.clone(), cook]);
+    }
+
+    #[test]
+    fn a_routine_neither_waits_nor_comes_early_nor_takes_others_along() {
+        // Quiet until seven, when the summary comes.
+        let dinner = ReminderSources {
+            occurrences: vec![task("Task 1", TODAY, at(23, 20))],
+            ..usual()
+        };
+        let sources = with_routines(dinner, &[routine(1, TODAY, 23, 30)]);
+        let before = local(TODAY, 22, 30);
+        assert_eq!(next(&sources, &before), Some(moment(TODAY, 23, 15)));
+        let night = local(TODAY, 23, 21);
+        let cook = (START, vec!["Cook".to_owned()]);
+        assert_eq!(due(&sources, &night), [cook]);
+        let mut sources = sources;
+        remember(&mut sources, &night);
+        assert_eq!(
+            next(&sources, &night),
+            Some(moment(TODAY.tomorrow().unwrap(), 7, 0))
+        );
+
+        // A task that is due does not bring the routine of ten minutes later.
+        let task_first = ReminderSources {
+            occurrences: vec![task("Task 1", TODAY, at(12, 0))],
+            ..nothing()
+        };
+        let sources = with_routines(task_first, &[routine(1, TODAY, 12, 25)]);
+        let noon = local(TODAY, 12, 0);
+        assert_eq!(due(&sources, &noon), reminders(&["Task 1"]));
+    }
+
+    #[test]
+    fn at_seven_the_summary_and_a_routine_come_side_by_side() {
+        let morning = ReminderSources {
+            occurrences: vec![task("Task 1", TODAY, at(7, 0))],
+            ..usual()
+        };
+        let sources = with_routines(morning, &[routine(1, TODAY, 7, 15)]);
+        let now = local(TODAY, 7, 0);
+        let mut expected = summary(&["Task 1"]);
+        expected.push((START, vec!["Cook".to_owned()]));
+        assert_eq!(due(&sources, &now), expected);
+    }
+
+    #[test]
+    fn a_missed_task_in_the_quiet_hours_does_not_hide_the_next_routine() {
+        let sources = ReminderSources {
+            occurrences: vec![task("Task 1", TODAY, at(20, 0))],
+            ..usual()
+        };
+        let sources = with_routines(sources, &[routine(1, TODAY, 23, 0)]);
+        let now = local(TODAY, 22, 0);
+        assert!(due(&sources, &now).is_empty());
+        assert_eq!(next(&sources, &now), Some(moment(TODAY, 22, 45)));
+        let missed = local(TODAY, 22, 50);
+        assert_eq!(next(&sources, &missed), Some(missed.now));
+    }
+
+    #[test]
+    fn whoever_wants_no_reminders_is_not_reminded_of_routines() {
+        let mut sources = with_routines(usual(), &[routine(1, TODAY, 17, 20)]);
+        let now = local(TODAY, 17, 10);
+        assert!(!due(&sources, &now).is_empty());
+        sources.preferences.is_push_on = false;
+        sources.preferences.morning_summary_at = None;
+        assert!(due(&sources, &now).is_empty());
+        assert_eq!(next(&sources, &now), None);
     }
 }

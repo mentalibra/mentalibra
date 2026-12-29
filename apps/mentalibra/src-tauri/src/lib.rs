@@ -33,6 +33,7 @@ mod pairing;
 mod private;
 mod recovery;
 mod reminder_system;
+mod routines;
 mod scan_spike;
 mod settings;
 mod setup;
@@ -189,6 +190,12 @@ pub fn run() {
             lists::uncheck_list_item,
             lists::remove_list_item,
             lists::turn_item_into_task,
+            routines::show_routines,
+            routines::preview_routine,
+            routines::create_routine,
+            routines::edit_routine,
+            routines::delete_routine,
+            routines::restore_routine,
             calendar::create_event,
             calendar::delete_event,
             calendar::delete_event_day,

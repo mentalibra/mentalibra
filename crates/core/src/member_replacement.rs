@@ -86,6 +86,8 @@ impl Renaming<'_> {
             }
         } else if key.starts_with(schema::TASK) {
             self.replace_in_task(key);
+        } else if key.starts_with(schema::ROUTINE) {
+            self.replace_in_routine(key);
         } else if key.starts_with(schema::LIST_ITEM)
             && let Some(item) = child(self.document, &ROOT, key)
         {
@@ -105,6 +107,17 @@ impl Renaming<'_> {
         if let Some(completions) = child(self.document, &task, schema::COMPLETIONS) {
             for completion in self.keys(&completions) {
                 self.replace_in_child(&completions, &completion, schema::BY);
+            }
+        }
+    }
+
+    fn replace_in_routine(&mut self, key: &str) {
+        let Some(routine) = child(self.document, &ROOT, key) else {
+            return;
+        };
+        for persons in [schema::MEMBERS, schema::PERSONS] {
+            if let Some(persons) = child(self.document, &routine, persons) {
+                self.replace_key(&persons, "");
             }
         }
     }
@@ -157,6 +170,11 @@ mod tests {
         person_document_mapper::PersonDocumentMapper,
         reminder::USUAL_PREFERENCES,
         reminder_document_mapper::ReminderDocumentMapper,
+        routine::{
+            Routine,
+            test_data::{evening, step},
+        },
+        routine_document_mapper::RoutineDocumentMapper,
         task::{Substitute, Task, test_data::completion},
         task_document_mapper::TaskDocumentMapper,
         task_draft::test_data::task_entry,
@@ -222,6 +240,16 @@ mod tests {
         }
     }
 
+    fn routine(by: MemberId) -> Routine {
+        Routine {
+            member_ids: BTreeSet::from([by, PARTNER]),
+            person_ids: BTreeSet::from([by]),
+            // Their identifiers would look like those of a member.
+            steps: vec![step(0x55, "Read", 20)],
+            ..evening()
+        }
+    }
+
     fn block(number: u8, by: MemberId) -> BusyBlock {
         BusyBlock {
             busy_id: BusyId::from_bytes([number; 16]),
@@ -254,6 +282,7 @@ mod tests {
         let area = ListDocumentMapper::write_item(area, &item(by));
         let area = EventDocumentMapper::write(area, &event(by));
         let area = FeedDocumentMapper::write(area, &calendar(by));
+        let area = RoutineDocumentMapper::write(area, &routine(by));
         let area = BusyBlockDocumentMapper::write(area, &block(31, by));
         BusyBlockDocumentMapper::write(area, &block(32, PARTNER))
     }
@@ -284,6 +313,7 @@ mod tests {
             [event(NEW)]
         );
         assert_eq!(FeedDocumentMapper::list(&area), [calendar(NEW)]);
+        assert_eq!(RoutineDocumentMapper::list(&area), [routine(NEW)]);
         assert_eq!(
             BusyBlockDocumentMapper::list(&area),
             [block(31, NEW), block(32, PARTNER)]
@@ -340,6 +370,7 @@ mod tests {
             "event:1",
             "feed:1",
             "busy:1",
+            "routine:1",
             "members",
         ] {
             document.put(ROOT, key, 5).unwrap();
@@ -347,6 +378,8 @@ mod tests {
         let entry = map_in(document, &ROOT, "task:2");
         put(document, &entry, schema::PERSONS, "none");
         put(document, &entry, schema::COMPLETIONS, 1);
+        let entry = map_in(document, &ROOT, "routine:2");
+        put(document, &entry, schema::MEMBERS, "none");
         // Looks like a block and is none: only the known fields count.
         put(document, &ROOT, "other:1:member_id", former().to_string());
         put(document, &ROOT, "busy:1:time", former().to_string());

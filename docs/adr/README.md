@@ -28,3 +28,4 @@ Every important decision lives in its own short file: context, decision, consequ
 | [0022](0022-background-area.md) | A background area for each person that opens without the app PIN | accepted |
 | [0023](0023-number-comparison-when-pairing.md) | Devices compare a number when pairing | accepted |
 | [0024](0024-encrypted-backups-in-a-folder.md) | Encrypted backups in a folder of the household's choice | accepted |
+| [0025](0025-daily-routines-that-count-back.md) | Daily routines that count back from their goal | accepted |

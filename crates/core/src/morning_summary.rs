@@ -74,6 +74,7 @@ fn create_event(entry: &CalendarEntry, day: Date, local_time: &LocalTime) -> Opt
         title: Some(occurrence.entry.event.title.clone()),
         time: starts.map(|hours| hours.start),
         is_tomorrow: false,
+        minutes_left: None,
     })
 }
 
@@ -95,6 +96,7 @@ fn create_task(
         title: Some(occurrence.entry.task.title.clone()),
         time: due.time.filter(|_| due.date == day),
         is_tomorrow: false,
+        minutes_left: None,
     })
 }
 
@@ -109,6 +111,7 @@ fn create_private(time: &PrivateTime, day: Date, local_time: &LocalTime) -> Opti
         title: None,
         time: None,
         is_tomorrow: false,
+        minutes_left: None,
     })
 }
 

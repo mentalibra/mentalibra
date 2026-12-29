@@ -15,6 +15,7 @@
   /** Nobody has to wake a computer. */
   let canBeWoken = $state(false);
   const entries = $derived<[FramedPageName, MessageKey][]>([
+    ["routines", "routinesTitle"],
     ["household", "householdTitle"],
     ["pairing", "devicesTitle"],
     ["private", "privateTitle"],

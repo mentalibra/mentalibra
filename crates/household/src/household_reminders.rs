@@ -76,6 +76,7 @@ impl HouseholdReminders {
             member_ids,
             occurrences: items.occurrences,
             entries: items.entries,
+            routines: items.routines,
             preferences: choose_valid(preferences),
             device,
             reminding_feeds,
