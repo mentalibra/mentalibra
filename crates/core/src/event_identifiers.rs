@@ -6,9 +6,10 @@ use sha2::{Digest, Sha256};
 use crate::{
     event::{EventContent, EventTime, SeriesLink},
     event_time_codec::EventTimeCodec,
-    household::{BusyId, EventId, FeedId},
+    household::{BusyId, EventId, FeedId, MemberId},
 };
 
+const BIRTHDAY_CONTEXT: &[u8] = b"mentalibra/birthday/1";
 const FEED_EVENT_CONTEXT: &[u8] = b"mentalibra/feed-event/1";
 const SERIES_DAY_CONTEXT: &[u8] = b"mentalibra/series-day/1";
 const SERIES_DAY_BLOCK_CONTEXT: &[u8] = b"mentalibra/series-day-block/1";
@@ -21,6 +22,11 @@ const SERIES_REST_BLOCK_CONTEXT: &[u8] = b"mentalibra/series-rest-block/1";
 pub(crate) struct EventIdentifiers;
 
 impl EventIdentifiers {
+    /// The birthday of somebody the household knows.
+    pub fn from_person(person_id: MemberId) -> EventId {
+        EventId::from_bytes(derive(BIRTHDAY_CONTEXT, person_id.to_bytes(), &[]))
+    }
+
     /// The event a calendar calls `uid`, or the one that replaces a day of it.
     pub fn from_uid(feed_id: FeedId, uid: &str, replaced_day: Option<Date>) -> EventId {
         let day = replaced_day.map(|day| day.to_string()).unwrap_or_default();

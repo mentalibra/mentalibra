@@ -40,6 +40,7 @@ impl DueFactory {
                 time_zone: local_time.time_zone.clone(),
             }),
             recurrence,
+            lead_days: 0,
         })
     }
 }
@@ -71,6 +72,7 @@ mod tests {
     #[test]
     fn without_a_rhythm_it_is_due_on_the_day_typed() {
         let expected = TaskDue {
+            lead_days: 0,
             number: 3,
             date: DAY,
             rhythm_date: DAY,

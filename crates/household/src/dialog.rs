@@ -4,6 +4,7 @@ use std::num::NonZeroU16;
 
 use jiff::civil::{Date, Time};
 use mentalibra_core::{
+    birthday::{BirthdayProblem, GiftPlan, YearlyDate},
     event::{BusyLabel, BusyReason, EventTime},
     event_draft::EventVisibility,
     household::{CodeLine, Timestamp},
@@ -1583,6 +1584,37 @@ pub struct PersonSizes {
     pub person_id: String,
     pub name: String,
     pub rows: Vec<SizeRow>,
+}
+
+/// Somebody whose birthday the household knows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BirthdayRow {
+    /// Hexadecimal.
+    pub person_id: String,
+    pub name: String,
+    pub birth_date: Date,
+    /// It is in the calendar already.
+    pub is_added: bool,
+}
+
+/// A birthday as the page sends it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct BirthdayInput {
+    /// Hexadecimal. Missing if somebody typed it.
+    pub person_id: Option<String>,
+    pub name: String,
+    pub birthday: YearlyDate,
+    /// What the event is called.
+    pub title: String,
+    pub gift: Option<GiftPlan>,
+}
+
+/// How adding birthdays ended. Either all are in the calendar or none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", content = "value")]
+pub enum AddBirthdaysOutcome {
+    Saved,
+    Invalid(BirthdayProblem),
 }
 
 /// What the page of the sizes shows.

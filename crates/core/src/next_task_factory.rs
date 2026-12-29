@@ -59,6 +59,7 @@ impl NextTaskFactory {
                 rhythm_date: date,
                 time: None,
                 recurrence,
+                lead_days: 0,
             }),
             open_number: None,
             last_date,
@@ -66,6 +67,7 @@ impl NextTaskFactory {
             question: template.question.clone(),
             next_steps: template.next_steps.clone(),
             origin: Some(*origin),
+            gift_for: None,
             created_at: Timestamp { unix_millis },
             trashed_at: None,
         })

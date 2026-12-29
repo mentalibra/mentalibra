@@ -376,6 +376,7 @@ fn move_due(
         rhythm_date: by_rhythm.unwrap_or(old.rhythm_date),
         time,
         recurrence: Some(recurrence.clone()),
+        lead_days: old.lead_days,
     }
 }
 

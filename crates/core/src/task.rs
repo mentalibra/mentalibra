@@ -5,7 +5,7 @@ use std::{collections::BTreeSet, num::NonZeroU16};
 use jiff::civil::{Date, Time, Weekday};
 
 use crate::{
-    household::{AssignmentId, DeviceId, MemberId, ResponsibilityId, TaskId, Timestamp},
+    household::{AssignmentId, DeviceId, EventId, MemberId, ResponsibilityId, TaskId, Timestamp},
     next_step::{NextStep, TaskOrigin},
     question::{Answer, Question},
     task_offer::TaskOffer,
@@ -49,6 +49,9 @@ pub struct Task {
     /// Which task it follows. Then only what somebody changed about it is
     /// stored, and everything else comes from there.
     pub origin: Option<TaskOrigin>,
+    /// The birthday somebody has to think of a gift for. The same holds then:
+    /// everything else comes from there.
+    pub gift_for: Option<EventId>,
     pub created_at: Timestamp,
     /// Set while the task is in the trash.
     pub trashed_at: Option<Timestamp>,
@@ -78,6 +81,9 @@ pub struct TaskDue {
     /// Without a time the task is due on that day, wherever you are.
     pub time: Option<DueTime>,
     pub recurrence: Option<Recurrence>,
+    /// How many days before the dates of the recurrence it is due. The other
+    /// dates here are those days already.
+    pub lead_days: u16,
 }
 
 /// A time on the wall clock of a place.
@@ -178,6 +184,7 @@ pub(crate) mod test_data {
 
     pub fn once(date: Date) -> TaskDue {
         TaskDue {
+            lead_days: 0,
             number: 1,
             date,
             rhythm_date: date,

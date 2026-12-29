@@ -353,6 +353,7 @@ pub(crate) mod test_data {
                 has_unreadable_question: false,
                 is_ended: false,
                 task: Task {
+                    gift_for: None,
                     question: None,
                     last_date: None,
                     next_steps: Vec::new(),

@@ -78,7 +78,7 @@ impl TaskDocumentMapper {
     /// time is kept. That also leaves a value alone that this app cannot read,
     /// unless it gets a new one.
     pub fn write(mut area: AreaDocument, task: &Task) -> AreaDocument {
-        if task.origin.is_some() {
+        if task.origin.is_some() || task.gift_for.is_some() {
             return NextTaskDocumentMapper::write(area, task);
         }
         let document = &mut area.document;
@@ -379,6 +379,7 @@ fn task_in(
             next_steps: next_steps_in(document, entry),
             last_date: None,
             origin: None,
+            gift_for: None,
             created_at: Timestamp {
                 unix_millis: number(document, entry, schema::CREATED_AT).unwrap_or_default(),
             },
@@ -630,6 +631,7 @@ mod tests {
 
     fn due(day: i8, time: Option<DueTime>, rhythm: Option<Rhythm>) -> Option<TaskDue> {
         Some(TaskDue {
+            lead_days: 0,
             number: 3,
             date: date(2026, 12, day),
             rhythm_date: date(2026, 12, 22),
@@ -664,6 +666,10 @@ mod tests {
             due(24, berlin(8), Some(weeks)),
             due(24, None, Some(Rhythm::Months)),
             due(24, None, Some(Rhythm::Years)),
+            due(24, None, Some(Rhythm::Years)).map(|due| TaskDue {
+                lead_days: 14,
+                ..due
+            }),
         ]) {
             let task = Task {
                 due,

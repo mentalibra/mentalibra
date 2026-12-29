@@ -3,12 +3,13 @@
 use sha2::{Digest, Sha256};
 
 use crate::{
-    household::{NextStepId, SizeId, TaskId},
+    household::{EventId, NextStepId, SizeId, TaskId},
     next_step::TaskOrigin,
     question::Answer,
 };
 
 const NEXT_TASK_CONTEXT: &[u8] = b"mentalibra/next-task/1";
+const GIFT_CONTEXT: &[u8] = b"mentalibra/gift/1";
 const SIZE_CONTEXT: &[u8] = b"mentalibra/answered-size/1";
 
 /// Works identifiers out instead of drawing them, so that every device gets
@@ -25,6 +26,14 @@ impl TaskIdentifiers {
         let answer = answer.map(shorten_answer).unwrap_or_default();
         let hash = hash(NEXT_TASK_CONTEXT, origin, &[&step_id, answer.as_bytes()]);
         TaskId::from_bytes(hash)
+    }
+
+    /// The task to think of a gift.
+    pub fn from_birthday(event_id: EventId) -> TaskId {
+        let mut hash = Sha256::new();
+        hash.update(GIFT_CONTEXT);
+        hash.update(event_id.to_bytes());
+        TaskId::from_bytes(shorten(hash))
     }
 
     /// The size that somebody named when they answered this occurrence.
@@ -52,6 +61,10 @@ fn hash(context: &[u8], origin: TaskOrigin, parts: &[&[u8]]) -> [u8; 16] {
     for part in parts {
         hash.update(part);
     }
+    shorten(hash)
+}
+
+fn shorten(hash: Sha256) -> [u8; 16] {
     let hash: [u8; 32] = hash.finalize().into();
     let (start, _) = hash.split_first_chunk().expect("32 bytes hold 16");
     *start

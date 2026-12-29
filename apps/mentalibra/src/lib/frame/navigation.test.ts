@@ -11,6 +11,7 @@ const framed: Record<FramedPageName, true> = {
   responsibilities: true,
   routines: true,
   weekPlan: true,
+  birthdays: true,
   sizes: true,
   settings: true,
   household: true,

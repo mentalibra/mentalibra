@@ -110,7 +110,7 @@ impl TaskRules {
         if is_shared_now && entry.has_unreadable_due && after.due.is_none() {
             return Err(EditProblem::Invalid(TaskProblem::DateUnreadable));
         }
-        if is_moved && entry.task.origin.is_some() {
+        if is_moved && (entry.task.origin.is_some() || entry.task.gift_for.is_some()) {
             return Err(EditProblem::Invalid(TaskProblem::FollowsAnother));
         }
         let becomes_private = after.visibility == Visibility::Private;
@@ -175,7 +175,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        household::{ResponsibilityId, TaskId, Timestamp},
+        household::{EventId, ResponsibilityId, TaskId, Timestamp},
         next_step::{NextStep, TaskOrigin, test_data::after_listing},
         question::{
             Question,
@@ -414,6 +414,10 @@ mod tests {
             } else {
                 Err(EditProblem::Invalid(TaskProblem::FollowsAnother))
             };
+            assert_eq!(check_shown(&occurrence, &edit, &edit.before), expected);
+            // So does a gift.
+            occurrence.entry.task.origin = None;
+            occurrence.entry.task.gift_for = Some(EventId::from_bytes([9; 16]));
             assert_eq!(check_shown(&occurrence, &edit, &edit.before), expected);
         }
     }

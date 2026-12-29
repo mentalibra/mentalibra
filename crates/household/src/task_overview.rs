@@ -197,7 +197,7 @@ fn create_row(occurrence: &TaskOccurrence, names: &Names<'_>, local_time: &Local
         draft: occurrence.into(),
         is_substituted: occurrence.is_substituted,
         is_recurring: is_recurring(occurrence),
-        follows_task: task.origin.is_some(),
+        follows_task: task.origin.is_some() || task.gift_for.is_some(),
         assignee_name: assignee
             .filter(|person| person.is_member)
             .map(|person| person.name.clone()),
@@ -374,6 +374,7 @@ mod tests {
                 has_unreadable_question: false,
                 is_ended: false,
                 task: Task {
+                    gift_for: None,
                     question: None,
                     last_date: None,
                     next_steps: Vec::new(),
@@ -650,6 +651,7 @@ mod tests {
             rows.iter().map(|row| row.number).collect()
         };
         let mut due = TaskDue {
+            lead_days: 0,
             number: 1,
             date: old,
             rhythm_date: old,
@@ -891,6 +893,7 @@ mod tests {
         let recurring = |assignee| {
             let mut occurrence = task("bins", Visibility::Shared, assignee);
             occurrence.entry.task.due = Some(TaskDue {
+                lead_days: 0,
                 number: 1,
                 date: TODAY,
                 rhythm_date: TODAY,
