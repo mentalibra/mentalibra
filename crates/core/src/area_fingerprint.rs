@@ -3,7 +3,7 @@
 use automerge::{AutoCommit, ObjId, ObjType, ROOT, ReadDoc, Value};
 use sha2::{Digest, Sha256};
 
-use crate::{area_schema as schema, household::AreaDocument};
+use crate::{area_schema as schema, document_fields::values, household::AreaDocument};
 
 /// What the devices write all the time without anybody changing anything.
 const NO_CONTENT: [&str; 4] = [
@@ -40,19 +40,25 @@ impl AreaFingerprint {
 
 fn add_entry(hasher: &mut Sha256, document: &AutoCommit, map: &ObjId, key: &str) {
     add_text(hasher, key);
-    let Ok(Some((value, id))) = document.get(map, key) else {
-        return;
-    };
+    let values: Vec<_> = values(document, map, key).collect();
+    // What was written at the same time and lost may be shown as well.
+    add_text(hasher, &format!("{} values", values.len()));
+    for (value, id) in values {
+        add_value(hasher, document, &value, &id);
+    }
+}
+
+fn add_value(hasher: &mut Sha256, document: &AutoCommit, value: &Value<'_>, id: &ObjId) {
     match value {
         Value::Object(ObjType::Map) => {
-            let keys: Vec<_> = document.keys(&id).collect();
+            let keys: Vec<_> = document.keys(id).collect();
             add_text(hasher, &format!("{} entries", keys.len()));
             for key in keys {
-                add_entry(hasher, document, &id, &key);
+                add_entry(hasher, document, id, &key);
             }
         }
         Value::Object(ObjType::Text) => {
-            add_text(hasher, &document.text(&id).unwrap_or_default());
+            add_text(hasher, &document.text(id).unwrap_or_default());
         }
         // The app writes nothing else.
         Value::Object(other) => add_text(hasher, &format!("{other:?}")),
@@ -113,6 +119,29 @@ mod tests {
         };
         assert_eq!(with_text("Size 31"), with_text("Size 31"));
         assert_ne!(with_text("Size 31"), with_text("Size 32"));
+    }
+
+    #[test]
+    fn what_was_written_at_the_same_time_and_lost_counts() {
+        let mut start = family();
+        let mut write = |value: i64| {
+            let mut version = start.document.fork();
+            put(&mut version, &ROOT, "x", value);
+            version
+        };
+        let mut versions = [1, 2, 3].map(&mut write);
+        let mut calculate = |numbers: &[usize]| {
+            let mut area = family();
+            area.document = start.document.fork();
+            for number in numbers {
+                area.document.merge(&mut versions[*number]).unwrap();
+            }
+            AreaFingerprint::calculate(&area)
+        };
+        let all = calculate(&[0, 1, 2]);
+        assert_eq!(all, calculate(&[2, 1, 0]));
+        let others = [[0, 1], [0, 2], [1, 2]];
+        assert!(others.iter().all(|some| calculate(some) != all));
     }
 
     #[test]

@@ -17,7 +17,7 @@ pub struct Responsibility {
     /// Counts only while the assignment it was made for does.
     pub offer: Option<ResponsibilityOffer>,
     /// Written at the same time as the one above, which counts.
-    pub other_offer: Option<ResponsibilityOffer>,
+    pub other_offers: Vec<ResponsibilityOffer>,
     /// What everybody should know about it. Several can write in it at once.
     pub knowledge: String,
     pub follow_up_days: u16,
@@ -125,7 +125,7 @@ pub(crate) mod test_data {
             owners: owners(1, me, me),
             has_conflict: false,
             offer: None,
-            other_offer: None,
+            other_offers: Vec::new(),
             knowledge: "Size 31. Narrow feet.".into(),
             follow_up_days: 3,
             created_at: Timestamp { unix_millis: 10 },

@@ -5,17 +5,22 @@ use automerge::{AutoCommit, ObjId, ROOT, ReadDoc};
 use crate::{
     area_schema as schema,
     document_fields::{
-        child, ids_in, long_text, new_long_text, new_map, number, put, put_or_delete, text,
+        child, delete, ids_in, long_text, new_long_text, new_map, number, put, put_or_delete, text,
         update_long_text, values, write_ids,
     },
-    household::{AreaDocument, AssignmentId, DoingId, ResponsibilityId, Timestamp},
-    responsibility::{Owners, PartOwner, Responsibility},
+    household::{AreaDocument, AssignmentId, DoingId, OfferId, ResponsibilityId, Timestamp},
+    responsibility::{Owners, PartOwner, Refusal, Responsibility, ResponsibilityOffer},
     responsibility_codec::ResponsibilityCodec,
+    responsibility_rules::ResponsibilityRules,
     schema_version_update::SchemaVersionUpdate,
 };
 
 /// How long a follow-up waits, unless it can be read.
 const USUAL_FOLLOW_UP_DAYS: u16 = 3;
+
+/// Far more than a text may have, also if two wrote in it at once. Another
+/// device can write anything.
+const MOST_CHARS: usize = 20_000;
 
 /// If nobody can tell who owns it.
 const NO_OWNERS: Owners = Owners {
@@ -43,8 +48,7 @@ impl ResponsibilityDocumentMapper {
         let entry = child(document, &ROOT, &field)
             .unwrap_or_else(|| create_entry(document, &field, responsibility));
         let stored = responsibility_in(document, &entry, responsibility.responsibility_id);
-        let stored = stored.as_ref();
-        if stored.map(|stored| &stored.title) != Some(&responsibility.title) {
+        if stored.title != responsibility.title {
             let title = responsibility.title.as_str();
             put(document, &entry, schema::TITLE, title);
         }
@@ -54,31 +58,36 @@ impl ResponsibilityDocumentMapper {
             schema::PERSONS,
             &responsibility.person_ids,
         );
-        if stored.map(|stored| stored.owners) != Some(responsibility.owners) {
+        if stored.owners != responsibility.owners {
             let owners = ResponsibilityCodec::encode_owners(&responsibility.owners);
             put(document, &entry, schema::OWNERS, owners);
         }
-        if stored.and_then(|stored| stored.offer.as_ref()) != responsibility.offer.as_ref() {
+        let encode_offer = |responsibility: &Responsibility| {
             let offer = responsibility.offer.as_ref();
-            let offer = offer.map(ResponsibilityCodec::encode_offer);
+            offer.map(ResponsibilityCodec::encode_offer)
+        };
+        let offer = encode_offer(responsibility);
+        if encode_offer(&stored) != offer {
             put_or_delete(document, &entry, schema::OFFER, offer);
         }
-        if stored.map(|stored| &stored.knowledge) != Some(&responsibility.knowledge) {
+        write_refusals(document, &entry, responsibility);
+        if stored.knowledge != responsibility.knowledge {
             let knowledge = &responsibility.knowledge;
             update_long_text(document, &entry, schema::KNOWLEDGE, knowledge);
         }
-        if stored.map(|stored| stored.follow_up_days) != Some(responsibility.follow_up_days) {
+        if stored.follow_up_days != responsibility.follow_up_days {
             let days = i64::from(responsibility.follow_up_days);
             put(document, &entry, schema::FOLLOW_UP_DAYS, days);
         }
-        if stored.and_then(|stored| stored.trashed_at) != responsibility.trashed_at {
+        if stored.trashed_at != responsibility.trashed_at {
             let trashed_at = responsibility.trashed_at.map(|at| at.unix_millis);
             put_or_delete(document, &entry, schema::TRASHED_AT, trashed_at);
         }
         area
     }
 
-    /// Every responsibility with a readable title, ordered by identifier.
+    /// Every responsibility, ordered by identifier. One whose title cannot be
+    /// read has an empty one: its tasks still belong to somebody.
     pub fn list(area: &AreaDocument) -> Vec<Responsibility> {
         let document = &area.document;
         document
@@ -86,7 +95,8 @@ impl ResponsibilityDocumentMapper {
             .filter_map(|field| {
                 let id = field.strip_prefix(schema::RESPONSIBILITY)?;
                 let entry = child(document, &ROOT, &field)?;
-                responsibility_in(document, &entry, ResponsibilityId::parse(id)?)
+                let id = ResponsibilityId::parse(id)?;
+                Some(responsibility_in(document, &entry, id))
             })
             .collect()
     }
@@ -103,56 +113,100 @@ fn create_entry(document: &mut AutoCommit, field: &str, responsibility: &Respons
     entry
 }
 
+/// Each answer is kept under the offer it belongs to, so that it cannot touch
+/// another one. Answers to offers that are gone go as well.
+fn write_refusals(document: &mut AutoCommit, entry: &ObjId, responsibility: &Responsibility) {
+    let offers = responsibility.offer.iter();
+    let offers: Vec<_> = offers.chain(&responsibility.other_offers).collect();
+    for offer in &offers {
+        let key = refusal_key(offer.offer_id);
+        let refusal = offer.declined.as_ref();
+        if find_refusal(document, entry, offer.offer_id).as_ref() != refusal {
+            let refusal = refusal.map(ResponsibilityCodec::encode_refusal);
+            put_or_delete(document, entry, &key, refusal);
+        }
+    }
+    let needed: Vec<_> = offers.iter().map(|it| refusal_key(it.offer_id)).collect();
+    for key in document.keys(entry).collect::<Vec<_>>() {
+        if key.starts_with(schema::REFUSAL) && !needed.contains(&key) {
+            delete(document, entry, &key);
+        }
+    }
+}
+
+fn refusal_key(offer_id: OfferId) -> String {
+    format!("{}{offer_id}", schema::REFUSAL)
+}
+
+fn find_refusal(document: &AutoCommit, entry: &ObjId, offer_id: OfferId) -> Option<Refusal> {
+    let refusal = text(document, entry, &refusal_key(offer_id))?;
+    ResponsibilityCodec::decode_refusal(&refusal)
+}
+
 fn responsibility_in(
     document: &AutoCommit,
     entry: &ObjId,
     responsibility_id: ResponsibilityId,
-) -> Option<Responsibility> {
-    let time_in = |key| {
-        let unix_millis = number(document, entry, key)?;
-        Some(Timestamp { unix_millis })
-    };
-    let (owners, other_owners) = read_both(
+) -> Responsibility {
+    let time_in = |key| ResponsibilityCodec::decode_time(number(document, entry, key)?);
+    let (owners, other_owners) = read_all(
         document,
         entry,
         schema::OWNERS,
         ResponsibilityCodec::decode_owners,
     );
-    let (offer, other_offer) = read_both(
-        document,
-        entry,
-        schema::OFFER,
-        ResponsibilityCodec::decode_offer,
-    );
+    let (offer, other_offers) = read_all(document, entry, schema::OFFER, |text| {
+        let offer = ResponsibilityCodec::decode_offer(text)?;
+        Some(ResponsibilityOffer {
+            declined: find_refusal(document, entry, offer.offer_id),
+            ..offer
+        })
+    });
     let follow_up_days = number(document, entry, schema::FOLLOW_UP_DAYS);
-    Some(Responsibility {
+    Responsibility {
         responsibility_id,
-        title: text(document, entry, schema::TITLE)?,
+        title: shorten(text(document, entry, schema::TITLE)),
         person_ids: ids_in(document, entry, schema::PERSONS),
         owners: owners.unwrap_or(NO_OWNERS),
-        has_conflict: other_owners.is_some(),
+        has_conflict: !other_owners.is_empty(),
         offer,
-        other_offer,
-        knowledge: long_text(document, entry, schema::KNOWLEDGE).unwrap_or_default(),
+        other_offers,
+        knowledge: shorten(long_text(document, entry, schema::KNOWLEDGE)),
         follow_up_days: follow_up_days
             .and_then(|days| u16::try_from(days).ok())
+            .filter(|days| ResponsibilityRules::can_wait(*days))
             .unwrap_or(USUAL_FOLLOW_UP_DAYS),
         created_at: time_in(schema::CREATED_AT).unwrap_or(Timestamp { unix_millis: 0 }),
         trashed_at: time_in(schema::TRASHED_AT),
-    })
+    }
 }
 
-/// The value that counts, and another one that was written at the same time.
-fn read_both<T: PartialEq>(
+fn shorten(text: Option<String>) -> String {
+    let text = text.unwrap_or_default();
+    match text.char_indices().nth(MOST_CHARS) {
+        Some((end, _)) => text[..end].into(),
+        None => text,
+    }
+}
+
+/// The value that counts, and the others that were written at the same time.
+fn read_all<T: PartialEq>(
     document: &AutoCommit,
     entry: &ObjId,
     key: &str,
     decode: impl Fn(&str) -> Option<T>,
-) -> (Option<T>, Option<T>) {
+) -> (Option<T>, Vec<T>) {
     let counting = text(document, entry, key).and_then(|text| decode(&text));
-    let mut written = values(document, entry, key).filter_map(|(value, _)| decode(value.as_str()?));
-    let other = written.find(|value| Some(value) != counting.as_ref());
-    (counting, other)
+    let mut others = Vec::new();
+    for (value, _) in values(document, entry, key) {
+        if let Some(value) = value.as_str().and_then(&decode)
+            && Some(&value) != counting.as_ref()
+            && !others.contains(&value)
+        {
+            others.push(value);
+        }
+    }
+    (counting, others)
 }
 
 #[cfg(test)]
@@ -189,21 +243,49 @@ mod tests {
         child(&area.document, &ROOT, &key).unwrap()
     }
 
-    /// What both have after each of two devices saved its version.
-    fn merge(one: &Responsibility, two: &Responsibility) -> Responsibility {
-        let mut start = family_with(&shoes());
-        let mut save = |responsibility| {
-            let area = AreaDocument {
-                area_id: start.area_id,
-                document: start.document.fork(),
-            };
-            ResponsibilityDocumentMapper::write(area, responsibility)
-        };
-        let (one, two) = (save(one), save(two));
-        let merged = AreaMerge::run(one.clone(), two.clone()).unwrap().document;
-        let other_way = AreaMerge::run(two, one).unwrap().document;
+    /// What every device has after each of them saved its version.
+    fn merge_areas(start: &AreaDocument, versions: &[Responsibility]) -> AreaDocument {
+        let saved: Vec<_> = versions
+            .iter()
+            .map(|version| {
+                let area = AreaDocument {
+                    area_id: start.area_id,
+                    document: start.document.clone().fork(),
+                };
+                ResponsibilityDocumentMapper::write(area, version)
+            })
+            .collect();
+        let join = |one: AreaDocument, two| AreaMerge::run(one, two).unwrap().document;
+        let merged = saved.iter().cloned().reduce(join).unwrap();
+        let other_way = saved.into_iter().rev().reduce(join).unwrap();
         assert_eq!(list(&merged), list(&other_way));
-        list(&merged).remove(0)
+        merged
+    }
+
+    fn merge(one: &Responsibility, two: &Responsibility) -> Responsibility {
+        let versions = [one.clone(), two.clone()];
+        list(&merge_areas(&family_with(&shoes()), &versions)).remove(0)
+    }
+
+    fn refusal() -> Refusal {
+        Refusal {
+            at: Timestamp { unix_millis: 30 },
+            note: "Not now".into(),
+        }
+    }
+
+    fn declined(number: u8) -> ResponsibilityOffer {
+        ResponsibilityOffer {
+            declined: Some(refusal()),
+            ..offer(number)
+        }
+    }
+
+    fn with_offer(offer: ResponsibilityOffer) -> Responsibility {
+        Responsibility {
+            offer: Some(offer),
+            ..shoes()
+        }
     }
 
     fn full() -> Responsibility {
@@ -211,7 +293,7 @@ mod tests {
             title: "Clothes".into(),
             person_ids: BTreeSet::from([PARTNER]),
             owners: owners(2, Mentalibra, Member(PARTNER)),
-            offer: Some(offer(5)),
+            offer: Some(declined(5)),
             knowledge: "Größe 32 👟".into(),
             follow_up_days: 7,
             trashed_at: Some(Timestamp { unix_millis: 40 }),
@@ -291,26 +373,89 @@ mod tests {
         let merged = merge(&one, &two);
         assert!([one.owners, two.owners].contains(&merged.owners));
         assert!(merged.has_conflict);
-        // The next assignment settles it.
-        let area = family_with(&shoes());
-        assert!(!list(&area)[0].has_conflict);
         assert!(!merge(&one, &one).has_conflict, "both the same");
+        // The next assignment settles it.
+        let area = merge_areas(&family_with(&shoes()), &[one, two]);
+        let settled = assign(4, Nobody, Member(ME));
+        let area = ResponsibilityDocumentMapper::write(area, &settled);
+        assert_eq!(list(&area), [settled]);
     }
 
     #[test]
-    fn an_offer_that_lost_can_still_be_seen() {
-        let with_offer = |number| Responsibility {
-            offer: Some(offer(number)),
+    fn offers_that_lost_can_still_be_seen() {
+        let versions = [5, 6, 7].map(|number| with_offer(offer(number)));
+        let merged = list(&merge_areas(&family_with(&shoes()), &versions)).remove(0);
+        let mut offers = merged.other_offers;
+        assert_eq!(offers.len(), 2);
+        offers.extend(merged.offer);
+        offers.sort_by_key(|offer| offer.offer_id);
+        assert_eq!(offers, [offer(5), offer(6), offer(7)]);
+    }
+
+    #[test]
+    fn a_refusal_takes_no_newer_offer_away() {
+        let start = family_with(&with_offer(offer(5)));
+        let versions = [with_offer(declined(5)), with_offer(offer(6))];
+        let area = merge_areas(&start, &versions);
+        assert_eq!(list(&area), [with_offer(offer(6))]);
+        // The answer goes with the next change, and only that one.
+        let area = ResponsibilityDocumentMapper::write(area, &with_offer(declined(6)));
+        assert_eq!(list(&area), [with_offer(declined(6))]);
+        let keys: Vec<_> = area.document.keys(entry(&area)).collect();
+        let refusals = keys.iter().filter(|key| key.starts_with(schema::REFUSAL));
+        assert_eq!(refusals.count(), 1);
+    }
+
+    #[test]
+    fn an_offer_that_lost_can_be_declined() {
+        let versions = [5, 6].map(|number| with_offer(offer(number)));
+        let area = merge_areas(&family_with(&shoes()), &versions);
+        let mut answered = list(&area).remove(0);
+        answered.other_offers[0].declined = Some(refusal());
+        let area = ResponsibilityDocumentMapper::write(area, &answered);
+        assert_eq!(list(&area), [answered]);
+    }
+
+    #[test]
+    fn a_text_that_nobody_can_have_typed_is_cut() {
+        let long = |length| Responsibility {
+            title: "ü".repeat(length),
+            knowledge: "ü".repeat(length),
             ..shoes()
         };
-        let merged = merge(&with_offer(5), &with_offer(6));
-        let numbers = [merged.offer, merged.other_offer].map(Option::unwrap);
-        assert!(numbers == [offer(5), offer(6)] || numbers == [offer(6), offer(5)]);
+        let longest = long(MOST_CHARS);
+        assert_eq!(
+            list(&family_with(&long(MOST_CHARS + 1))),
+            std::slice::from_ref(&longest)
+        );
+        assert_eq!(list(&family_with(&longest)), [longest]);
     }
 
     #[test]
     fn what_another_device_wrote_wrong_breaks_nothing_else() {
-        let cases: [(&str, ScalarValue, Responsibility); 6] = [
+        let usual = || Responsibility {
+            follow_up_days: 3,
+            ..full()
+        };
+        let cases: [(&str, ScalarValue, Responsibility); 10] = [
+            (
+                schema::TITLE,
+                5.into(),
+                Responsibility {
+                    title: String::new(),
+                    ..full()
+                },
+            ),
+            (schema::FOLLOW_UP_DAYS, 0.into(), usual()),
+            (schema::FOLLOW_UP_DAYS, 31.into(), usual()),
+            (
+                schema::TRASHED_AT,
+                i64::MAX.into(),
+                Responsibility {
+                    trashed_at: None,
+                    ..full()
+                },
+            ),
             (
                 schema::OWNERS,
                 "?".into(),
@@ -335,14 +480,7 @@ mod tests {
                     ..full()
                 },
             ),
-            (
-                schema::FOLLOW_UP_DAYS,
-                (-1).into(),
-                Responsibility {
-                    follow_up_days: 3,
-                    ..full()
-                },
-            ),
+            (schema::FOLLOW_UP_DAYS, (-1).into(), usual()),
             (
                 schema::PERSONS,
                 5.into(),
@@ -377,10 +515,8 @@ mod tests {
     }
 
     #[test]
-    fn entries_without_a_title_or_an_identifier_are_left_out() {
-        let mut area = family_with(&shoes());
-        let entry = entry(&area);
-        put(&mut area.document, &entry, schema::TITLE, 5);
+    fn entries_without_an_identifier_are_left_out() {
+        let mut area = family();
         let unnamed = format!("{}x", schema::RESPONSIBILITY);
         let unnamed = new_map(&mut area.document, &ROOT, &unnamed);
         put(&mut area.document, &unnamed, schema::TITLE, "Car");

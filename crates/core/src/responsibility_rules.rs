@@ -1,5 +1,7 @@
 //! Rules for responsibilities.
 
+use std::ops::RangeInclusive;
+
 use crate::{
     responsibility::PartOwner,
     responsibility_draft::{ResponsibilityDraft, ResponsibilityProblem},
@@ -8,7 +10,7 @@ use crate::{
 /// Most characters of a title.
 const MAX_CHARS: usize = 200;
 const MAX_KNOWLEDGE_CHARS: usize = 4000;
-const MAX_FOLLOW_UP_DAYS: u16 = 30;
+const FOLLOW_UP_DAYS: RangeInclusive<u16> = 1..=30;
 
 /// Decides what may be saved as a responsibility.
 #[derive(Debug)]
@@ -24,13 +26,18 @@ impl ResponsibilityRules {
             Err(ResponsibilityProblem::TitleTooLong)
         } else if draft.knowledge.chars().count() > MAX_KNOWLEDGE_CHARS {
             Err(ResponsibilityProblem::KnowledgeTooLong)
-        } else if !(1..=MAX_FOLLOW_UP_DAYS).contains(&draft.follow_up_days) {
+        } else if !Self::can_wait(draft.follow_up_days) {
             Err(ResponsibilityProblem::FollowUpOutOfRange)
         } else if draft.doing == PartOwner::Mentalibra {
             Err(ResponsibilityProblem::MentalibraCannotDo)
         } else {
             Ok(())
         }
+    }
+
+    /// Whether a follow-up may wait that many days.
+    pub fn can_wait(days: u16) -> bool {
+        FOLLOW_UP_DAYS.contains(&days)
     }
 }
 

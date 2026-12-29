@@ -4,8 +4,9 @@ use automerge::{AutoCommit, ObjId, ROOT, ReadDoc};
 
 use crate::{
     area_schema as schema,
-    document_fields::{child, delete, new_map, put, scalar, text},
+    document_fields::{child, delete, new_map, put, scalar, text, values},
     household::{AreaDocument, Member, MemberId},
+    responsibility_codec::ResponsibilityCodec,
 };
 
 /// Writes another identifier wherever an area names a member.
@@ -22,8 +23,8 @@ impl MemberReplacement {
     /// they are in the household already, their name and settings stay.
     pub fn replace(mut area: AreaDocument, former: MemberId, member: &Member) -> AreaDocument {
         let mut renaming = Renaming {
-            former: former.to_string(),
-            new: member.member_id.to_string(),
+            former,
+            new: member.member_id,
             document: &mut area.document,
         };
         renaming.replace_member(&member.name);
@@ -38,8 +39,8 @@ impl MemberReplacement {
 }
 
 struct Renaming<'a> {
-    former: String,
-    new: String,
+    former: MemberId,
+    new: MemberId,
     document: &'a mut AutoCommit,
 }
 
@@ -59,10 +60,11 @@ impl Renaming<'_> {
         let Some(members) = child(self.document, &ROOT, schema::MEMBERS) else {
             return;
         };
-        if child(self.document, &members, &self.former).is_some() {
-            delete(self.document, &members, &self.former);
-            if child(self.document, &members, &self.new).is_none() {
-                let entry = new_map(self.document, &members, &self.new);
+        let (former, new) = (self.former.to_string(), self.new.to_string());
+        if child(self.document, &members, &former).is_some() {
+            delete(self.document, &members, &former);
+            if child(self.document, &members, &new).is_none() {
+                let entry = new_map(self.document, &members, &new);
                 put(self.document, &entry, schema::NAME, name);
             }
         }
@@ -135,14 +137,42 @@ impl Renaming<'_> {
         if let Some(persons) = child(self.document, &entry, schema::PERSONS) {
             self.replace_key(&persons, "");
         }
-        for key in [schema::OWNERS, schema::OFFER] {
-            if let Some(value) = text(self.document, &entry, key) {
-                // Drawn identifiers in quotes never stand for anything else.
-                let [former, new] = [&self.former, &self.new].map(|id| format!("\"{id}\""));
-                if value.contains(&former) {
-                    put(self.document, &entry, key, value.replace(&former, &new));
-                }
+        let (former, new) = (self.former, self.new);
+        self.replace_texts(&entry, schema::OWNERS, |text| {
+            ResponsibilityCodec::replace_owner(text, former, new)
+        });
+        self.replace_texts(&entry, schema::OFFER, |text| {
+            ResponsibilityCodec::replace_offer_member(text, former, new)
+        });
+    }
+
+    /// Changes every text under `key`, also those that lost. If there were
+    /// several, somebody still has to choose, so there are as many afterwards,
+    /// and the same one counts.
+    fn replace_texts(&mut self, map: &ObjId, key: &str, replace: impl Fn(&str) -> Option<String>) {
+        let before: Vec<String> = values(self.document, map, key)
+            .filter_map(|(value, _)| value.as_str().map(Into::into))
+            .collect();
+        let after = before.iter().map(|text| replace(text));
+        let after = after
+            .zip(&before)
+            .map(|(new, text)| new.unwrap_or_else(|| text.clone()));
+        let after: Vec<_> = after.collect();
+        if after == before {
+            return;
+        }
+        let mut start = self.document.fork();
+        for (position, text) in after.into_iter().enumerate() {
+            let mut version = start.fork();
+            // Of values written at the same time, the one after the most
+            // changes counts.
+            for step in 0..=position {
+                put(&mut version, map, key, step.to_string());
             }
+            put(&mut version, map, key, text);
+            self.document
+                .merge(&mut version)
+                .expect("a copy always merges");
         }
     }
 
@@ -153,8 +183,8 @@ impl Renaming<'_> {
     }
 
     fn replace_value(&mut self, map: &ObjId, key: &str) {
-        if text(self.document, map, key).as_deref() == Some(&self.former) {
-            put(self.document, map, key, self.new.as_str());
+        if text(self.document, map, key) == Some(self.former.to_string()) {
+            put(self.document, map, key, self.new.to_string());
         }
     }
 
@@ -188,7 +218,7 @@ mod tests {
         event_draft::{EventEntry, EventVisibility},
         feed::{Feed, test_data::feed},
         feed_document_mapper::FeedDocumentMapper,
-        household::{BusyId, Timestamp},
+        household::{AssignmentId, BusyId, Timestamp},
         household_document_mapper::{HouseholdDocumentMapper, test_data as households},
         list::{ItemDone, ListItem},
         list_document_mapper::ListDocumentMapper,
@@ -412,6 +442,50 @@ mod tests {
         // Two titles and a note.
         assert_eq!(content(&area).matches(&former).count(), 3);
         assert!(content(&area).contains(&format!("Remember {former}")));
+    }
+
+    #[test]
+    fn who_had_to_choose_still_has_to() {
+        let versions = |by: MemberId| {
+            [(3, by), (4, PARTNER), (5, by)].map(|(number, owner)| Responsibility {
+                owners: owners(number, PartOwner::Member(owner), PartOwner::Member(by)),
+                offer: Some(ResponsibilityOffer {
+                    to: by,
+                    ..offer(number)
+                }),
+                ..shoes()
+            })
+        };
+        let start = households::founding_documents().remove(0);
+        let mut start = ResponsibilityDocumentMapper::write(start, &shoes());
+        let mut area = start.clone();
+        for version in versions(former()) {
+            let mut other = start.clone();
+            other.document = start.document.fork();
+            let mut other = ResponsibilityDocumentMapper::write(other, &version);
+            area.document.merge(&mut other.document).unwrap();
+        }
+        let read = |area: &AreaDocument| ResponsibilityDocumentMapper::list(area).remove(0);
+        let before = read(&area);
+        let after = read(&replaced(area));
+        assert!(before.has_conflict && after.has_conflict);
+        let find = |offer: &Option<ResponsibilityOffer>, by| {
+            let mut all = versions(by).into_iter();
+            all.position(|version| version.offer == *offer).unwrap()
+        };
+        assert_eq!(find(&before.offer, former()), find(&after.offer, NEW));
+        let renamed = |offer: &ResponsibilityOffer| ResponsibilityOffer {
+            to: NEW,
+            ..offer.clone()
+        };
+        let expected: Vec<_> = before.other_offers.iter().map(renamed).collect();
+        assert_eq!(after.other_offers, expected);
+        let same = |number: &AssignmentId| {
+            let mut all = versions(NEW).into_iter();
+            all.find(|version| version.owners.assignment_id == *number)
+        };
+        let expected = same(&before.owners.assignment_id).unwrap();
+        assert_eq!(after.owners, expected.owners);
     }
 
     #[test]

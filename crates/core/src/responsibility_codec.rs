@@ -1,5 +1,7 @@
 //! The stored form of who owns a responsibility and of an offer.
 
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -14,8 +16,10 @@ const MOST_BYTES: usize = 100_000;
 
 const MENTALIBRA: &str = "mentalibra";
 
-/// Writes both parts as one JSON text, and an offer as another. Each makes
-/// sense only as a whole, so that two devices must not mix them.
+/// Writes both parts as one JSON text, an offer as another, and so its
+/// refusal. Each makes sense only as a whole, so that two devices must not mix
+/// them. The refusal is on its own because somebody else writes it: with the
+/// offer in it, it could take the place of a newer one.
 #[derive(Debug)]
 pub(crate) struct ResponsibilityCodec;
 
@@ -43,8 +47,6 @@ struct StoredOffer {
     by: String,
     note: String,
     at: i64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    declined: Option<StoredRefusal>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -81,7 +83,6 @@ impl ResponsibilityCodec {
     }
 
     pub fn encode_offer(offer: &ResponsibilityOffer) -> String {
-        let declined = offer.declined.as_ref();
         to_json(&StoredOffer {
             id: offer.offer_id.to_string(),
             assignment_id: offer.assignment_id.to_string(),
@@ -92,13 +93,11 @@ impl ResponsibilityCodec {
             by: offer.proposed_by.to_string(),
             note: offer.note.clone(),
             at: offer.offered_at.unix_millis,
-            declined: declined.map(|declined| StoredRefusal {
-                at: declined.at.unix_millis,
-                note: declined.note.clone(),
-            }),
         })
     }
 
+    /// Without its refusal, which is stored elsewhere. An offer of nothing is
+    /// none.
     pub fn decode_offer(text: &str) -> Option<ResponsibilityOffer> {
         let stored: StoredOffer = decode(text)?;
         let parts = [
@@ -109,24 +108,69 @@ impl ResponsibilityCodec {
             Some(from) => Some(MemberId::parse(&from)?),
             None => None,
         };
-        let to_time = |unix_millis| Timestamp { unix_millis };
+        let parts: BTreeSet<_> = parts
+            .into_iter()
+            .filter_map(|(is_offered, part)| is_offered.then_some(part))
+            .collect();
+        if parts.is_empty() {
+            return None;
+        }
         Some(ResponsibilityOffer {
             offer_id: OfferId::parse(&stored.id)?,
             assignment_id: AssignmentId::parse(&stored.assignment_id)?,
-            parts: parts
-                .into_iter()
-                .filter_map(|(is_offered, part)| is_offered.then_some(part))
-                .collect(),
+            parts,
             from,
             to: MemberId::parse(&stored.to)?,
             proposed_by: MemberId::parse(&stored.by)?,
             note: stored.note,
-            offered_at: to_time(stored.at),
-            declined: stored.declined.map(|declined| Refusal {
-                at: to_time(declined.at),
-                note: declined.note,
-            }),
+            offered_at: Self::decode_time(stored.at)?,
+            declined: None,
         })
+    }
+
+    pub fn encode_refusal(refusal: &Refusal) -> String {
+        to_json(&StoredRefusal {
+            at: refusal.at.unix_millis,
+            note: refusal.note.clone(),
+        })
+    }
+
+    pub fn decode_refusal(text: &str) -> Option<Refusal> {
+        let stored: StoredRefusal = decode(text)?;
+        Some(Refusal {
+            at: Self::decode_time(stored.at)?,
+            note: stored.note,
+        })
+    }
+
+    /// `None` if no calendar has such a day.
+    pub fn decode_time(unix_millis: i64) -> Option<Timestamp> {
+        let is_readable = jiff::Timestamp::from_millisecond(unix_millis).is_ok();
+        is_readable.then_some(Timestamp { unix_millis })
+    }
+
+    /// The same owners with another member in place of the former one.
+    pub fn replace_owner(text: &str, former: MemberId, new: MemberId) -> Option<String> {
+        let mut owners = Self::decode_owners(text)?;
+        for owner in [&mut owners.remembering, &mut owners.doing] {
+            if *owner == PartOwner::Member(former) {
+                *owner = PartOwner::Member(new);
+            }
+        }
+        Some(Self::encode_owners(&owners))
+    }
+
+    /// The same offer with another member in place of the former one. What
+    /// somebody typed stays.
+    pub fn replace_offer_member(text: &str, former: MemberId, new: MemberId) -> Option<String> {
+        let mut offer = Self::decode_offer(text)?;
+        let named = [&mut offer.to, &mut offer.proposed_by];
+        for member_id in named.into_iter().chain(offer.from.as_mut()) {
+            if *member_id == former {
+                *member_id = new;
+            }
+        }
+        Some(Self::encode_offer(&offer))
     }
 }
 
@@ -152,8 +196,6 @@ fn decode_owner(value: &Value) -> PartOwner {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
-
     use super::*;
     use crate::{
         reminder::test_data::{ME, PARTNER},
@@ -192,23 +234,73 @@ mod tests {
 
     #[test]
     fn an_offer_stays_the_same() {
-        let declined = ResponsibilityOffer {
+        let both = ResponsibilityOffer {
             parts: BTreeSet::from([OwnerPart::Remembering, OwnerPart::Doing]),
             from: None,
-            declined: Some(Refusal {
-                at: Timestamp { unix_millis: 30 },
-                note: "Not now".into(),
-            }),
             ..offer(6)
         };
         let remembering = ResponsibilityOffer {
             parts: BTreeSet::from([OwnerPart::Remembering]),
             ..offer(6)
         };
-        for offer in [offer(6), declined, remembering] {
+        for offer in [offer(6), both, remembering] {
             let text = ResponsibilityCodec::encode_offer(&offer);
             assert_eq!(ResponsibilityCodec::decode_offer(&text), Some(offer));
         }
+    }
+
+    #[test]
+    fn a_refusal_stays_the_same() {
+        let refusal = |unix_millis| Refusal {
+            at: Timestamp { unix_millis },
+            note: "Not now".into(),
+        };
+        let text = ResponsibilityCodec::encode_refusal(&refusal(30));
+        assert_eq!(
+            ResponsibilityCodec::decode_refusal(&text),
+            Some(refusal(30))
+        );
+        let text = ResponsibilityCodec::encode_refusal(&refusal(i64::MAX));
+        assert_eq!(ResponsibilityCodec::decode_refusal(&text), None);
+    }
+
+    #[test]
+    fn another_member_takes_every_place_but_no_note() {
+        const NEW: MemberId = MemberId::from_bytes([0xcc; 16]);
+        let with = |by: MemberId| {
+            let owners = owners(5, Member(by), Member(PARTNER));
+            let swapped = Owners {
+                remembering: owners.doing,
+                doing: owners.remembering,
+                ..owners
+            };
+            [owners, swapped].map(|owners| ResponsibilityCodec::encode_owners(&owners))
+        };
+        for (text, expected) in with(ME).into_iter().zip(with(NEW)) {
+            let replaced = ResponsibilityCodec::replace_owner(&text, ME, NEW);
+            assert_eq!(replaced, Some(expected));
+        }
+        let with = |from, to, proposed_by| {
+            ResponsibilityCodec::encode_offer(&ResponsibilityOffer {
+                from,
+                to,
+                proposed_by,
+                note: format!("\"{ME}\""),
+                ..offer(6)
+            })
+        };
+        for (text, expected) in [
+            (with(Some(ME), PARTNER, ME), with(Some(NEW), PARTNER, NEW)),
+            (with(None, ME, PARTNER), with(None, NEW, PARTNER)),
+        ] {
+            let replaced = ResponsibilityCodec::replace_offer_member(&text, ME, NEW);
+            assert_eq!(replaced, Some(expected));
+        }
+        assert_eq!(ResponsibilityCodec::replace_owner("?", ME, NEW), None);
+        assert_eq!(
+            ResponsibilityCodec::replace_offer_member("?", ME, NEW),
+            None
+        );
     }
 
     #[test]
@@ -221,7 +313,10 @@ mod tests {
             text.replace(&from, "\"from\":\"x\""),
             text.replace(&PARTNER.to_string(), "x"),
             text.replace(&from, "\"urgent\":true"),
+            text.replace("\"doing\":true", "\"doing\":false"),
+            text.replace("\"at\":20", &format!("\"at\":{}", i64::MAX)),
         ] {
+            assert_ne!(broken, text);
             assert_eq!(ResponsibilityCodec::decode_offer(&broken), None);
         }
         assert_eq!(ResponsibilityCodec::decode_owners("{}"), None);

@@ -242,6 +242,8 @@ pub(crate) const ROUTINE: &str = "routine:";
 pub(crate) const RESPONSIBILITY: &str = "responsibility:";
 pub(crate) const OWNERS: &str = "owners";
 pub(crate) const OFFER: &str = "offer";
+/// Starts the key of the answer to an offer, inside its responsibility.
+pub(crate) const REFUSAL: &str = "refusal:";
 pub(crate) const KNOWLEDGE: &str = "knowledge";
 pub(crate) const FOLLOW_UP_DAYS: &str = "follow_up_days";
 /// Starts the keys of what happened with a routine.

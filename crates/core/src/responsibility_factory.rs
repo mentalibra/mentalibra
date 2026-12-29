@@ -66,7 +66,7 @@ impl ResponsibilityFactory {
             owners,
             has_conflict: false,
             offer,
-            other_offer: None,
+            other_offers: Vec::new(),
             knowledge: draft.knowledge,
             follow_up_days: draft.follow_up_days,
             created_at: local_time.now,
