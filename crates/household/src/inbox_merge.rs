@@ -353,6 +353,25 @@ mod tests {
         assert_eq!(fixture.open_and_merge(), Vec::<String>::new());
     }
 
+    /// An own device that was offline still had them.
+    #[test]
+    fn an_event_that_arrives_after_its_feed_was_removed_goes_as_well() {
+        let fixture = subscribed(&["Session"]);
+        fixture.jobs.run_due_jobs(JobTrigger::Synced);
+        let private = fixture.home.open_areas().1;
+        let entries = EventDocumentMapper::list(&private.document, Visibility::Private);
+        let id = fixture.feed_id.to_string();
+        fixture.feeds.remove_feed(&id).unwrap();
+        let mut late = entries[0].clone();
+        late.event.event_id = mentalibra_core::household::EventId::from_bytes([1; 16]);
+        fixture.change(private.key.area_id, |area| {
+            area.document = EventDocumentMapper::write(area.document.clone(), &late);
+        });
+        assert_eq!(list_titles(&fixture.home), ["Session"]);
+        fixture.jobs.merge_inbox();
+        assert_eq!(list_titles(&fixture.home), Vec::<String>::new());
+    }
+
     /// The private area may arrive before the background area does.
     #[test]
     fn events_of_a_feed_that_is_not_known_yet_stay() {
@@ -458,7 +477,23 @@ mod tests {
         assert!(!save(&feed));
         fixture.open();
         assert!(save(&feed));
+        let heads = || {
+            let mut private = fixture.home.open_areas().1.document;
+            private.document.get_heads()
+        };
+        let before = heads();
         assert!(save(&feed), "it is all there already");
+        assert_eq!(heads(), before);
+        let area_id = fixture.home.open_areas().1.key.area_id;
+        fixture.change(area_id, |area| {
+            let document = area.document.clone();
+            area.document =
+                FeedDocumentMapper::write_applied_version(document, feed.feed_id, "older");
+        });
+        assert!(save(&feed));
+        let private = fixture.home.open_areas().1.document;
+        let applied = FeedDocumentMapper::list_applied_versions(&private, feed.feed_id);
+        assert_eq!(applied, ["v1".to_owned()].into());
 
         fixture.jobs.run_due_jobs(JobTrigger::Synced);
         assert!(!save(&feed), "another version was loaded in the meantime");
@@ -500,7 +535,14 @@ mod tests {
         assert!(!slow.save(&before, before.clone(), &batch).unwrap());
         let feeds = HouseholdFeeds::new(fixture.home.session.clone(), fixture.home.changes());
         let now = ClockProvider::read_clock();
-        feeds.request_again(&[before], now).unwrap();
+        feeds
+            .request_again(std::slice::from_ref(&before), now)
+            .unwrap();
+        let empty = Feed {
+            was_empty: true,
+            ..before.clone()
+        };
+        assert!(!feeds.note_loaded(&before, &empty).unwrap());
         assert_eq!(waiting(&fixture.home), entries);
         assert_eq!(fixture.loaded(), after);
     }
