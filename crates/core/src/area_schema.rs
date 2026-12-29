@@ -1,4 +1,4 @@
-//! Keys of the area documents, version 0 of the household data model.
+//! Keys of the area documents, versions 0 and 1 of the household data model.
 //!
 //! Everything that several devices may add at the same time is a map keyed by
 //! its identifier, so that Automerge keeps every addition.
@@ -107,8 +107,13 @@ use crate::{
     run::RunKey,
 };
 
-/// Version of this layout. Raise it only for changes older apps cannot read.
-pub(crate) const SCHEMA_VERSION: i64 = 0;
+/// The highest version this app reads. Raise it only for changes older apps
+/// cannot read.
+pub(crate) const SCHEMA_VERSION: i64 = 1;
+
+/// What a new area begins with. It gets a higher version only with the first
+/// entry that needs it.
+pub(crate) const FIRST_SCHEMA_VERSION: i64 = 0;
 
 pub(crate) const SCHEMA: &str = "schema";
 pub(crate) const AREA_ID: &str = "area_id";

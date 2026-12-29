@@ -127,6 +127,7 @@ pub mod run_rules;
 pub mod run_schedule;
 pub mod run_update;
 pub mod scheduled_items;
+mod schema_version_rules;
 pub mod series_update;
 pub mod server_problem;
 pub mod task;
