@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     event::CalendarEntry,
     household::{FeedId, MemberId, Timestamp},
+    routine::PlannedRoutine,
     task_occurrence::TaskOccurrence,
 };
 
@@ -72,6 +73,9 @@ pub enum ReminderSubject {
     PrivateEvent,
     PrivateTask,
     MorningSummary,
+    /// The first step of a routine. New ones only ever come last: the numbers
+    /// are stored.
+    RoutineStart([u8; 16]),
 }
 
 /// When something private takes place, and nothing about what it is.
@@ -94,6 +98,8 @@ pub struct ReminderSources {
     pub member_ids: BTreeSet<MemberId>,
     pub occurrences: Vec<TaskOccurrence>,
     pub entries: Vec<CalendarEntry>,
+    /// Those I carry out.
+    pub routines: Vec<PlannedRoutine>,
     /// The feeds that remind like events of our own.
     pub reminding_feeds: BTreeSet<FeedId>,
     pub preferences: ReminderPreferences,
@@ -121,6 +127,8 @@ pub struct ReminderItem {
     /// Missing for what takes all day or should have been done before.
     pub time: Option<Time>,
     pub is_tomorrow: bool,
+    /// How long until it begins. Only for a routine.
+    pub minutes_left: Option<i64>,
 }
 
 /// What a line is about.
@@ -130,6 +138,8 @@ pub enum ReminderItemKind {
     Task,
     /// A task nobody has taken on.
     UnassignedTask,
+    /// The first step of a routine, always on its own.
+    RoutineStart,
 }
 
 /// People can set these apart in the settings of their phone.
@@ -137,6 +147,8 @@ pub enum ReminderItemKind {
 pub enum NotificationChannel {
     Reminders,
     MorningSummary,
+    /// Vibrates without a sound.
+    Routines,
     /// About the app itself.
     Updates,
 }
@@ -224,6 +236,7 @@ pub(crate) mod test_data {
             member_ids: BTreeSet::from([ME, PARTNER]),
             occurrences: Vec::new(),
             entries: Vec::new(),
+            routines: Vec::new(),
             reminding_feeds: BTreeSet::new(),
             preferences: ReminderPreferences {
                 morning_summary_at: None,

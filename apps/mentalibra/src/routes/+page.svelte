@@ -32,6 +32,7 @@
   import { VAULT_IDLE_MILLIS } from "#lib/household/vault.ts";
   import ListsPage from "#lib/lists/ListsPage.svelte";
   import type { ListKey } from "#lib/lists/lists.ts";
+  import RoutinesPage from "#lib/routines/RoutinesPage.svelte";
   import BackgroundPage from "#lib/settings/BackgroundPage.svelte";
   import { onWindowHidden, tellAboutTray } from "#lib/settings/autostart.ts";
   import { onReminderOpened } from "#lib/settings/settings.ts";
@@ -206,6 +207,8 @@
       />
     {:else if page.name === "more"}
       <MorePage onopen={openFramed} />
+    {:else if page.name === "routines"}
+      <RoutinesPage household={page.household} />
     {:else if page.name === "settings"}
       <SettingsPage />
     {:else if page.name === "feeds"}

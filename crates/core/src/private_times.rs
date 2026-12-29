@@ -85,6 +85,7 @@ mod tests {
 
     fn items() -> ScheduledItems {
         ScheduledItems {
+            routines: Vec::new(),
             occurrences: Vec::new(),
             entries: Vec::new(),
             is_private_area_open: true,

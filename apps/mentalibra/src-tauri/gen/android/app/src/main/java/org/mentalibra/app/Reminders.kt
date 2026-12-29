@@ -31,6 +31,8 @@ object Reminders {
 
   /** The only channel that makes a sound. Rust names the others. */
   private const val REMINDERS = "reminders"
+  /** Vibrates without a sound. */
+  private const val ROUTINES = "routines"
   private const val UPDATES = "updates"
 
   /** Longer than anybody thinks about a question. */
@@ -207,10 +209,15 @@ object Reminders {
   private fun createChannel(context: Context, id: String, name: String) {
     val importance = when (id) {
       REMINDERS -> NotificationManager.IMPORTANCE_HIGH
+      ROUTINES -> NotificationManager.IMPORTANCE_DEFAULT
       else -> NotificationManager.IMPORTANCE_LOW
     }
     val channel = NotificationChannel(id, name, importance)
     channel.lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+    if (id == ROUTINES) {
+      channel.setSound(null, null)
+      channel.enableVibration(true)
+    }
     context.getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
   }
 
