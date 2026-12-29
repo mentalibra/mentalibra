@@ -67,7 +67,9 @@ impl ResponsibilityDocumentMapper {
             offer.map(ResponsibilityCodec::encode_offer)
         };
         let offer = encode_offer(responsibility);
-        if encode_offer(&stored) != offer {
+        // Fewer than there were: whoever wrote it knew of the others.
+        let has_fewer = stored.other_offers.len() > responsibility.other_offers.len();
+        if encode_offer(&stored) != offer || has_fewer {
             put_or_delete(document, &entry, schema::OFFER, offer);
         }
         write_refusals(document, &entry, responsibility);
@@ -404,6 +406,20 @@ mod tests {
         let keys: Vec<_> = area.document.keys(entry(&area)).collect();
         let refusals = keys.iter().filter(|key| key.starts_with(schema::REFUSAL));
         assert_eq!(refusals.count(), 1);
+    }
+
+    #[test]
+    fn whoever_chose_one_offer_ends_the_others() {
+        let versions = [5, 6].map(|number| with_offer(offer(number)));
+        let area = merge_areas(&family_with(&shoes()), &versions);
+        let chosen = Responsibility {
+            other_offers: Vec::new(),
+            ..list(&area).remove(0)
+        };
+        let settled = ResponsibilityDocumentMapper::write(area.clone(), &chosen);
+        assert_eq!(list(&settled), [chosen]);
+        let none = ResponsibilityDocumentMapper::write(area, &shoes());
+        assert_eq!(list(&none), [shoes()]);
     }
 
     #[test]
