@@ -4,15 +4,21 @@ use std::{collections::BTreeSet, num::NonZeroU16};
 
 use jiff::civil::{Date, Time, Weekday};
 
-use crate::household::{DeviceId, MemberId, TaskId, Timestamp};
+use crate::household::{AssignmentId, DeviceId, MemberId, ResponsibilityId, TaskId, Timestamp};
 
 /// Something to do. Who may see it follows from the area it is kept in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Task {
     pub task_id: TaskId,
     pub title: String,
+    /// What it belongs to. Whoever does that takes care of the task as well,
+    /// see `TaskAssignees`, and `assignee` is missing.
+    pub responsibility_id: Option<ResponsibilityId>,
     /// The member who takes care of it. Missing while nobody does.
     pub assignee: Option<MemberId>,
+    /// Another one with every choice of the assignee. Missing if older apps
+    /// may still choose somebody else.
+    pub assignment_id: Option<AssignmentId>,
     /// Who takes care of a single occurrence instead.
     pub substitute: Option<Substitute>,
     /// Whom the task is for: members and cared-for persons.
@@ -36,6 +42,8 @@ pub struct Substitute {
     pub number: u32,
     /// Missing while nobody has taken it on.
     pub assignee: Option<MemberId>,
+    /// Another one with every choice, as in the task.
+    pub assignment_id: Option<AssignmentId>,
 }
 
 /// When a task is due, and whether it comes back.

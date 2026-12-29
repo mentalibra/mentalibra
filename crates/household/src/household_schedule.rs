@@ -5,6 +5,7 @@ use mentalibra_core::{
     calendar_entries::CalendarEntries,
     household::{AreaDocument, MemberId},
     local_time::LocalTime,
+    membership::Membership,
     routine_days::RoutineDays,
     routine_document_mapper::RoutineDocumentMapper,
     run::RoutineDay,
@@ -26,7 +27,12 @@ use crate::{
 pub struct HouseholdSchedule;
 
 impl HouseholdSchedule {
-    pub fn list(open: OpenHousehold, me: MemberId, local_time: &LocalTime) -> ScheduledItems {
+    pub fn list(
+        open: OpenHousehold,
+        membership: &Membership,
+        local_time: &LocalTime,
+    ) -> ScheduledItems {
+        let me = membership.me;
         let areas = AreaSelection::list(open);
         let family = areas
             .iter()
@@ -38,7 +44,10 @@ impl HouseholdSchedule {
             family.flat_map(|visible| list_routine_days(&visible.area.document, me, local_time));
         ScheduledItems {
             routines: routines.collect(),
-            occurrences: TaskOccurrences::list(HouseholdTasks::list_from(&areas), local_time),
+            occurrences: TaskOccurrences::list(
+                HouseholdTasks::list_from(&areas, &membership.member_ids),
+                local_time,
+            ),
             entries: CalendarEntries::list_between(
                 HouseholdEvents::list_from(&areas),
                 blocks.collect(),

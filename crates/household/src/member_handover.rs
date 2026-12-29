@@ -133,7 +133,9 @@ mod tests {
         let task = Task {
             task_id: TaskId::from_bytes([number; 16]),
             title: "Call the doctor".into(),
+            responsibility_id: None,
             assignee: Some(assignee),
+            assignment_id: None,
             substitute: None,
             person_ids: BTreeSet::from([assignee]),
             due: None,

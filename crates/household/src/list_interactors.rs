@@ -337,6 +337,7 @@ mod tests {
             // The entry says who may see it, not this.
             visibility: Visibility::Shared,
             assignee: None,
+            responsibility_id: None,
             person_ids: Vec::new(),
             due: None,
         }

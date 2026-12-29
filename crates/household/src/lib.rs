@@ -48,6 +48,7 @@ pub mod household_lists;
 pub mod household_members;
 pub mod household_persons;
 pub mod household_reminders;
+pub mod household_responsibilities;
 pub mod household_routines;
 pub mod household_runs;
 pub mod household_schedule;

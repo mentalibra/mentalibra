@@ -521,6 +521,7 @@ pub(crate) mod test_data {
 #[cfg(test)]
 mod tests {
     use std::{
+        collections::BTreeSet,
         sync::mpsc::{self},
         time::Duration,
     };
@@ -528,8 +529,17 @@ mod tests {
     use automerge::{ActorId, AutoCommit, ROOT, ReadDoc, transaction::Transactable};
     use mentalibra_core::{
         device_log::{LogChange, Ownership, RemovalDecisions, SignedEntry},
-        household::{AreaDocument, DeviceId, DevicePublicKeys, FamilyKeyUpdate, SignedKeyUpdate},
+        household::{
+            AreaDocument, DeviceId, DevicePublicKeys, FamilyKeyUpdate, MemberId, SignedKeyUpdate,
+        },
         log_identifiers::LogIdentifiers,
+        responsibility::PartOwner,
+        responsibility_draft::ResponsibilityDraft,
+        responsibility_factory::ResponsibilityFactory,
+        task_draft::{TaskDraft, TaskEntry},
+        task_factory::TaskFactory,
+        task_occurrences::TaskOccurrences,
+        visibility::Visibility,
     };
     use mentalibra_store::{
         key_wrapper::KeyWrapper, keys::KeyedArea, message_signer::MessageSigner,
@@ -549,6 +559,9 @@ mod tests {
         family_key_update_factory::FamilyKeyUpdateFactory,
         household_devices::HouseholdDevices,
         household_invitation_rules::HouseholdInvitationPurpose,
+        household_persons::HouseholdPersons,
+        household_responsibilities::HouseholdResponsibilities,
+        household_tasks::HouseholdTasks,
         key_rotation_rules::KeyRotationRules,
         log_entry_factory::LogEntryFactory,
         restored_household::RestoredHousehold,
@@ -1955,5 +1968,75 @@ mod tests {
         let result = phone.changes().commit_received(received, phone.device_id());
         assert!(result.is_err());
         assert_eq!(phone.has_note("saved"), BOTH);
+    }
+
+    /// The tasks this device shows, and who takes care of them.
+    fn list_assignees(home: &TestHome) -> Vec<(String, Option<MemberId>)> {
+        let tasks = HouseholdTasks::new(home.session.clone(), home.changes()).list();
+        let tasks = TaskOccurrences::list(tasks, &ClockProvider::read_local_time());
+        let tasks = tasks.into_iter();
+        tasks
+            .map(|task| (task.entry.task.title, task.assignee))
+            .collect()
+    }
+
+    fn find_me(home: &TestHome) -> MemberId {
+        HouseholdPersons::new(home.session.clone(), home.changes()).find_own()
+    }
+
+    #[test]
+    fn every_device_knows_who_takes_care_also_one_that_joins_later() {
+        let mut peers = loopback_peers(3).into_iter();
+        let phone = TestHome::founded(peers.next().unwrap());
+        let robins = phone.invite(peers.next().unwrap(), robin());
+        phone.sync.start_answering();
+        robins.sync.start_answering();
+        let local_time = ClockProvider::read_local_time();
+        let (alex, robin) = (find_me(&phone), find_me(&robins));
+
+        // Alex adds a task while Robin takes on the shoes.
+        let ids = SecretProvider::draw_responsibility_ids();
+        let shoes = ResponsibilityDraft {
+            title: "Shoes".into(),
+            person_ids: BTreeSet::new(),
+            remembering: PartOwner::Mentalibra,
+            doing: PartOwner::Member(robin),
+            knowledge: String::new(),
+            follow_up_days: 3,
+        };
+        let shoes = ResponsibilityFactory::create(shoes, robin, ids, &local_time).unwrap();
+        let responsibilities =
+            |home: &TestHome| HouseholdResponsibilities::new(home.session.clone(), home.changes());
+        responsibilities(&robins).save(&shoes).unwrap();
+        let task = TaskDraft {
+            title: "Buy boots".into(),
+            visibility: Visibility::Shared,
+            responsibility_id: None,
+            assignee: Some(alex),
+            person_ids: Vec::new(),
+            due: None,
+        };
+        let task_id = SecretProvider::draw_task_id();
+        let task = TaskFactory::create(task, None, alex, task_id, &local_time);
+        let tasks = HouseholdTasks::new(phone.session.clone(), phone.changes());
+        tasks.save(&task).unwrap();
+        let boots = |assignee| vec![("Buy boots".to_owned(), assignee)];
+        phone.sync_until(|| list_assignees(&robins) == boots(Some(alex)));
+        phone.sync_until(|| !responsibilities(&phone).list(&BTreeSet::new()).is_empty());
+
+        let link = |mut entry: TaskEntry| {
+            entry.task.responsibility_id = Some(shoes.responsibility_id);
+            entry.task.assignee = None;
+            Ok(entry)
+        };
+        tasks.edit(task_id, [Visibility::Shared; 2], link).unwrap();
+        phone.sync_until(|| list_assignees(&robins) == boots(Some(robin)));
+        assert_eq!(list_assignees(&phone), boots(Some(robin)));
+
+        let laptop = phone.invite(peers.next().unwrap(), HouseholdInvitationPurpose::OwnDevice);
+        assert_eq!(list_assignees(&laptop), boots(Some(robin)));
+        // Nobody has to write anything when Robin leaves.
+        phone.remove(robins.device_id());
+        assert_eq!(list_assignees(&phone), boots(None));
     }
 }

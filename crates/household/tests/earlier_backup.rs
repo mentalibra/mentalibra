@@ -152,6 +152,7 @@ fn write_backup() {
             title: title.into(),
             visibility,
             assignee: None,
+            responsibility_id: None,
             person_ids: Vec::new(),
             due: None,
         };

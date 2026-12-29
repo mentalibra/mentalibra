@@ -41,7 +41,7 @@ impl TodayInteractors {
     pub fn show_today(&self) -> TodaySummary {
         let local_time = ClockProvider::read_local_time();
         let open = self.session.read_open_household();
-        let items = HouseholdSchedule::list(open, self.persons.find_own(), &local_time);
+        let items = HouseholdSchedule::list(open, &self.persons.find_membership(), &local_time);
         TodayOverview::build(
             items,
             self.persons.list_names(),
@@ -75,6 +75,7 @@ mod tests {
         let before = today.show_today();
         assert!(before.persons[0].is_me);
         let input = TaskInput {
+            responsibility_id: None,
             title: "Shoes".into(),
             visibility: Visibility::Shared,
             assignee: Some(before.persons[0].person_id.clone()),

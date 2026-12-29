@@ -7,6 +7,7 @@ use crate::{
     local_time::LocalTime,
     recurrence_schedule::RecurrenceSchedule,
     task::TaskDue,
+    task_assignees::TaskAssignees,
     task_draft::TaskEntry,
     task_occurrence::{LocalDue, TaskOccurrence},
     time_zone_conversion::TimeZoneConversion,
@@ -44,7 +45,10 @@ impl TaskOccurrences {
         let substitute = substitute.filter(|substitute| substitute.number == number);
         TaskOccurrence {
             number,
-            assignee: substitute.map_or(entry.task.assignee, |substitute| substitute.assignee),
+            assignee: substitute.map_or_else(
+                || TaskAssignees::find_regular(&entry),
+                |substitute| substitute.assignee,
+            ),
             is_substituted: substitute.is_some(),
             date: current.map(|current| current.date),
             due: local_due,
@@ -144,6 +148,7 @@ mod tests {
             entry.task.substitute = Some(Substitute {
                 number,
                 assignee: Some(robin),
+                assignment_id: None,
             });
             let found = TaskOccurrences::find(entry, &local_time);
             assert_eq!(found.assignee, Some(assignee));

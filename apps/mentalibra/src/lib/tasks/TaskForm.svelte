@@ -77,6 +77,7 @@
   const input = $derived<TaskInput>({
     title,
     visibility: isPrivate ? "Private" : "Shared",
+    responsibility_id: isPrivate ? null : before.responsibility_id,
     assignee: assignee || null,
     person_ids: personIds,
     due: date
@@ -132,7 +133,11 @@
         : await (create ?? createTask)(after);
       if (outcome.kind === "Invalid") problem = outcome.value;
       else if (outcome.kind === "PrivateAreaLocked") needsPin = true;
-      else if (outcome.kind === "Missing") failure = "taskOutdated";
+      else if (
+        outcome.kind === "Missing" ||
+        outcome.kind === "ResponsibilityMissing"
+      )
+        failure = "taskOutdated";
       else if (outcome.kind === "TaskElsewhere") failure = "taskElsewhere";
       else {
         if (after.due?.time) {

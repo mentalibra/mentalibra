@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use jiff::civil::Weekday;
 use mentalibra_core::{
-    household::MemberId,
+    household::{MemberId, ResponsibilityId},
     task::{Recurrence, Rhythm},
     task_draft::{RhythmDraft, TaskDraft, TaskDueDraft},
     task_occurrence::{LocalDue, TaskOccurrence},
@@ -22,6 +22,9 @@ impl From<TaskInput> for TaskDraft {
         Self {
             title: input.title.trim().to_owned(),
             visibility: input.visibility,
+            responsibility_id: input
+                .responsibility_id
+                .and_then(|id| ResponsibilityId::parse(&id)),
             assignee: input.assignee.and_then(|id| MemberId::parse(&id)),
             person_ids: person_ids.into_iter().collect(),
             due: input.due.map(Into::into),
@@ -39,6 +42,7 @@ impl From<&TaskOccurrence> for TaskInput {
         Self {
             title: task.title.clone(),
             visibility: entry.visibility,
+            responsibility_id: task.responsibility_id.map(|id| id.to_string()),
             assignee: task.assignee.map(|assignee| assignee.to_string()),
             person_ids: task.person_ids.iter().map(ToString::to_string).collect(),
             due: due.map(|LocalDue { date, time }| DueInput {

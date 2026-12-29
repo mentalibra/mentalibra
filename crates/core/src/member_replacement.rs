@@ -7,6 +7,7 @@ use crate::{
     document_fields::{child, delete, new_map, put, scalar, text, values},
     household::{AreaDocument, Member, MemberId},
     responsibility_codec::ResponsibilityCodec,
+    task_assignment_codec::TaskAssignmentCodec,
 };
 
 /// Writes another identifier wherever an area names a member.
@@ -108,6 +109,12 @@ impl Renaming<'_> {
         };
         self.replace_value(&task, schema::ASSIGNEE);
         self.replace_in_child(&task, schema::SUBSTITUTE, schema::ASSIGNEE);
+        let (former, new) = (self.former, self.new);
+        for key in [schema::ASSIGNED, schema::STAND_IN] {
+            self.replace_texts(&task, key, |text| {
+                TaskAssignmentCodec::replace_member(text, former, new)
+            });
+        }
         if let Some(persons) = child(self.document, &task, schema::PERSONS) {
             self.replace_key(&persons, "");
         }
@@ -265,6 +272,7 @@ mod tests {
             substitute: Some(Substitute {
                 number: 2,
                 assignee: Some(by),
+                assignment_id: None,
             }),
             completions: vec![crate::task::Completion {
                 completed_by: by,
@@ -442,6 +450,21 @@ mod tests {
         // Two titles and a note.
         assert_eq!(content(&area).matches(&former).count(), 3);
         assert!(content(&area).contains(&format!("Remember {former}")));
+    }
+
+    #[test]
+    fn whoever_has_a_task_by_a_newer_choice_is_replaced_too() {
+        let drawn = Some(AssignmentId::from_bytes([3; 16]));
+        let newer = |by| {
+            let mut task = task(by);
+            task.assignment_id = drawn;
+            task.substitute.as_mut().unwrap().assignment_id = drawn;
+            task
+        };
+        let area = households::founding_documents().remove(0);
+        let area = replaced(TaskDocumentMapper::write(area, &newer(former())));
+        let tasks = TaskDocumentMapper::list(&area, Visibility::Shared);
+        assert_eq!(tasks[0].task, newer(NEW));
     }
 
     #[test]

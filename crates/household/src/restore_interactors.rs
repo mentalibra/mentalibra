@@ -323,6 +323,7 @@ mod tests {
             title: title.into(),
             visibility,
             assignee: assignee.map(ToOwned::to_owned),
+            responsibility_id: None,
             person_ids: Vec::new(),
             due: None,
         };
@@ -353,6 +354,7 @@ mod tests {
         let present = TaskInput {
             title: "Buy a present".into(),
             visibility: Visibility::Private,
+            responsibility_id: None,
             assignee: None,
             person_ids: vec![robin.clone()],
             due: None,

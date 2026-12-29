@@ -146,6 +146,11 @@ pub(crate) const BIRTH_DATE: &str = "birth_date";
 pub(crate) const TITLE: &str = "title";
 pub(crate) const ASSIGNEE: &str = "assignee";
 pub(crate) const SUBSTITUTE: &str = "substitute";
+/// Who has a task for good, in place of `ASSIGNEE`, which older apps write.
+pub(crate) const ASSIGNED: &str = "assigned";
+/// Who has a task for once, in place of `SUBSTITUTE`.
+pub(crate) const STAND_IN: &str = "stand_in";
+pub(crate) const RESPONSIBILITY_ID: &str = "responsibility_id";
 pub(crate) const PERSONS: &str = "persons";
 pub(crate) const COMPLETIONS: &str = "completions";
 pub(crate) const AT: &str = "at";

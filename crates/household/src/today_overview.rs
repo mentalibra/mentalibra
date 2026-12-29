@@ -126,6 +126,8 @@ mod tests {
         visibility::Visibility,
     };
 
+    use mentalibra_core::membership::Membership;
+
     use super::*;
     use crate::{
         calendar_interactors::CalendarInteractors,
@@ -183,7 +185,13 @@ mod tests {
 
         fn list(&self, today: Date) -> ScheduledItems {
             let open = self.session.read_open_household();
-            HouseholdSchedule::list(open, self.me(), &local_time(today))
+            let me = self.me();
+            let membership = Membership {
+                me,
+                member_ids: [me].into(),
+                reachable_ids: [me].into(),
+            };
+            HouseholdSchedule::list(open, &membership, &local_time(today))
         }
 
         fn show(&self, today: Date) -> TodaySummary {
@@ -202,6 +210,7 @@ mod tests {
                 rhythm: None,
             });
             let input = TaskInput {
+                responsibility_id: None,
                 title: title.into(),
                 visibility,
                 assignee: is_mine.then(|| self.persons[0].person_id.clone()),

@@ -4,7 +4,8 @@ use jiff::civil::{Date, Time};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    household::MemberId,
+    household::{MemberId, ResponsibilityId},
+    responsibility::Responsibility,
     task::{Rhythm, Task},
     visibility::Visibility,
 };
@@ -14,6 +15,8 @@ use crate::{
 pub struct TaskDraft {
     pub title: String,
     pub visibility: Visibility,
+    /// What it belongs to. Then there is no assignee.
+    pub responsibility_id: Option<ResponsibilityId>,
     /// Missing while nobody has taken it on.
     pub assignee: Option<MemberId>,
     /// Whom the task is for.
@@ -102,6 +105,8 @@ pub enum TaskProblem {
 pub struct TaskEntry {
     pub task: Task,
     pub visibility: Visibility,
+    /// What it belongs to, only for reading. See `TaskLinks`.
+    pub responsibility: Option<Responsibility>,
     /// Another app wrote a due date that this one cannot read.
     pub has_unreadable_due: bool,
 }
@@ -127,9 +132,12 @@ pub(crate) mod test_data {
                 trashed_at: None,
                 substitute: None,
                 open_number: None,
+                responsibility_id: None,
+                assignment_id: None,
             },
             visibility,
             has_unreadable_due: false,
+            responsibility: None,
         }
     }
 }

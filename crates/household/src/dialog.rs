@@ -70,6 +70,8 @@ pub struct PersonName {
 pub struct TaskInput {
     pub title: String,
     pub visibility: Visibility,
+    /// Then whoever does what belongs to it takes care of the task.
+    pub responsibility_id: Option<String>,
     pub assignee: Option<String>,
     pub person_ids: Vec<String>,
     pub due: Option<DueInput>,

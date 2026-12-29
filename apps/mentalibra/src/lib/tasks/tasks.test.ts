@@ -26,6 +26,7 @@ const row = (title: string, group: TaskGroup, is_private = false): TaskRow => ({
     title,
     visibility: is_private ? "Private" : "Shared",
     assignee: null,
+    responsibility_id: null,
     person_ids: [],
     due: null,
   },
