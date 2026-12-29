@@ -32,6 +32,7 @@
   import { VAULT_IDLE_MILLIS } from "#lib/household/vault.ts";
   import ListsPage from "#lib/lists/ListsPage.svelte";
   import type { ListKey } from "#lib/lists/lists.ts";
+  import ResponsibilitiesPage from "#lib/responsibilities/ResponsibilitiesPage.svelte";
   import RoutinesPage from "#lib/routines/RoutinesPage.svelte";
   import WeekPlanPage from "#lib/weekplan/WeekPlanPage.svelte";
   import BackgroundPage from "#lib/settings/BackgroundPage.svelte";
@@ -208,6 +209,8 @@
       />
     {:else if page.name === "more"}
       <MorePage onopen={openFramed} />
+    {:else if page.name === "responsibilities"}
+      <ResponsibilitiesPage household={page.household} />
     {:else if page.name === "routines"}
       <RoutinesPage household={page.household} />
     {:else if page.name === "weekPlan"}

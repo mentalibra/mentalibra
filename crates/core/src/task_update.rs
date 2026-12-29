@@ -310,6 +310,24 @@ mod tests {
     }
 
     #[test]
+    fn a_task_that_once_followed_a_responsibility_stays_hidden_from_older_apps() {
+        for (before, after) in [
+            (None, None),
+            (Some(AssignmentId::from_bytes([8; 16])), Some(DRAWN)),
+        ] {
+            let mut entry = task_entry(1, Visibility::Shared);
+            entry.task.assignment_id = before;
+            let assignment = TaskAssignment {
+                number: 1,
+                assignee: Some(ME),
+                scope: AssignmentScope::FromNowOn,
+            };
+            let assigned = TaskUpdate::assign(entry, assignment, DRAWN);
+            assert_eq!(assigned.assignment_id, after);
+        }
+    }
+
+    #[test]
     fn a_task_comes_back_from_the_trash_as_it_was() {
         let task = task_entry(1, Visibility::Shared).task;
         let local_time = LocalTime {

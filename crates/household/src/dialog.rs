@@ -1132,7 +1132,7 @@ pub struct OfferSummary {
 pub struct ResponsibilitiesSummary {
     pub filter: ResponsibilityFilter,
     pub groups: Vec<ResponsibilityGroup>,
-    /// Those with an offer I am part of.
+    /// Those with an offer that needs me.
     pub offers: Vec<ResponsibilityRow>,
     pub persons: Vec<PersonName>,
     /// Hexadecimal. Other members who can be asked.

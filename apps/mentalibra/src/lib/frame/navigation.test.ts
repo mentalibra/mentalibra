@@ -8,6 +8,7 @@ const framed: Record<FramedPageName, true> = {
   calendar: true,
   lists: true,
   more: true,
+  responsibilities: true,
   routines: true,
   weekPlan: true,
   settings: true,

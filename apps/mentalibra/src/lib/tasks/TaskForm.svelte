@@ -6,6 +6,12 @@
   import { pickLocale, t, type MessageKey } from "#lib/i18n.ts";
   import { noteAutostartReason } from "#lib/settings/autostart.ts";
   import { askForReminders } from "#lib/settings/settings.ts";
+  import {
+    listOnce,
+    ownerText,
+    showResponsibilities,
+    type ResponsibilityRow,
+  } from "#lib/responsibilities/responsibilities.ts";
   import AssigneeSelect from "./AssigneeSelect.svelte";
   import { firstDate, isPossibleEvery, rhythmText } from "./rhythm.ts";
   import RhythmFields from "./RhythmFields.svelte";
@@ -38,6 +44,7 @@
 
   let { persons, draft, row, create, onsaved, onclose }: Props = $props();
 
+  const responsibilitySelect = $props.id();
   const locale = pickLocale(navigator.language);
   const problems: Record<TaskProblem, MessageKey> = {
     TitleMissing: "taskTitleMissing",
@@ -57,6 +64,9 @@
   let date = $state(before.due?.date ?? "");
   let time = $state(fieldTime(before.due?.time));
   let rhythm = $state(before.due?.rhythm ?? null);
+  /** Empty if it belongs to none. */
+  let responsibilityId = $state(before.responsibility_id ?? "");
+  let responsibilities = $state.raw<ResponsibilityRow[]>([]);
   let assignee = $state(before.assignee ?? "");
   let personIds = $state(before.person_ids);
   let isPrivate = $state(before.visibility === "Private");
@@ -77,8 +87,9 @@
   const input = $derived<TaskInput>({
     title,
     visibility: isPrivate ? "Private" : "Shared",
-    responsibility_id: isPrivate ? null : before.responsibility_id,
-    assignee: assignee || null,
+    responsibility_id: isPrivate ? null : responsibilityId || null,
+    // Then whoever does what belongs to it takes care of the task.
+    assignee: isPrivate || !responsibilityId ? assignee || null : null,
     person_ids: personIds,
     due: date
       ? {
@@ -88,6 +99,9 @@
         }
       : null,
   });
+  const followed = $derived(
+    responsibilities.find((row) => row.responsibility_id === responsibilityId),
+  );
   const isTitleProblem = $derived(problem?.startsWith("Title"));
   const isSameRhythm = $derived(
     JSON.stringify(before.due?.rhythm ?? null) === JSON.stringify(typedRhythm),
@@ -118,6 +132,13 @@
   const written = () => JSON.stringify(input);
   const atFirst = written();
   const hasChanges = () => written() !== atFirst;
+
+  $effect(() => {
+    // Without them, the task keeps what it belongs to.
+    showResponsibilities("Active")
+      .then(({ groups }) => (responsibilities = listOnce(groups)))
+      .catch(() => {});
+  });
 
   async function save() {
     if (busy) return;
@@ -208,7 +229,27 @@
     <p class="hint">{t(locale, moveHint)}</p>
   {/if}
   {#if !isPrivate}
-    <AssigneeSelect {persons} bind:value={assignee} />
+    {#if responsibilities.length > 0}
+      <div class="responsibility">
+        <label for={responsibilitySelect}>
+          {t(locale, "taskResponsibility")}
+        </label>
+        <select id={responsibilitySelect} bind:value={responsibilityId}>
+          <option value="">{t(locale, "noResponsibility")}</option>
+          {#each responsibilities as row (row.responsibility_id)}
+            <option value={row.responsibility_id}>{row.title}</option>
+          {/each}
+        </select>
+      </div>
+    {/if}
+    {#if followed}
+      {@const owner = ownerText(locale, "Doing", followed.doing)}
+      <p class="hint">
+        {t(locale, "taskFollows").replace("{owner}", () => owner)}
+      </p>
+    {:else if !responsibilityId}
+      <AssigneeSelect {persons} bind:value={assignee} />
+    {/if}
   {/if}
   <fieldset>
     <legend>{t(locale, "taskPersons")}</legend>
@@ -277,6 +318,27 @@
     width: 1.35rem;
     height: 1.35rem;
     accent-color: var(--accent);
+  }
+
+  .responsibility {
+    margin-top: 1rem;
+  }
+
+  .responsibility label {
+    display: block;
+    font-weight: 600;
+    margin-bottom: 0.4rem;
+  }
+
+  select {
+    width: 100%;
+    min-height: var(--touch-size);
+    font: inherit;
+    padding: 0.5rem 0.7rem;
+    border: 1px solid #7c878b;
+    border-radius: var(--radius);
+    color: inherit;
+    background: var(--ground);
   }
 
   .hint {

@@ -286,9 +286,10 @@ mod tests {
     use super::*;
     use crate::{
         dialog::{
-            PartOwnerInput, PartOwnerName, ResponsibilityDetails, ResponsibilityGroupKind,
-            TaskInput,
+            OccurrenceKey, PartOwnerInput, PartOwnerName, ResponsibilityDetails,
+            ResponsibilityGroupKind, TaskFilter, TaskInput,
         },
+        household_tasks::ChangeTaskOutcome,
         setup_interactors::test_data::*,
         task_interactors::TaskInteractors,
     };
@@ -390,7 +391,23 @@ mod tests {
         assert!(empty.is_first && empty.groups.is_empty());
         let id = fixture.create(" Shoes ");
         fixture.add_task("Buy boots", &id);
-        fixture.create("Car");
+        let car = fixture.create("Car");
+        fixture.add_task("Wash it", &car);
+        for title in ["Done", "Deleted"] {
+            fixture.add_task(title, &id);
+            let rows = fixture.tasks.show_tasks(TaskFilter::All).rows;
+            let row = rows.into_iter().find(|row| row.title == title).unwrap();
+            let key = OccurrenceKey {
+                task_id: row.task_id,
+                number: row.number,
+                is_private: row.is_private,
+            };
+            let outcome = match title {
+                "Done" => fixture.tasks.complete_task(&key),
+                _ => fixture.tasks.delete_task(&key),
+            };
+            assert_eq!(outcome.unwrap(), ChangeTaskOutcome::Saved);
+        }
         let shown = fixture.show(ResponsibilityFilter::Active);
         assert!(!shown.is_first);
         let groups = shown.groups.iter();
@@ -414,7 +431,8 @@ mod tests {
         assert_eq!(groups, expected);
         let details = fixture.find(&id).unwrap();
         assert_eq!(details.row.open_task_count, 1);
-        assert_eq!(details.tasks[0].title, "Buy boots");
+        let titles = details.tasks.iter().map(|task| task.title.as_str());
+        assert_eq!(titles.collect::<Vec<_>>(), ["Buy boots"]);
         assert_eq!(details.draft, fixture.input("Shoes"));
     }
 

@@ -2135,7 +2135,7 @@ mod tests {
         assert_eq!(answer(&asked, false), saved);
         assert_eq!(answer(&asked, true), outdated, "already answered");
         assert_eq!(list_offers(&robins), []);
-        phone.sync_until(|| find_offer(&phone).refusal.is_some());
+        phone.sync_until(|| !list_offers(&phone).is_empty());
         assert_eq!(show_today(&phone).offers, list_offers(&phone));
         let declined = find_offer(&phone);
         assert_eq!(declined.refusal.as_deref(), Some("Next month"));
@@ -2149,7 +2149,11 @@ mod tests {
         phone.sync_until(|| !list_offers(&robins).is_empty());
         assert_eq!(answer(&asked, true), outdated, "not the one that is shown");
         assert_eq!(answer(&find_offer(&robins), true), saved);
-        phone.sync_until(|| list_offers(&phone).is_empty());
+        let find_doing = || match alexs_page.show_responsibility(&id) {
+            ShowResponsibilityOutcome::Found(details) => details.row.doing,
+            ShowResponsibilityOutcome::Missing => panic!("it is gone"),
+        };
+        phone.sync_until(|| find_doing() != PartOwnerName::Me);
         for (page, remembering, doing) in [
             (
                 &alexs_page,

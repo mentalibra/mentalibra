@@ -24,6 +24,7 @@
     type SyncNotice,
   } from "#lib/household/sync.ts";
   import { privateArea } from "#lib/household/private-area.svelte.ts";
+  import OfferView from "#lib/responsibilities/OfferView.svelte";
   import RunPage from "#lib/routines/RunPage.svelte";
   import { goalText, type RunSummary } from "#lib/routines/runs.ts";
   import DoneButton from "#lib/tasks/DoneButton.svelte";
@@ -33,6 +34,7 @@
     completeTask,
     reopenTask,
     rowKey,
+    usualScope,
     type ChangeTaskOutcome,
     type TaskRow,
   } from "#lib/tasks/tasks.ts";
@@ -130,8 +132,7 @@
   function takeOn(row: TaskRow) {
     const me = today?.persons.find((person) => person.is_me);
     if (!me) return;
-    const scope = row.is_recurring ? "OnlyThisTime" : "FromNowOn";
-    void change(assignTask(row, me.person_id, scope));
+    void change(assignTask(row, me.person_id, usualScope(row)));
   }
 
   $effect(() => {
@@ -266,6 +267,14 @@
             </li>
           {/each}
         </ul>
+      {/if}
+      {#if today && today.offers.length > 0}
+        <h2>{t(locale, "forYou")}</h2>
+        {#each today.offers as row (row.offer?.offer_id)}
+          {#if row.offer}
+            <OfferView {row} offer={row.offer} hasTitle onchanged={load} />
+          {/if}
+        {/each}
       {/if}
       {#if visible.events.length > 0}
         <h2>{t(locale, "eventsToday")}</h2>

@@ -78,21 +78,23 @@ impl ResponsibilityOverview {
         kinds.filter_map(create_group).collect()
     }
 
-    /// Those with an offer I am part of. The ones I can answer come first.
+    /// Those with an offer that needs me: I can answer it, or somebody declined
+    /// mine. While somebody else thinks about it, there is nothing to do.
     pub fn list_offers(
         mut responsibilities: Vec<Responsibility>,
         occurrences: &[TaskOccurrence],
         names: ResponsibilityNames<'_>,
     ) -> Vec<ResponsibilityRow> {
         sort(&mut responsibilities);
+        let needs_me = |row: &ResponsibilityRow| {
+            let offer = row.offer.as_ref();
+            offer.is_some_and(|offer| {
+                offer.kind != OfferKind::WaitingForOther || offer.refusal.is_some()
+            })
+        };
         let rows = responsibilities.iter();
         let rows = rows.map(|one| create_row(one, occurrences, names));
-        let mut rows: Vec<_> = rows.filter(|row| row.offer.is_some()).collect();
-        rows.sort_by_key(|row| {
-            let kind = row.offer.as_ref().map(|offer| offer.kind);
-            kind == Some(OfferKind::WaitingForOther)
-        });
-        rows
+        rows.filter(needs_me).collect()
     }
 
     pub fn describe(
@@ -489,7 +491,7 @@ mod tests {
     }
 
     #[test]
-    fn offers_i_can_answer_come_first() {
+    fn only_offers_that_need_me_are_listed() {
         let with_offer = |title, offer| Responsibility {
             offer: Some(offer),
             ..responsibility(title, Mentalibra, Member(ALEX))
@@ -498,10 +500,12 @@ mod tests {
             with_offer("Car", offer(1, ME, ME)),
             with_offer("Doctor", offer(2, KIM, ALEX)),
             with_offer("Shoes", offer(3, ME, ALEX)),
+            with_offer("Garden", declined(offer(4, ME, ME))),
+            responsibility("Zoo", Mentalibra, Member(ALEX)),
         ];
         let rows = with_names(|names| ResponsibilityOverview::list_offers(all, &[], names));
         let titles = rows.iter().map(|row| row.title.as_str());
-        assert_eq!(titles.collect::<Vec<_>>(), ["Shoes", "Car"]);
+        assert_eq!(titles.collect::<Vec<_>>(), ["Garden", "Shoes"]);
     }
 
     #[test]

@@ -5,6 +5,7 @@ import {
   groupRows,
   suggestAssignee,
   typedTime,
+  usualScope,
   visibleRows,
   withCompleted,
   type TaskGroup,
@@ -55,6 +56,20 @@ describe("suggestAssignee", () => {
     expect(suggestAssignee({ assignee: "me" }, two)).toBe("robin");
     const three = [...two, person("kim")];
     expect(suggestAssignee({ assignee: "me" }, three)).toBe("me");
+  });
+});
+
+describe("usualScope", () => {
+  const scopeOf = (is_recurring: boolean, responsibility_id: string | null) =>
+    usualScope({
+      is_recurring,
+      draft: { ...row("shoes", "Today").draft, responsibility_id },
+    });
+
+  it("is for good only if nothing else decides who comes next", () => {
+    expect(scopeOf(false, null)).toBe("FromNowOn");
+    expect(scopeOf(true, null)).toBe("OnlyThisTime");
+    expect(scopeOf(false, "a")).toBe("OnlyThisTime");
   });
 });
 

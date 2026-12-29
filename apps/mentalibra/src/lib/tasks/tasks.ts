@@ -253,3 +253,15 @@ export function dueText(
     ...(time === null ? {} : { hour: "2-digit", minute: "2-digit" }),
   }).format(at);
 }
+
+/**
+ * For how long somebody usually takes on a task. Whoever is responsible for
+ * its topic does it again next time, whatever happens to this one.
+ */
+export const usualScope = ({
+  is_recurring,
+  draft,
+}: Pick<TaskRow, "is_recurring" | "draft">): AssignmentScope =>
+  is_recurring || draft.responsibility_id !== null
+    ? "OnlyThisTime"
+    : "FromNowOn";
