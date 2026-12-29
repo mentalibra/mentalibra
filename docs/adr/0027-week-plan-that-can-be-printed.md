@@ -1,6 +1,6 @@
 # 0027 – A week plan that can be printed
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-29
 
 ## Context
