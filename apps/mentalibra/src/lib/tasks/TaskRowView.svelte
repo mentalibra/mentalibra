@@ -125,7 +125,7 @@
     /* Large text needs the width for itself. */
     flex-wrap: wrap;
     align-items: center;
-    gap: 0.25rem 0.75rem;
+    gap: 0.25rem;
     padding: 0.75rem 0;
     border-bottom: 1px solid var(--line);
   }
