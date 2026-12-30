@@ -164,9 +164,9 @@ mod tests {
             PartOwner, Refusal, Responsibility,
             test_data::{owners, shoes},
         },
-        task::Substitute,
+        task::{Substitute, Task},
         task_document_mapper::TaskDocumentMapper,
-        task_draft::test_data::task_entry,
+        task_draft::{TaskEntry, test_data::task_entry},
         task_occurrences::TaskOccurrences,
         task_offer::test_data::task_offer,
         task_update::TaskUpdate,
@@ -656,6 +656,52 @@ mod tests {
             accepted += household.accepted;
         }
         assert!(accepted > 5, "too few for a test: {accepted}");
+    }
+
+    /// Whoever said yes has it, whatever I did elsewhere at that time.
+    #[test]
+    fn a_yes_counts_although_the_offer_is_gone_elsewhere() {
+        let drawn = |id| AssignmentId::from_bytes([id; 16]);
+        let mine = |id, to| TaskOffer {
+            to,
+            assignment_id: Some(drawn(0xff)),
+            ..task_offer(id)
+        };
+        let change = |area: &mut AreaDocument, change: &dyn Fn(TaskEntry) -> Task| {
+            let task = change(Household::read(area).entry);
+            *area = TaskDocumentMapper::write(area.clone(), &task);
+        };
+        let accept =
+            |entry| TaskUpdate::assign(entry, &assignment(Some(PARTNER), FromNowOn), drawn(1));
+        let after = |meanwhile: &dyn Fn(TaskEntry) -> Task| {
+            let mut household = Household::found(1);
+            let ask = |entry: TaskEntry| TaskUpdate::offer(entry.task, mine(1, PARTNER));
+            change(&mut household.devices[0].1, &ask);
+            household.sync(0, 1);
+            change(&mut household.devices[1].1, &accept);
+            change(&mut household.devices[0].1, meanwhile);
+            household.sync(0, 1);
+            let [one, two] = [0, 1].map(|device| Household::read(&household.devices[device].1));
+            assert_eq!(one, two);
+            for me in [ME, PARTNER, KIM] {
+                assert_eq!(TaskOfferRules::find_current(&one, &membership(me)), None);
+            }
+            one
+        };
+        let withdraw = |entry: TaskEntry| TaskUpdate::withdraw(entry.task);
+        assert_eq!(after(&withdraw).assignee, Some(PARTNER));
+        let ask_kim = |entry: TaskEntry| TaskUpdate::offer(entry.task, mine(2, KIM));
+        assert_eq!(after(&ask_kim).assignee, Some(PARTNER));
+        let trash = |entry: TaskEntry| Task {
+            trashed_at: Some(Timestamp { unix_millis: 9 }),
+            ..entry.task
+        };
+        let trashed = after(&trash);
+        assert!(trashed.entry.task.trashed_at.is_some());
+        assert_eq!(trashed.assignee, Some(PARTNER));
+        // Two decisions at the same time: one of them, the same everywhere.
+        let leave = |entry| TaskUpdate::assign(entry, &assignment(None, FromNowOn), drawn(2));
+        assert!([None, Some(PARTNER)].contains(&after(&leave).assignee));
     }
 
     #[test]
