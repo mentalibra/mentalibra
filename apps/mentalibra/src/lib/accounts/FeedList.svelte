@@ -13,15 +13,27 @@
   const locale = pickLocale(navigator.language);
   /** Asks first: nothing brings a removed one back but its link. */
   let asked = $state<string | null>(null);
+
+  const detailsOf = ({ host, visibility }: FeedSummary) =>
+    [host, visibility === "Private" && t(locale, "feedPrivate")]
+      .filter(Boolean)
+      .join(" · ");
 </script>
 
 <ul>
   {#each feeds as feed (feed.feed_id)}
     <li>
       <strong>{feed.name}</strong>
-      {#if feed.host}<small>{feed.host}</small>{/if}
+      <small>{detailsOf(feed)}</small>
       {#if asked === feed.feed_id}
-        <p>{t(locale, "feedRemoveQuestion")}</p>
+        <p>
+          {t(
+            locale,
+            feed.visibility === "Private"
+              ? "feedRemovePrivateQuestion"
+              : "feedRemoveQuestion",
+          )}
+        </p>
         <button onclick={() => onremove(feed)}>
           {t(locale, "feedRemove")}
         </button>

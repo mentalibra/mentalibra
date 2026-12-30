@@ -353,12 +353,15 @@ pub struct FeedsSummary {
     pub feeds: Vec<FeedSummary>,
     /// Whom the events can be about.
     pub persons: Vec<PersonName>,
+    /// Otherwise there may be private ones that do not show.
+    pub is_private_area_open: bool,
 }
 
 /// A calendar that is subscribed to, as the page shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FeedSummary {
     pub feed_id: String,
+    pub visibility: Visibility,
     pub name: String,
     /// Where it comes from. Nobody sees the link again: it may hold a key.
     pub host: Option<String>,

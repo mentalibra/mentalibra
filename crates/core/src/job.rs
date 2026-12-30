@@ -121,6 +121,8 @@ pub struct DeviceName {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JobName {
     pub job_id: JobId,
+    /// Two areas may have a job with the same identifier.
+    pub area_id: AreaId,
     pub name: String,
 }
 

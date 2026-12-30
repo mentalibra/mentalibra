@@ -4,12 +4,12 @@ use std::{path::Path, sync::Arc};
 
 use mentalibra_core::{
     feed::{FeedDraft, FeedPreview, FeedProblem},
-    feed_document_mapper::FeedDocumentMapper,
     feed_factory::FeedFactory,
     feed_preview_factory::FeedPreviewFactory,
     feed_rules::FeedRules,
     household::FeedId,
     server_problem::ServerProblem,
+    visibility::Visibility,
 };
 use mentalibra_dav::{
     feed_file::FeedFile, server_address_rules::ServerAddressRules,
@@ -25,6 +25,7 @@ use crate::{
     area_changes::AreaChanges,
     clock_provider::ClockProvider,
     dialog::{FeedSummary, FeedsSummary},
+    dropped_calendars::DroppedCalendars,
     household_feeds::HouseholdFeeds,
     household_persons::HouseholdPersons,
     session::Session,
@@ -48,6 +49,8 @@ pub enum SaveFeedOutcome {
     Invalid(FeedProblem),
     /// Somebody removed it in the meantime.
     Missing,
+    /// The page asks for the app PIN and tries again.
+    PrivateAreaLocked,
 }
 
 /// How removing a feed ended.
@@ -55,6 +58,7 @@ pub enum SaveFeedOutcome {
 pub enum RemoveFeedOutcome {
     Removed,
     Missing,
+    PrivateAreaLocked,
 }
 
 /// Shows, adds, changes and removes the calendars of others that the
@@ -63,6 +67,7 @@ pub enum RemoveFeedOutcome {
 pub struct FeedInteractors {
     session: Session,
     feeds: HouseholdFeeds,
+    dropped: DroppedCalendars,
     persons: HouseholdPersons,
     file: FeedFile,
 }
@@ -80,21 +85,27 @@ impl FeedInteractors {
         let area_changes = AreaChanges::new(session.clone(), areas, sync_queue, notices);
         Self {
             feeds: HouseholdFeeds::new(session.clone(), area_changes.clone()),
+            dropped: DroppedCalendars::new(area_changes.clone()),
             persons: HouseholdPersons::new(session.clone(), area_changes),
             file: FeedFile::new(files),
             session,
         }
     }
 
+    /// Private ones only while the private area is open: their names could
+    /// tell something.
+    ///
     /// # Panics
     /// If the household is locked.
     pub fn show_feeds(&self) -> FeedsSummary {
-        let family = self.session.read_open_household().into_family_area();
-        let mut feeds = FeedDocumentMapper::list(&family.document);
+        let is_private_area_open = self.session.is_private_area_open();
+        let mut feeds = HouseholdFeeds::list_from(&self.session.read_open_household());
+        feeds.retain(|feed| is_private_area_open || feed.visibility == Visibility::Shared);
         feeds.sort_by_cached_key(|feed| feed.name.to_lowercase());
         FeedsSummary {
             feeds: feeds.into_iter().map(FeedSummary::from).collect(),
             persons: self.persons.list_names(),
+            is_private_area_open,
         }
     }
 
@@ -115,8 +126,11 @@ impl FeedInteractors {
     /// # Panics
     /// If the household is locked.
     pub fn save_feed(&self, mut draft: FeedDraft) -> Result<SaveFeedOutcome, SaveError> {
-        let family = self.session.read_open_household().into_family_area();
-        let feeds = FeedDocumentMapper::list(&family.document);
+        let mut feeds = HouseholdFeeds::list_from(&self.session.read_open_household());
+        feeds.retain(|feed| feed.visibility == draft.visibility);
+        if draft.visibility == Visibility::Private && !self.session.is_private_area_open() {
+            return Ok(SaveFeedOutcome::PrivateAreaLocked);
+        }
         if let Some(feed_id) = draft.feed_id {
             let mut feeds = feeds.iter();
             let Some(stored) = feeds.find(|feed| feed.feed_id == feed_id) else {
@@ -151,7 +165,16 @@ impl FeedInteractors {
         let Some(feed_id) = FeedId::parse(feed_id) else {
             return Ok(RemoveFeedOutcome::Missing);
         };
-        let is_removed = self.feeds.remove(feed_id, ClockProvider::read_clock())?;
+        let Some(feed) = self.feeds.find(feed_id) else {
+            return Ok(RemoveFeedOutcome::Missing);
+        };
+        if feed.visibility == Visibility::Private && !self.session.is_private_area_open() {
+            return Ok(RemoveFeedOutcome::PrivateAreaLocked);
+        }
+        let now = ClockProvider::read_clock();
+        let is_removed = self.feeds.remove(feed_id, feed.visibility, now)?;
+        // The events of a private one are in another area.
+        self.dropped.remove();
         Ok(if is_removed {
             RemoveFeedOutcome::Removed
         } else {
@@ -162,7 +185,7 @@ impl FeedInteractors {
 
 #[cfg(test)]
 pub(crate) mod test_data {
-    use mentalibra_core::household::JobId;
+    use mentalibra_core::{feed_document_mapper::FeedDocumentMapper, household::JobId};
     use mentalibra_dav::web_file_provider::test_data::MemoryFiles;
 
     use super::*;
@@ -206,6 +229,7 @@ pub(crate) mod test_data {
     pub(crate) fn feed(name: &str, address: &str) -> FeedDraft {
         FeedDraft {
             feed_id: None,
+            visibility: Visibility::Shared,
             name: name.into(),
             url: address.into(),
             person_ids: std::collections::BTreeSet::new(),
@@ -264,7 +288,7 @@ pub(crate) mod test_data {
 
     pub(crate) fn find_job_id(home: &TestHome) -> JobId {
         let (family, _) = home.open_areas();
-        let feed = FeedDocumentMapper::list(&family.document).remove(0);
+        let feed = FeedDocumentMapper::list(&family.document, Visibility::Shared).remove(0);
         mentalibra_core::job_factory::JobFactory::find_feed_job(feed.feed_id)
     }
 }
@@ -323,6 +347,7 @@ mod tests {
         assert_eq!(shown[1].name, "Holidays");
         let expected = FeedSummary {
             feed_id: shown[0].feed_id.clone(),
+            visibility: Visibility::Shared,
             name: "club".into(),
             host: Some("example.org".into()),
             person_ids: vec![me.to_string()],

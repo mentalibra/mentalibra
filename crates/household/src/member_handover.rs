@@ -81,7 +81,9 @@ mod tests {
     use std::collections::BTreeSet;
 
     use mentalibra_core::{
-        household::{AreaDocument, Member, TaskId, Timestamp},
+        feed::Feed,
+        feed_document_mapper::FeedDocumentMapper,
+        household::{AreaDocument, AreaId, FeedId, Member, TaskId, Timestamp},
         log_identifiers::LogIdentifiers,
         task::Task,
         task_document_mapper::TaskDocumentMapper,
@@ -106,6 +108,25 @@ mod tests {
                 .public_keys()
                 .endpoint,
         )
+    }
+
+    fn background_id(home: &TestHome) -> AreaId {
+        let keyring = home.session.read_locked_keyring();
+        keyring.background.unwrap().area_key.area_id
+    }
+
+    /// A private one about this person.
+    fn feed(person: MemberId) -> Feed {
+        Feed {
+            feed_id: FeedId::from_bytes([5; 16]),
+            visibility: Visibility::Private,
+            name: "Sports club".into(),
+            url: "https://example.org/club.ics".into(),
+            person_ids: BTreeSet::from([person]),
+            is_reminding: false,
+            was_empty: false,
+            loaded_version: None,
+        }
     }
 
     fn write_task(area: &mut KeyedArea, number: u8, assignee: MemberId) {
@@ -211,12 +232,17 @@ mod tests {
         let back = phone.invite(peers.next().unwrap(), robin());
         let new = person(&back);
 
+        let mut background = phone.open_area(background_id(&phone));
+        background.document = FeedDocumentMapper::write(background.document, &feed(former));
+        phone.changes().commit(background).unwrap();
         let open = phone.session.read_open_household();
         let access = phone.session.read_known_devices().access;
         let changed = MemberHandover::merge(open, &access, former, new).unwrap();
         let area_ids: Vec<_> = changed.iter().map(|area| area.key.area_id).collect();
         let (family, private) = phone.open_areas();
-        assert_eq!(area_ids, [family.key.area_id, private.key.area_id]);
+        assert_eq!(area_ids.len(), 3);
+        assert_eq!(area_ids[0], family.key.area_id);
+        assert!(area_ids.contains(&private.key.area_id));
 
         phone.session.forget_private_area();
         assert!(merge(&phone, former, new));
@@ -226,6 +252,10 @@ mod tests {
             .open_private_area(PIN)
             .unwrap();
         assert_eq!(assignees(&phone.open_areas().1.document), [former]);
+        // That one needs no PIN.
+        let background = phone.open_area(background_id(&phone)).document;
+        let feeds = FeedDocumentMapper::list(&background, Visibility::Private);
+        assert_eq!(feeds, [feed(new)]);
         phone.sync.sync_changes(SyncTrigger::Scheduled);
         assert_eq!(assignees(&phone.open_areas().1.document), [new]);
     }

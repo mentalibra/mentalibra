@@ -12,6 +12,7 @@ use mentalibra_core::{
     event_rules::EventRules,
     feed::Feed,
     household::MemberId,
+    visibility::Visibility,
 };
 
 use crate::dialog::{
@@ -169,13 +170,19 @@ fn create_summary(occurrence: &EventOccurrence, names: CalendarNames<'_>) -> Eve
             .filter_map(|id| find_person(*id, names.persons))
             .map(|person| person.name.clone())
             .collect(),
-        feed_name: find_feed(event.source, names.feeds).map(|feed| feed.name.clone()),
+        feed_name: find_feed(entry, names.feeds).map(|feed| feed.name.clone()),
     }
 }
 
-fn find_feed(source: EventSource, feeds: &[Feed]) -> Option<&Feed> {
+/// Only one that is as private as the event. Other members can write any
+/// identifier into the family area.
+fn find_feed<'a>(entry: &EventEntry, feeds: &'a [Feed]) -> Option<&'a Feed> {
+    let is_shared = entry.visibility == EventVisibility::Shared;
     let mut feeds = feeds.iter();
-    feeds.find(|feed| source == EventSource::Feed(feed.feed_id))
+    feeds.find(|feed| {
+        entry.event.source == EventSource::Feed(feed.feed_id)
+            && is_shared == (feed.visibility == Visibility::Shared)
+    })
 }
 
 fn find_person(id: MemberId, persons: &[PersonName]) -> Option<&PersonName> {

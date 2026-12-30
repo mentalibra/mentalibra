@@ -10,7 +10,8 @@ use mentalibra_store::{backup::OpenedPrivate, keys::KeyedArea};
 
 use crate::{
     household_devices::HouseholdDevices, member_succession_rules::MemberSuccessionRules,
-    restore_interactors::RecoverEntriesOutcome, session::OpenHousehold,
+    restore_interactors::RecoverEntriesOutcome, restored_household::remove_fetched_events,
+    session::OpenHousehold,
 };
 
 /// Works out what the private area looks like afterwards.
@@ -46,7 +47,9 @@ impl PrivateRecovery {
             return (RecoverEntriesOutcome::OtherPerson, None);
         }
         let steps = MemberSuccessionRules::find_valid(&successions, &household, access);
-        let former = steps.iter().fold(part.document.clone(), |former, step| {
+        // Private feeds are in no backup, so neither is what they brought.
+        let former = remove_fetched_events(part.document.clone());
+        let former = steps.iter().fold(former, |former, step| {
             MemberReplacement::replace(former, step.former_member_id, &step.member)
         });
         let copied = PrivateEntryCopy::copy(&former, own.document, &family);

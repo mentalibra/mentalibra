@@ -12,12 +12,7 @@ use crate::{
 
 /// Everything that a person enters. Settings, the personal sheet and what the
 /// area is stay behind.
-const ENTRIES: [&str; 4] = [
-    schema::TASK,
-    schema::EVENT,
-    schema::LIST,
-    schema::LIST_ITEM,
-];
+const ENTRIES: [&str; 4] = [schema::TASK, schema::EVENT, schema::LIST, schema::LIST_ITEM];
 
 /// A private area with the entries that were missing.
 #[derive(Debug)]

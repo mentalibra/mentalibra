@@ -416,7 +416,8 @@ mod tests {
             member_ids: [fixture.me()].into(),
             preferences: USUAL_PREFERENCES,
             device: DeviceReminders {
-                private_times: PrivateTimes::list(&items, &now).unwrap(),
+                private_times: PrivateTimes::list(&items, &std::collections::BTreeSet::new(), &now)
+                    .unwrap(),
                 ..ReminderHistory::begin(seven(YESTERDAY))
             },
             occurrences: items.occurrences,

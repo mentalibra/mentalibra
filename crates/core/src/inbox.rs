@@ -5,7 +5,11 @@
 
 use std::fmt;
 
-use crate::{event::EventSource, feed::ImportedEvent, household::InboxEntryId};
+use crate::{
+    event::EventSource,
+    feed::{Feed, ImportBatch, ImportedEvent},
+    household::InboxEntryId,
+};
 
 /// What the server said about a file the last time.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,6 +94,25 @@ pub struct OpenedInbox {
     pub entries: Vec<OpenedEntry>,
     /// Also those only a newer app can read. Once each.
     pub damaged_entry_ids: Vec<InboxEntryId>,
+}
+
+/// A content that may be taken over.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CurrentEntry {
+    pub feed: Feed,
+    /// That of the batch.
+    pub version: String,
+    pub batch: ImportBatch,
+    /// Several if own devices fetched the same at the same time.
+    pub sealed: Vec<SealedEntry>,
+}
+
+/// What to do with the inbox.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct InboxPlan {
+    pub current: Vec<CurrentEntry>,
+    /// To be fetched again. Until then their events stay as they are.
+    pub outdated: Vec<Feed>,
 }
 
 #[cfg(test)]

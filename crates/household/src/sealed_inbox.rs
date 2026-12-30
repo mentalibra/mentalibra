@@ -3,32 +3,31 @@
 use std::collections::BTreeSet;
 
 use mentalibra_core::{
+    household::AreaDocument,
     inbox::{InboxContent, OpenedEntry, OpenedInbox, SealedEntry},
     inbox_codec::InboxCodec,
     inbox_document_mapper::InboxDocumentMapper,
     inbox_rules::InboxRules,
 };
 use mentalibra_store::{
-    background_key_deriver::BackgroundKeyDeriver, encryptor::Encryptor, keys::KeyedArea,
+    background_key_deriver::BackgroundKeyDeriver,
+    encryptor::Encryptor,
+    keys::{BackgroundKeys, KeyedArea},
     save_error::SaveError,
 };
 
-use crate::{area_changes::AreaChanges, session::Session};
+use crate::{area_changes::AreaChanges, session::OpenHousehold};
 
 /// Keeps contents in the background area, sealed. Every own device can add
 /// some, only one with the open private area can read them.
 #[derive(Debug, Clone)]
 pub struct SealedInbox {
-    session: Session,
     area_changes: AreaChanges,
 }
 
 impl SealedInbox {
-    pub const fn new(session: Session, area_changes: AreaChanges) -> Self {
-        Self {
-            session,
-            area_changes,
-        }
+    pub const fn new(area_changes: AreaChanges) -> Self {
+        Self { area_changes }
     }
 
     /// Replaces what waited for the same files. Also works while the app is
@@ -39,35 +38,37 @@ impl SealedInbox {
             // From the keyring, never from a document: another device could
             // put its own key there and read along.
             let keys = open.keyring.background.clone()?;
-            let area = open.into_area(keys.area_key.area_id)?;
-            let plaintexts = contents.iter().map(InboxCodec::encode_content);
-            let entries: Vec<_> = plaintexts
-                .map(|plaintext| Encryptor::seal_for_inbox(&keys, &plaintext))
-                .collect();
-            Some(vec![KeyedArea {
-                document: InboxDocumentMapper::write(area.document, &entries),
-                key: area.key,
-            }])
+            let KeyedArea { document, key } = open.into_background_area()?;
+            let document = Self::write(document, &keys, contents);
+            Some(vec![KeyedArea { document, key }])
         })
     }
 
-    /// Everything that waits. Nothing unless the private area is open.
+    /// The same for a background area that is being changed right now.
+    pub fn write(
+        background: AreaDocument,
+        keys: &BackgroundKeys,
+        contents: &[InboxContent],
+    ) -> AreaDocument {
+        let plaintexts = contents.iter().map(InboxCodec::encode_content);
+        let entries: Vec<_> = plaintexts
+            .map(|plaintext| Encryptor::seal_for_inbox(keys, &plaintext))
+            .collect();
+        InboxDocumentMapper::write(background, &entries)
+    }
+
+    /// Everything that waits. `None` unless the private area is open.
     ///
     /// That an entry opens does not mean that it may be taken over: it has to
     /// belong to a calendar that is private. The private area may have been
     /// locked by the time this returns.
-    pub fn open(&self) -> OpenedInbox {
-        self.read_all().unwrap_or_default()
-    }
-
-    fn read_all(&self) -> Option<OpenedInbox> {
-        let open = self.session.read_syncable_household()?;
-        let area_id = open.keyring.background.as_ref()?.area_key.area_id;
+    pub fn open(open: OpenHousehold) -> Option<OpenedInbox> {
         let personal_key_id = open.keyring.personal_key_wrapped.area_id;
         let mut keys = open.area_keys.iter();
         let personal_key = keys.find(|key| key.area_id == personal_key_id)?;
         let secret = BackgroundKeyDeriver::derive_inbox_secret(personal_key);
-        let area = open.into_area(area_id)?;
+        let area = open.into_background_area()?;
+        let area_id = area.key.area_id;
         let mut entries = Vec::new();
         let mut damaged = BTreeSet::new();
         for entry in InboxDocumentMapper::list(&area.document) {
@@ -96,8 +97,7 @@ impl SealedInbox {
             return Ok(());
         }
         self.area_changes.save_quietly(|open| {
-            let area_id = open.keyring.background.as_ref()?.area_key.area_id;
-            let KeyedArea { document, key } = open.into_area(area_id)?;
+            let KeyedArea { document, key } = open.into_background_area()?;
             let waiting = InboxDocumentMapper::list(&document);
             let finished = InboxRules::select_finished(&waiting, taken_over);
             let document = InboxDocumentMapper::remove(document, finished);
@@ -182,7 +182,13 @@ mod tests {
     }
 
     fn inbox(home: &TestHome) -> SealedInbox {
-        SealedInbox::new(home.session.clone(), home.changes())
+        SealedInbox::new(home.changes())
+    }
+
+    /// Nothing unless the private area is open.
+    fn open(home: &TestHome) -> OpenedInbox {
+        let open = home.session.read_syncable_household();
+        open.and_then(SealedInbox::open).unwrap_or_default()
     }
 
     fn phone() -> TestHome {
@@ -249,7 +255,7 @@ mod tests {
         let contents = [content(1, "v1"), content(2, "v1")];
         assert!(inbox.add(&contents).unwrap());
         assert_eq!(waiting(&home).len(), 2);
-        assert_eq!(inbox.open(), OpenedInbox::default());
+        assert_eq!(open(&home), OpenedInbox::default());
         assert_nothing_is_readable(&home);
 
         // No secret that the locked device has opens an entry.
@@ -274,16 +280,16 @@ mod tests {
         }
 
         app.unlock_app(PIN).unwrap();
-        assert_eq!(contents_of(inbox.open()), sorted(contents.to_vec()));
+        assert_eq!(contents_of(open(&home)), sorted(contents.to_vec()));
         home.session.forget_private_area();
-        assert_eq!(inbox.open(), OpenedInbox::default());
+        assert_eq!(open(&home), OpenedInbox::default());
     }
 
     #[test]
     fn nothing_is_kept_without_a_household() {
         let home = TestHome::new(loopback_peers(1).remove(0));
         assert!(!inbox(&home).add(&[content(1, "v1")]).unwrap());
-        assert_eq!(inbox(&home).open(), OpenedInbox::default());
+        assert_eq!(open(&home), OpenedInbox::default());
     }
 
     #[test]
@@ -291,19 +297,19 @@ mod tests {
         let home = phone();
         let inbox = inbox(&home);
         inbox.add(&[content(1, "v1"), content(2, "v1")]).unwrap();
-        let taken_over = sealed_in(inbox.open());
+        let taken_over = sealed_in(open(&home));
         // Fetched again in the meantime.
         inbox.add(&[content(2, "v2")]).unwrap();
         inbox.remove(&[]).unwrap();
         assert_eq!(waiting(&home).len(), 2);
         inbox.remove(&taken_over).unwrap();
-        assert_eq!(contents_of(inbox.open()), [content(2, "v2")]);
+        assert_eq!(contents_of(open(&home)), [content(2, "v2")]);
 
         // Also after a restart.
         let mut app = home.device.launch_app(&home.session);
         app.start();
         app.unlock_app(PIN).unwrap();
-        assert_eq!(contents_of(inbox.open()), [content(2, "v2")]);
+        assert_eq!(contents_of(open(&home)), [content(2, "v2")]);
     }
 
     /// The first fetch could not read everything.
@@ -314,10 +320,10 @@ mod tests {
         let mut incomplete = content(1, "v1");
         incomplete.is_complete = false;
         inbox.add(&[incomplete]).unwrap();
-        let taken_over = sealed_in(inbox.open());
+        let taken_over = sealed_in(open(&home));
         inbox.add(&[content(1, "v1")]).unwrap();
         inbox.remove(&taken_over).unwrap();
-        assert_eq!(contents_of(inbox.open()), [content(1, "v1")]);
+        assert_eq!(contents_of(open(&home)), [content(1, "v1")]);
     }
 
     #[test]
@@ -332,11 +338,11 @@ mod tests {
             .put(ROOT, format!("inbox:{id}:sealed"), vec![1, 2])
             .unwrap();
         home.changes().commit(area).unwrap();
-        let opened = inbox.open();
+        let opened = open(&home);
         assert_eq!(opened.entries.len(), 1);
         assert_eq!(opened.damaged_entry_ids, [id]);
         inbox.remove(&sealed_in(opened)).unwrap();
-        assert_eq!(inbox.open().damaged_entry_ids, [id]);
+        assert_eq!(open(&home).damaged_entry_ids, [id]);
     }
 
     #[test]
@@ -357,7 +363,7 @@ mod tests {
             let contents = [content(1, "v1"), content(2, "v1")];
             inbox.add(&contents).unwrap();
             alter(&home, id_of(&contents[0]), damage);
-            let opened = inbox.open();
+            let opened = open(&home);
             assert_eq!(opened.damaged_entry_ids, [id_of(&contents[0])]);
             assert_eq!(opened.entries.len(), 1);
             assert_eq!(opened.entries[0].content, contents[1]);
@@ -366,7 +372,7 @@ mod tests {
 
             // The next fetch heals it.
             inbox.add(&contents[..1]).unwrap();
-            assert_eq!(contents_of(inbox.open()), contents[..1]);
+            assert_eq!(contents_of(open(&home)), contents[..1]);
         }
     }
 
@@ -380,7 +386,7 @@ mod tests {
         alter(&home, id_of(&content(1, "v1")), |entry| {
             entry.entry_id = other_id;
         });
-        let opened = inbox.open();
+        let opened = open(&home);
         assert_eq!(opened.entries.len(), 1);
         assert_eq!(opened.entries[0].content, content(1, "v1"));
         assert_eq!(opened.damaged_entry_ids, [other_id]);
@@ -402,7 +408,7 @@ mod tests {
         }
         let inbox = inbox(&home);
         inbox.add(&[content(1, "v1")]).unwrap();
-        assert_eq!(contents_of(inbox.open()), [content(1, "v1")]);
+        assert_eq!(contents_of(open(&home)), [content(1, "v1")]);
         let area_id = background(&home).key.area_id;
         for entry in waiting(&home) {
             for secret in [&thief_secret, &InboxSecret(Secret::new([0; 32]))] {
@@ -425,19 +431,16 @@ mod tests {
         let contents = [content(1, "v1"), content(2, "v1")];
         inbox(&phone).add(&contents).unwrap();
         phone.note_for_family("milk");
-        let is_there = || inbox(&laptop).open().entries.len() == 2;
+        let is_there = || open(&laptop).entries.len() == 2;
         phone.sync_until(|| is_there() && robin.has_note("milk").0);
-        assert_eq!(
-            contents_of(inbox(&laptop).open()),
-            sorted(contents.to_vec())
-        );
+        assert_eq!(contents_of(open(&laptop)), sorted(contents.to_vec()));
 
         // One device takes over what the other one replaces.
-        let taken_over = sealed_in(inbox(&laptop).open());
+        let taken_over = sealed_in(open(&laptop));
         inbox(&laptop).remove(&taken_over).unwrap();
         inbox(&phone).add(&[content(2, "v2")]).unwrap();
         let new = [content(2, "v2")];
-        let has_new = |home| contents_of(inbox(home).open()) == new;
+        let has_new = |home| contents_of(open(home)) == new;
         phone.sync_until(|| has_new(&phone) && has_new(&laptop));
 
         let area_id = background(&phone).key.area_id;

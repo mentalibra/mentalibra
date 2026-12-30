@@ -55,6 +55,7 @@ describe("the calls", () => {
   it("pass on what the commands expect", async () => {
     const draft = {
       feed_id: null,
+      visibility: "Private" as const,
       name: "Club",
       url: "https://example.org/a.ics",
       person_ids: [],

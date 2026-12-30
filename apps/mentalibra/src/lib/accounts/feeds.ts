@@ -4,8 +4,12 @@ import { formatDay } from "../calendar/calendar.ts";
 import { t, type Locale, type MessageKey } from "../i18n.ts";
 import type { PersonName } from "../tasks/tasks.ts";
 
+/** Everybody in the household, or only me. */
+export type FeedVisibility = "Shared" | "Private";
+
 export type FeedSummary = {
   feed_id: string;
+  visibility: FeedVisibility;
   name: string;
   /** Where it comes from. The link itself stays secret. */
   host: string | null;
@@ -13,11 +17,18 @@ export type FeedSummary = {
   is_reminding: boolean;
 };
 
-export type FeedsSummary = { feeds: FeedSummary[]; persons: PersonName[] };
+export type FeedsSummary = {
+  feeds: FeedSummary[];
+  persons: PersonName[];
+  /** Otherwise there may be private ones that do not show. */
+  is_private_area_open: boolean;
+};
 
 export type FeedDraft = {
   /** Null for a new one. */
   feed_id: string | null;
+  /** Cannot change once it is there. */
+  visibility: FeedVisibility;
   name: string;
   /** Empty to keep the one an existing feed has. */
   url: string;
@@ -60,7 +71,9 @@ export type SaveFeedOutcome =
   | { kind: "Saved" }
   | { kind: "Invalid"; value: FeedProblem }
   /** Somebody removed it in the meantime. */
-  | { kind: "Missing" };
+  | { kind: "Missing" }
+  /** The app PIN opens it, then the page tries again. */
+  | { kind: "PrivateAreaLocked" };
 
 export const showFeeds = () => invoke<FeedsSummary>("show_feeds");
 
@@ -74,7 +87,9 @@ export const saveFeed = (draft: FeedDraft) =>
 
 /** Rejects if the change could not be saved. */
 export const removeFeed = (feedId: string) =>
-  invoke<"Removed" | "Missing">("remove_feed", { feedId });
+  invoke<"Removed" | "Missing" | "PrivateAreaLocked">("remove_feed", {
+    feedId,
+  });
 
 const serverProblems: Record<ServerProblem["kind"], MessageKey> = {
   NotReachable: "serverNotReachable",

@@ -47,3 +47,19 @@ What a private calendar brings while the private area is closed waits in the bac
 - That an entry opens does not prove who sealed it: whoever has the public half can do that. Before anything is taken over, it has to belong to a calendar that is private here. A removed device can still slip in, bring back or remove entries through another own device that has not heard of the removal yet, like everything else in this area. It cannot read what others sealed, but it can make up an entry that looks genuine, even with the current version.
 - An entry that cannot be read, because it is damaged or because a newer app wrote it, is reported and stays until the file is fetched again.
 - What was removed stays in the history of the area, sealed. It cannot be read without the personal key, but it takes up space.
+
+## Addition: private feeds (2026-12-29)
+
+A calendar behind a link can be only for one person. The feed, its link and its job are in the background area, its events in the private area. The others see nothing of it, not even that somebody is busy.
+
+- What a run brings always goes through the inbox, also while the private area is open. A second way would be a second place where something could leak.
+- The **version** of a feed is worked out from the events the household keeps of it and from whom they are about, not from the file: many servers write the current time into it. Nothing goes into the inbox while the version stays the same.
+- The entry and the version loaded last are saved at once, and only if the feed still is as it was before it was fetched. So a slow device cannot replace what a faster one brought, as far as it has heard of it. If two devices were apart, an older version may win until the next time the feed is fetched.
+- The background area says which version was loaded last, the private area which one was applied. The events are taken over only if everything that waits has the same content and the version loaded last. Two devices may have sealed the same content, each on its own. The version is worked out once more from what was in the entry: what it says about itself may be wrong. If two devices applied different versions at the same time, both marks show, and the feed is fetched again: their events may be mixed. The same happens to entries that cannot be read.
+- First the events are saved, then the entry is removed. If the private area is locked before the events are saved, or the feed has changed by then, the entry stays. If the app is closed between the two, the next time does the same again.
+- A job loads only a feed of its own area. Other members can write any identifier into the family area. If a shared feed has that of a private one, the private one counts, and the shared one is not shown.
+- Private area and background area may arrive in any order. So private events are removed only if their feed is marked as removed, never because it is unknown.
+- Backups do not contain the background area. Events of private feeds are left out when a household is restored: nobody could change or remove them.
+- Everything that ever waited stays in the history of the background area on all own devices, sealed. One entry has at most 2 MB. A calendar with 300 events takes about 70 KB for each change.
+- One sync message holds at most 16 MB (limit of all areas). A device that has missed more than that of the background area cannot catch up any more. Splitting large messages is still to be done.
+- What reminders know of private times is as of the last time the private area was open on that device. If a private feed is no longer to remind, a locked device may still remind of what it knew.

@@ -22,7 +22,7 @@ impl JobExecution {
             return false;
         };
         let outcome = match due.job.kind {
-            JobKind::Feed(feed_id) => self.feed_sync.run(feed_id),
+            JobKind::Feed(feed_id) => self.feed_sync.run(feed_id, due.area_id),
             JobKind::Unknown => None,
         };
         // Without one the claim runs out, and the job is due again.
