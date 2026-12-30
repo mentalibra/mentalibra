@@ -511,6 +511,38 @@ mod tests {
         assert_eq!(after.owners, expected.owners);
     }
 
+    /// After somebody came back, every device does this on its own.
+    #[test]
+    fn two_devices_at_once_leave_nothing_more_to_choose() {
+        let version = |number| Responsibility {
+            owners: owners(number, PartOwner::Member(former()), PartOwner::Nobody),
+            offer: Some(ResponsibilityOffer {
+                to: former(),
+                ..offer(number)
+            }),
+            ..shoes()
+        };
+        let fork = |area: &mut AreaDocument| AreaDocument {
+            area_id: area.area_id,
+            document: area.document.fork(),
+        };
+        let start = households::founding_documents().remove(0);
+        let mut agreed = ResponsibilityDocumentMapper::write(start, &version(3));
+        let mut other = ResponsibilityDocumentMapper::write(fork(&mut agreed), &version(4));
+        let mut torn = ResponsibilityDocumentMapper::write(fork(&mut agreed), &version(5));
+        torn.document.merge(&mut other.document).unwrap();
+        for mut area in [agreed, torn] {
+            let mut two = replaced(fork(&mut area));
+            let one = replaced(area);
+            let expected = ResponsibilityDocumentMapper::list(&one);
+            let mut both = one;
+            both.document.merge(&mut two.document).unwrap();
+            assert_eq!(ResponsibilityDocumentMapper::list(&both), expected);
+            let before = both.document.get_heads();
+            assert_eq!(replaced(both).document.get_heads(), before);
+        }
+    }
+
     #[test]
     fn a_private_area_gets_its_new_owner() {
         let area = households::founding_documents().remove(1);
