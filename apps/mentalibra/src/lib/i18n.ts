@@ -248,7 +248,7 @@ export const messages = {
     feedsTitle: "Subscribed calendars",
     feedsNotShown: "The subscribed calendars could not be read.",
     feedsIntro:
-      "School holidays, closing days or club dates that somebody offers as a link. Everybody in the household sees them, and nobody can change them.",
+      "School holidays, closing days or club dates that somebody offers as a link. Everybody in the household sees them unless they are only for you, and nobody can change them.",
     noFeeds: "No calendar is subscribed to yet.",
     newFeed: "Subscribe to a calendar",
     editFeed: "Change the subscription",
@@ -266,6 +266,16 @@ export const messages = {
     feedName: "Name",
     feedReminds: "Remind of its events",
     feedRemindsHint: "Otherwise they only show in the calendar.",
+    feedPrivate: "Only for me",
+    feedPrivateHint:
+      "Nobody else in the household sees this calendar or its events, not even that you are busy.",
+    feedIsPrivate:
+      "This calendar is only for you. To share it, remove it and subscribe to it again.",
+    feedIsShared:
+      "Everybody in the household sees this calendar. To have it only for you, remove it and subscribe to it again.",
+    feedNeedsPin:
+      "Your private area is locked. Enter the app PIN, then the calendar is saved.",
+    feedsLocked: "Calendars only for you show once your private area is open.",
     feedNameMissing: "Please enter a name.",
     feedNameTooLong: "This name is too long.",
     feedAlreadyThere: "Your household already has this calendar.",
@@ -274,6 +284,8 @@ export const messages = {
     feedNotSaved:
       "That did not work. Check the connection and the free storage and try again.",
     feedRemove: "Remove",
+    feedRemovePrivateQuestion:
+      "Remove this calendar and all of its events? To get it back you need its link.",
     feedRemoveQuestion:
       "Remove this calendar and all of its events for everybody? To get it back you need its link.",
     serverNotReachable:
@@ -1199,7 +1211,7 @@ export const messages = {
     feedsTitle: "Kalenderabos",
     feedsNotShown: "Die Kalenderabos konnten nicht gelesen werden.",
     feedsIntro:
-      "Schulferien, Schließtage oder Vereinstermine, die es als Link gibt. Alle im Haushalt sehen sie, niemand kann sie ändern.",
+      "Schulferien, Schließtage oder Vereinstermine, die es als Link gibt. Alle im Haushalt sehen sie, außer sie sind nur für dich, und niemand kann sie ändern.",
     noFeeds: "Noch kein Kalender abonniert.",
     newFeed: "Kalender abonnieren",
     editFeed: "Abo ändern",
@@ -1217,6 +1229,17 @@ export const messages = {
     feedName: "Name",
     feedReminds: "An diese Termine erinnern",
     feedRemindsHint: "Sonst stehen sie nur im Kalender.",
+    feedPrivate: "Nur für mich",
+    feedPrivateHint:
+      "Niemand sonst im Haushalt sieht diesen Kalender und seine Termine, auch nicht, dass du belegt bist.",
+    feedIsPrivate:
+      "Dieser Kalender ist nur für dich. Um ihn zu teilen, entferne ihn und abonniere ihn neu.",
+    feedIsShared:
+      "Alle im Haushalt sehen diesen Kalender. Um ihn nur für dich zu haben, entferne ihn und abonniere ihn neu.",
+    feedNeedsPin:
+      "Dein privater Bereich ist zu. Gib die App-PIN ein, dann wird der Kalender gespeichert.",
+    feedsLocked:
+      "Kalender nur für dich erscheinen, sobald dein privater Bereich offen ist.",
     feedNameMissing: "Bitte gib einen Namen ein.",
     feedNameTooLong: "Dieser Name ist zu lang.",
     feedAlreadyThere: "Diesen Kalender hat dein Haushalt schon.",
@@ -1225,6 +1248,8 @@ export const messages = {
     feedNotSaved:
       "Das hat nicht geklappt. Prüfe die Verbindung und den freien Speicher und versuche es noch einmal.",
     feedRemove: "Entfernen",
+    feedRemovePrivateQuestion:
+      "Diesen Kalender und alle seine Termine entfernen? Um ihn zurückzuholen, brauchst du den Link.",
     feedRemoveQuestion:
       "Diesen Kalender und alle seine Termine für alle entfernen? Um ihn zurückzuholen, brauchst du den Link.",
     serverNotReachable:

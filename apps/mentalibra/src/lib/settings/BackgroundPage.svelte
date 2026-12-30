@@ -1,5 +1,6 @@
 <script lang="ts">
   import PageFrame from "#lib/household/PageFrame.svelte";
+  import { privateArea } from "#lib/household/private-area.svelte.ts";
   import type { HouseholdSummary } from "#lib/household/setup.ts";
   import { pickLocale, t } from "#lib/i18n.ts";
   import {
@@ -15,16 +16,23 @@
   let { household }: { household: HouseholdSummary } = $props();
 
   const locale = pickLocale(navigator.language);
-  let rows = $state.raw<BackgroundRow[] | null>(null);
+  let loaded = $state.raw<{ rows: BackgroundRow[]; isOpen: boolean } | null>(
+    null,
+  );
+  /** Private calendars have a name only while their area is open. */
+  const rows = $derived(
+    loaded?.isOpen === privateArea.open ? loaded.rows : null,
+  );
   let readAt = $state(0);
   let failed = $state(false);
   /** What was asked for here and is not done yet. */
   let requested = $state<string[]>([]);
 
   async function load() {
+    const isOpen = privateArea.open;
     try {
       const work = await showBackgroundWork();
-      rows = work.rows;
+      loaded = { rows: work.rows, isOpen };
       readAt = Date.now();
       failed = false;
     } catch {
@@ -45,6 +53,7 @@
   $effect(() => {
     // Read again whenever a sync brings another household state.
     void household;
+    void privateArea.open;
     void load();
   });
 
@@ -65,7 +74,7 @@
   {/if}
   {#if rows}
     <ul>
-      {#each rows as row (row.job_id)}
+      {#each rows as row, index (`${index} ${row.job_id}`)}
         {@const state = stateText(locale, row.state)}
         {@const isRequested = requested.includes(row.job_id)}
         <li>

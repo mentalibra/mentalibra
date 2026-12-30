@@ -3,6 +3,10 @@
 use crate::{
     event_rules::MAX_TEXT_CHARS,
     feed::{Feed, FeedDraft, FeedProblem, ImportBatch, ImportStep},
+    inbox_codec::InboxCodec,
+    inbox_content_factory::InboxContentFactory,
+    inbox_rules::InboxRules,
+    visibility::Visibility,
 };
 
 /// Every device loads all of them.
@@ -16,8 +20,8 @@ const MAX_EVENTS: usize = 2_000;
 pub struct FeedRules;
 
 impl FeedRules {
-    /// What is wrong with the draft, if anything is. `feeds` are those of the
-    /// household. Which addresses are allowed is decided elsewhere.
+    /// What is wrong with the draft, if anything is. `feeds` are those in the
+    /// same area. Which addresses are allowed is decided elsewhere.
     pub fn check(draft: &FeedDraft, feeds: &[Feed]) -> Result<(), FeedProblem> {
         let name = draft.name.trim();
         if name.is_empty() {
@@ -40,8 +44,8 @@ impl FeedRules {
 
     /// A calendar that is suddenly empty counts as empty only if it is so
     /// twice in a row.
-    pub const fn check_batch(feed: &Feed, batch: &ImportBatch) -> ImportStep {
-        if batch.events.len() > MAX_EVENTS {
+    pub fn check_batch(feed: &Feed, batch: &ImportBatch) -> ImportStep {
+        if batch.events.len() > MAX_EVENTS || is_too_large_for_inbox(feed, batch) {
             ImportStep::TooLarge
         } else if batch.events.is_empty() && batch.is_complete && !feed.was_empty {
             ImportStep::WaitAndSee
@@ -51,8 +55,17 @@ impl FeedRules {
     }
 }
 
+fn is_too_large_for_inbox(feed: &Feed, batch: &ImportBatch) -> bool {
+    feed.visibility == Visibility::Private
+        && InboxRules::is_too_large(&InboxCodec::encode_content(&InboxContentFactory::create(
+            batch,
+        )))
+}
+
 #[cfg(test)]
 mod tests {
+    use jiff::ToSpan;
+
     use super::*;
     use crate::{
         feed::test_data::{FEED_ID, feed, server_event},
@@ -64,6 +77,7 @@ mod tests {
     fn draft(feed_id: Option<FeedId>, name: &str, url: &str) -> FeedDraft {
         FeedDraft {
             feed_id,
+            visibility: Visibility::Shared,
             name: name.into(),
             url: url.into(),
             person_ids: Default::default(),
@@ -136,5 +150,20 @@ mod tests {
         let check = |count| FeedRules::check_batch(&feed(), &of(count));
         assert_eq!(check(2_000), ImportStep::Import);
         assert_eq!(check(2_001), ImportStep::TooLarge);
+
+        // Many long lists of days fill more than the inbox takes.
+        let mut long = of(2_000);
+        for event in &mut long.events {
+            let days = jiff::civil::date(2027, 1, 1).series(1.day());
+            event.content.excluded_days = days.take(100).collect();
+        }
+        let private = Feed {
+            visibility: Visibility::Private,
+            ..feed()
+        };
+        let check = FeedRules::check_batch;
+        assert_eq!(check(&feed(), &long), ImportStep::Import);
+        assert_eq!(check(&private, &long), ImportStep::TooLarge);
+        assert_eq!(check(&private, &of(2_000)), ImportStep::Import);
     }
 }

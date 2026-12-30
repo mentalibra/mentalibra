@@ -312,7 +312,10 @@ mod tests {
             EventDocumentMapper::list(&area, Visibility::Shared),
             [event(NEW)]
         );
-        assert_eq!(FeedDocumentMapper::list(&area), [calendar(NEW)]);
+        assert_eq!(
+            FeedDocumentMapper::list(&area, crate::visibility::Visibility::Shared),
+            [calendar(NEW)]
+        );
         assert_eq!(RoutineDocumentMapper::list(&area), [routine(NEW)]);
         assert_eq!(
             BusyBlockDocumentMapper::list(&area),

@@ -45,6 +45,13 @@ impl OpenHousehold {
         })
     }
 
+    /// The background document with its key, if this device has it. Which one
+    /// that is says the keyring, never a document.
+    pub fn into_background_area(self) -> Option<KeyedArea> {
+        let area_id = self.keyring.background.as_ref()?.area_key.area_id;
+        self.into_area(area_id)
+    }
+
     /// The private document with its key, if it is open.
     pub fn into_private_area(self) -> Option<KeyedArea> {
         let private = self.keyring.personal_key_wrapped.area_id;

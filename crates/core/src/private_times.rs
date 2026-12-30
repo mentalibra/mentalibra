@@ -1,10 +1,13 @@
 //! What reminders may know about private entries.
 
+use std::collections::BTreeSet;
+
 use jiff::{ToSpan, civil::Date};
 
 use crate::{
-    event::{CalendarEntry, CalendarSubject},
+    event::{CalendarEntry, CalendarSubject, EventSource},
     event_draft::EventVisibility,
+    household::FeedId,
     local_time::LocalTime,
     planned_reminders::{find_end, to_timestamp},
     reminder::PrivateTime,
@@ -19,7 +22,14 @@ pub struct PrivateTimes;
 impl PrivateTimes {
     /// `None` if the private area is closed. What lasts several days is there
     /// for each of them from today on, the first time with its hours.
-    pub fn list(items: &ScheduledItems, local_time: &LocalTime) -> Option<Vec<PrivateTime>> {
+    ///
+    /// Events of a feed that is not in `reminding_feeds` have no hours: they
+    /// are only part of the day.
+    pub fn list(
+        items: &ScheduledItems,
+        reminding_feeds: &BTreeSet<FeedId>,
+        local_time: &LocalTime,
+    ) -> Option<Vec<PrivateTime>> {
         if !items.is_private_area_open {
             return None;
         }
@@ -40,7 +50,14 @@ impl PrivateTimes {
                 is_event: false,
             });
         let events = items.entries.iter().filter(|entry| is_private(entry));
-        let events = events.flat_map(|entry| list_days(entry, local_time));
+        let events = events.flat_map(|entry| {
+            let is_wanted = is_reminding(entry, reminding_feeds);
+            let days = list_days(entry, local_time).into_iter();
+            days.map(move |time| PrivateTime {
+                at: time.at.filter(|_| is_wanted),
+                ..time
+            })
+        });
         Some(tasks.chain(events).collect())
     }
 }
@@ -51,6 +68,16 @@ fn is_private(entry: &CalendarEntry) -> bool {
             occurrence.entry.visibility != EventVisibility::Shared
         }
         CalendarSubject::Busy { .. } => false,
+    }
+}
+
+fn is_reminding(entry: &CalendarEntry, reminding_feeds: &BTreeSet<FeedId>) -> bool {
+    let CalendarSubject::Event(occurrence) = &entry.subject else {
+        return false;
+    };
+    match occurrence.entry.event.source {
+        EventSource::Feed(feed_id) => reminding_feeds.contains(&feed_id),
+        EventSource::Mentalibra | EventSource::Unknown => true,
     }
 }
 
@@ -77,10 +104,10 @@ fn list_days(entry: &CalendarEntry, local_time: &LocalTime) -> Vec<PrivateTime> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::reminder::test_data::*;
+    use crate::{feed::test_data::FEED_ID, reminder::test_data::*};
 
     fn list(items: &ScheduledItems) -> Option<Vec<PrivateTime>> {
-        PrivateTimes::list(items, &local(TODAY, 12, 0))
+        PrivateTimes::list(items, &[FEED_ID].into(), &local(TODAY, 12, 0))
     }
 
     fn items() -> ScheduledItems {
@@ -175,5 +202,28 @@ mod tests {
         // Written by an app that allows any length.
         items.entries = vec![private(TODAY, Date::MAX, EventVisibility::Private)];
         assert_eq!(list(&items).unwrap().len(), 34);
+    }
+
+    #[test]
+    fn events_of_a_feed_have_hours_only_if_it_reminds() {
+        let hours = Some((clock(15, 0), clock(16, 0)));
+        for (feed_id, at) in [
+            (FEED_ID, Some(moment(TODAY, 15, 0))),
+            (FeedId::from_bytes([6; 16]), None),
+        ] {
+            let entry = with_event(event("Shift", TODAY, hours), |entry| {
+                entry.visibility = EventVisibility::Private;
+                entry.event.source = EventSource::Feed(feed_id);
+            });
+            let items = ScheduledItems {
+                entries: vec![entry],
+                ..items()
+            };
+            let expected = PrivateTime {
+                ends: Some(moment(TODAY, 16, 0)),
+                ..private_time(TODAY, at, true)
+            };
+            assert_eq!(list(&items), Some(vec![expected]));
+        }
     }
 }
