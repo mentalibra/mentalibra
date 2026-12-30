@@ -144,7 +144,7 @@ impl ReminderTime<'_> {
 
     fn find_span(&self, at: Timestamp) -> Option<&TimeSpan> {
         let mut spans = self.spans.iter();
-        spans.find(|span| span.begins <= at && at < span.ends)
+        spans.find(|span| (span.begins..span.ends).contains(&at))
     }
 
     fn to_moment(&self, local: DateTime) -> Option<Timestamp> {
