@@ -52,7 +52,7 @@ fn derive_day(context: &[u8], SeriesLink { event_id, day }: SeriesLink) -> [u8; 
 }
 
 /// Each part goes in with its length, so that no two lists look the same.
-fn derive(context: &[u8], origin: [u8; 16], parts: &[&str]) -> [u8; 16] {
+pub(crate) fn derive(context: &[u8], origin: [u8; 16], parts: &[&str]) -> [u8; 16] {
     let mut hash = Sha256::new();
     hash.update(context);
     hash.update(origin);

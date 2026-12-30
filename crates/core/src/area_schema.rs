@@ -81,6 +81,9 @@
 //! background area, one per person, derived from the personal key
 //!   schema, area_id, kind
 //!              Every own device writes them itself, all the same
+//!   inbox:<id>:sealed
+//!              what a private calendar brought, sealed (bytes). See
+//!              `InboxCodec`
 //!
 //! Events, blocks, runs and jobs have no map of their own: each field is a value at the
 //! root. So several devices can create the same one at the same time, and
@@ -89,7 +92,8 @@
 
 use crate::{
     household::{
-        BusyId, DeviceId, EventId, FeedId, ItemId, JobId, ListId, MemberId, RoutineId, TaskId,
+        BusyId, DeviceId, EventId, FeedId, InboxEntryId, ItemId, JobId, ListId, MemberId,
+        RoutineId, TaskId,
     },
     run::RunKey,
 };
@@ -198,6 +202,10 @@ pub(crate) const BUSY: &str = "busy:";
 pub(crate) const FEED: &str = "feed:";
 /// Starts the keys of all jobs.
 pub(crate) const JOB: &str = "job:";
+/// Starts the keys of all that waits in the inbox.
+pub(crate) const INBOX: &str = "inbox:";
+/// What was sealed, in one value: the parts of two versions never mix.
+pub(crate) const SEALED: &str = "sealed";
 /// Starts the keys of what the devices can do.
 pub(crate) const DEVICE_STATUS: &str = "device_status:";
 /// Starts the key of a list.
@@ -263,6 +271,12 @@ pub(crate) fn busy_prefix(busy_id: BusyId) -> String {
 /// Starts the keys of everything about the feed, at the root of its area.
 pub(crate) fn feed_prefix(feed_id: FeedId) -> String {
     format!("{FEED}{feed_id}:")
+}
+
+/// Starts the keys of what waits for one file, at the root of the background
+/// area.
+pub(crate) fn inbox_prefix(entry_id: InboxEntryId) -> String {
+    format!("{INBOX}{entry_id}:")
 }
 
 /// Starts the keys of everything about the job, at the root of its area.
