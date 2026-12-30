@@ -64,7 +64,7 @@
     min-height: var(--touch-size);
     font: inherit;
     padding: 0.5rem 0.7rem;
-    border: 1px solid #7c878b;
+    border: 1px solid var(--field-line);
     border-radius: var(--radius);
     color: inherit;
     background: var(--ground);

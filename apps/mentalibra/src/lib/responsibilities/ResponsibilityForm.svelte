@@ -250,7 +250,7 @@
     box-sizing: border-box;
     font: inherit;
     padding: 0.7rem;
-    border: 1px solid #7c878b;
+    border: 1px solid var(--field-line);
     border-radius: 0.4rem;
     background: transparent;
     color: inherit;
