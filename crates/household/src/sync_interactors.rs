@@ -143,6 +143,8 @@ impl SyncInteractors {
             warn!("the device log is still not saved: {error}");
         }
         self.rotation.catch_up();
+        // The private area may have been closed until now.
+        self.device_sync.hand_over_members();
         self.partner_sync().run();
         summarize(&self.session)
     }

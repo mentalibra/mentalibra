@@ -4,7 +4,7 @@ use std::{fmt, path::Path, sync::Arc};
 
 use mentalibra_core::{
     device_log::{EntryId, RemovalDecisions},
-    household::{AreaDocument, DeviceId, DevicePublicKeys, JoinRequest},
+    household::{AreaDocument, DeviceId, DevicePublicKeys, JoinRequest, MemberId},
     household_document_mapper::HouseholdDocumentMapper,
     log_identifiers::LogIdentifiers,
     number_comparison::{ComparisonNonce, NoncePair, NumberComparison},
@@ -38,6 +38,7 @@ use crate::{
     join_request_factory::JoinRequestFactory,
     join_rules::{JoinRules, JoiningAs},
     log_entry_factory::LogEntryFactory,
+    member_succession_rules::MemberSuccessionRules,
     open_household_invitations::{NoneLeft, OpenHouseholdInvitations, TakeProblem, WaitingJoin},
     pending_join_approval::{Outdated, PendingJoinApproval},
     private_area::PrivateArea,
@@ -179,6 +180,15 @@ pub enum RemoveOutcome {
     Removed(Vec<DeviceSummary>),
     /// One of them is this device or already gone, or this device was removed
     /// itself. Nothing was changed.
+    Unavailable,
+}
+
+/// What became of inviting somebody who lost every device.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", content = "value")]
+pub enum InviteFormerOutcome {
+    Invited(ShareableHouseholdInvitation),
+    /// The person has a device, or is not in the household any more.
     Unavailable,
 }
 
@@ -328,6 +338,23 @@ impl PairingInteractors {
     /// If the household is not open.
     pub fn invite_person(&self, name: &str) -> ShareableHouseholdInvitation {
         self.invite(HouseholdInvitationFactory::create_for_person(name))
+    }
+
+    /// Invites somebody who lost every device. Once their new one is let in,
+    /// everything that was theirs belongs to them again.
+    ///
+    /// # Panics
+    /// If the household is not open.
+    pub fn invite_former_member(&self, member_id: &str) -> InviteFormerOutcome {
+        let household =
+            HouseholdDocumentMapper::read_household(&self.session.read_open_household().documents);
+        let access = self.session.read_known_devices().access;
+        let former = MemberId::parse(member_id)
+            .and_then(|id| MemberSuccessionRules::find_absent(&household, &access, id));
+        former.map_or(InviteFormerOutcome::Unavailable, |former| {
+            let purpose = HouseholdInvitationFactory::create_for_former_member(former);
+            InviteFormerOutcome::Invited(self.invite(purpose))
+        })
     }
 
     /// Looks for the inviting device and shows what it offers. Takes up to
@@ -1085,6 +1112,48 @@ mod tests {
         let robin = household.members.iter().find(|m| m.name == "Robin");
         assert_eq!(robin.unwrap().member_id, approved.member_id);
         assert_eq!(household.members.len(), 2);
+    }
+
+    #[test]
+    fn whoever_lost_every_device_comes_back_as_the_same_person() {
+        let (host, guest) = pages();
+        let lost = join_as_robin(&host, &guest);
+        let household = host.saved_household();
+        let robin = household.members.iter().find(|m| m.name == "Robin");
+        let former = robin.unwrap().member_id;
+        let mut members = household.members.iter();
+        let me = members.find(|m| m.name != "Robin").unwrap();
+        let me = me.member_id.to_string();
+        let invite = |member_id: &str| host.page.invite_former_member(member_id);
+        for member_id in ["invalid", me.as_str(), &former.to_string()] {
+            assert_eq!(invite(member_id), InviteFormerOutcome::Unavailable);
+        }
+
+        remove(&host, &[&lost]).unwrap();
+        let InviteFormerOutcome::Invited(invitation) = invite(&former.to_string()) else {
+            panic!("not invited");
+        };
+        guest.ask(&invitation.invitation_code, "New phone");
+        let asked = next(&host.requests);
+        assert_eq!(asked.person_name.as_deref(), Some("Robin"));
+        host.page
+            .confirm_join(asked.request_id, &guest.number())
+            .unwrap();
+
+        let approved = guest.approved();
+        assert!(approved.personal_key.is_none(), "nobody has it any more");
+        let new = approved.member_id;
+        assert_ne!(new, former);
+        for household in [
+            host.saved_household(),
+            HouseholdDocumentMapper::read_household(&approved.documents),
+        ] {
+            let members = household.members.iter();
+            let robins: Vec<_> = members.filter(|m| m.name == "Robin").collect();
+            assert_eq!(robins.len(), 1);
+            assert_eq!(robins[0].member_id, new);
+            assert_eq!(household.members.len(), 2);
+        }
     }
 
     #[test]

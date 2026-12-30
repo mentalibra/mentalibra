@@ -85,6 +85,15 @@ export type OpenPrivatePartOutcome =
   /** The app was closed meanwhile. */
   | { kind: "Outdated" };
 
+export type RecoverEntriesOutcome =
+  /** How many entries were missing. */
+  | { kind: "Recovered"; value: number }
+  | { kind: "Locked" }
+  /** Whoever saved the backup is not known to be the same person. */
+  | { kind: "OtherPerson" }
+  /** The app was closed meanwhile. */
+  | { kind: "Outdated" };
+
 export type RestoreHouseholdOutcome =
   | { kind: "Restored"; value: HouseholdSummary }
   | { kind: "Invalid"; value: InputProblem[] }
@@ -115,6 +124,10 @@ export const openPrivatePart = (formerMemberId: string, lines: string[]) =>
     formerMemberId,
     lines,
   });
+
+/** Needs an opened private part. Rejects if the entries could not be saved. */
+export const recoverPrivateEntries = () =>
+  invoke<RecoverEntriesOutcome>("recover_private_entries");
 
 export const dismissBackupNotice = () => invoke<void>("dismiss_backup_notice");
 
@@ -222,6 +235,29 @@ export function problemAfterPrivatePart(
     case "Outdated":
       return "backupOutdated";
   }
+}
+
+/** What the page says about entries that did not come back, or null. */
+export function problemAfterRecovery(
+  outcome: RecoverEntriesOutcome,
+): MessageKey | null {
+  switch (outcome.kind) {
+    case "Recovered":
+      return null;
+    case "Locked":
+      return "recoverPrivateLocked";
+    case "OtherPerson":
+      return "recoverPrivateOtherPerson";
+    case "Outdated":
+      return "backupOutdated";
+  }
+}
+
+/** How many entries came back. */
+export function recoveredText(locale: Locale, count: number): string {
+  if (count === 0) return t(locale, "recoveredNothing");
+  if (count === 1) return t(locale, "recoveredOne");
+  return t(locale, "recoveredCount").replace("{count}", String(count));
 }
 
 const inWords = (locale: Locale, at: Date, timeZone?: string) =>

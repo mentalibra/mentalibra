@@ -19,8 +19,9 @@ use serde::Serialize;
 
 use crate::{
     area_changes::AreaChanges, clock_provider::ClockProvider, dialog::HouseholdMembersSummary,
-    household_members::HouseholdMembers, household_persons::HouseholdPersons, session::Session,
-    sync_notices::SyncNotices, sync_queue::SyncQueue,
+    household_members::HouseholdMembers, household_persons::HouseholdPersons,
+    member_handover::MemberHandover, session::Session, sync_notices::SyncNotices,
+    sync_queue::SyncQueue,
 };
 
 /// How adding a cared-for person ended.
@@ -41,11 +42,22 @@ pub enum EditPersonOutcome {
     Missing,
 }
 
+/// What became of merging somebody who came back with who they were before.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", content = "value")]
+pub enum MergeMembersOutcome {
+    Merged(HouseholdMembersSummary),
+    /// The former person has a device again, or the other one has none.
+    /// Nothing was changed.
+    Unavailable,
+}
+
 /// Shows who belongs to the household and keeps the cared-for persons.
 #[derive(Debug)]
 pub struct HouseholdInteractors {
     session: Session,
     persons: HouseholdPersons,
+    area_changes: AreaChanges,
 }
 
 impl HouseholdInteractors {
@@ -59,7 +71,8 @@ impl HouseholdInteractors {
         let areas = AreaStore::new(HouseholdFileProvider::new(folder));
         let area_changes = AreaChanges::new(session.clone(), areas, sync_queue, notices);
         Self {
-            persons: HouseholdPersons::new(session.clone(), area_changes),
+            persons: HouseholdPersons::new(session.clone(), area_changes.clone()),
+            area_changes,
             session,
         }
     }
@@ -74,6 +87,30 @@ impl HouseholdInteractors {
             &PersonDocumentMapper::list_cared_for_persons(&family.document),
             self.session.read_locked_keyring().device_id,
         )
+    }
+
+    /// Somebody without a device is a member again who came with a new one.
+    /// That cannot be undone.
+    pub fn merge_members(
+        &self,
+        former_member_id: &str,
+        member_id: &str,
+    ) -> Result<MergeMembersOutcome, SaveError> {
+        let (Some(former), Some(member_id)) = (
+            MemberId::parse(former_member_id),
+            MemberId::parse(member_id),
+        ) else {
+            return Ok(MergeMembersOutcome::Unavailable);
+        };
+        let access = self.session.read_known_devices().access;
+        let is_merged = self
+            .area_changes
+            .save_and_commit_all(|open| MemberHandover::merge(open, &access, former, member_id))?;
+        Ok(if is_merged {
+            MergeMembersOutcome::Merged(self.show_household())
+        } else {
+            MergeMembersOutcome::Unavailable
+        })
     }
 
     pub fn add_cared_for_person(
@@ -115,7 +152,8 @@ mod tests {
 
     use automerge::{ROOT, ReadDoc};
     use jiff::civil::{Date, date};
-    use mentalibra_core::household::DeviceId;
+    use mentalibra_core::household::{DeviceId, Member};
+    use mentalibra_store::keys::KeyedArea;
 
     use super::*;
     use crate::{dialog::CaredForPersonSummary, setup_interactors::test_data::*};
@@ -189,6 +227,7 @@ mod tests {
         setup.unlock_app(PIN).unwrap();
         let restarted = HouseholdInteractors {
             persons: interactors.persons.clone(),
+            area_changes: interactors.area_changes.clone(),
             session,
         };
         assert_eq!(cared_for(&restarted), expected);
@@ -283,5 +322,53 @@ mod tests {
             interactors.persons.list_other_members(),
             BTreeSet::from([robin])
         );
+    }
+
+    #[test]
+    fn somebody_who_came_back_is_merged_with_who_they_were() {
+        let (device, session, interactors) = founded();
+        let me = interactors.show_household().members.remove(0).member_id;
+        let mut open = session.read_open_household();
+        let robin = Member {
+            member_id: MemberId::from_bytes([7; 16]),
+            name: "Robin".into(),
+        };
+        let family_id = open.keyring.family_key.area_id;
+        let position = open.documents.iter().position(|d| d.area_id == family_id);
+        let document = open.documents.swap_remove(position.unwrap());
+        let key = open.keyring.family_key.clone();
+        let document = HouseholdDocumentMapper::write_member(document, &robin);
+        interactors
+            .area_changes
+            .commit(KeyedArea { document, key })
+            .unwrap();
+        let former = robin.member_id.to_string();
+        let merge = |former: &str, member: &str| interactors.merge_members(former, member).unwrap();
+        for (former, member) in [
+            ("invalid", me.as_str()),
+            (&former, "invalid"),
+            (&me, &former),
+        ] {
+            assert_eq!(merge(former, member), MergeMembersOutcome::Unavailable);
+        }
+        assert_eq!(interactors.show_household().members.len(), 2);
+
+        let MergeMembersOutcome::Merged(shown) = merge(&former, &me) else {
+            panic!("not merged");
+        };
+        let names: Vec<_> = shown.members.iter().map(|one| one.name.as_str()).collect();
+        assert_eq!(names, ["Alex"]);
+        assert_eq!(
+            merge(&former, &me),
+            MergeMembersOutcome::Unavailable,
+            "done"
+        );
+        let session = Session::default();
+        let mut setup = device.launch_app(&session);
+        setup.start();
+        setup.unlock_app(PIN).unwrap();
+        let documents = session.read_open_household().documents;
+        let saved = HouseholdDocumentMapper::read_household(&documents);
+        assert_eq!(saved.members.len(), 1);
     }
 }

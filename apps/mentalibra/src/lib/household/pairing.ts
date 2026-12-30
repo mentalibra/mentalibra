@@ -110,6 +110,14 @@ export const inviteOwnDevice = () => invoke<Invitation>("invite_own_device");
 export const invitePerson = (name: string) =>
   invoke<Invitation>("invite_person", { name });
 
+/** Not possible if the person has a device again. */
+export type InviteFormerOutcome =
+  { kind: "Invited"; value: Invitation } | { kind: "Unavailable" };
+
+/** Invites somebody who lost every device, as the same person. */
+export const inviteFormerMember = (memberId: string) =>
+  invoke<InviteFormerOutcome>("invite_former_member", { memberId });
+
 export const joinWithCode = (invitationCode: string, deviceName: string) =>
   invoke<JoinOutcome>("join_with_code", { invitationCode, deviceName });
 

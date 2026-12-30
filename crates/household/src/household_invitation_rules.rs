@@ -1,7 +1,9 @@
 //! What an invitation is for and how long it is valid.
 
 use mentalibra_core::{
-    device_log::JoinOffer, household::Timestamp, number_comparison::ComparisonNonce,
+    device_log::JoinOffer,
+    household::{Member, Timestamp},
+    number_comparison::ComparisonNonce,
 };
 use mentalibra_store::keys::HouseholdInvitationSecret;
 
@@ -12,6 +14,8 @@ pub enum HouseholdInvitationPurpose {
     OwnDevice,
     /// Somebody who is not in the household yet.
     NewPerson { name: String },
+    /// Somebody who lost every device and comes back with a new one.
+    FormerMember(Member),
 }
 
 /// An invitation as the inviting device remembers it.

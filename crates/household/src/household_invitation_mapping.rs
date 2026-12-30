@@ -8,7 +8,9 @@ impl From<&HouseholdInvitationPurpose> for Ownership {
     fn from(purpose: &HouseholdInvitationPurpose) -> Self {
         match purpose {
             HouseholdInvitationPurpose::OwnDevice => Self::OwnDevice,
-            HouseholdInvitationPurpose::NewPerson { .. } => Self::NewPerson,
+            // Nothing of the former devices proves who it is.
+            HouseholdInvitationPurpose::NewPerson { .. }
+            | HouseholdInvitationPurpose::FormerMember(_) => Self::NewPerson,
         }
     }
 }

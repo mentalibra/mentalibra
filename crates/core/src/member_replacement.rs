@@ -1,4 +1,4 @@
-//! Lets a restored household go on with a person under a new identifier.
+//! Lets a household go on with a person under a new identifier.
 
 use automerge::{AutoCommit, ObjId, ROOT, ReadDoc};
 
@@ -18,7 +18,8 @@ pub struct MemberReplacement;
 
 impl MemberReplacement {
     /// `member` takes the place of the former one, with everything assigned to
-    /// them. Where devices disagree, the value counts that the app shows.
+    /// them. Where devices disagree, the value counts that the app shows. If
+    /// they are in the household already, their name and settings stay.
     pub fn replace(mut area: AreaDocument, former: MemberId, member: &Member) -> AreaDocument {
         let mut renaming = Renaming {
             former: former.to_string(),
@@ -60,8 +61,10 @@ impl Renaming<'_> {
         };
         if child(self.document, &members, &self.former).is_some() {
             delete(self.document, &members, &self.former);
-            let entry = new_map(self.document, &members, &self.new);
-            put(self.document, &entry, schema::NAME, name);
+            if child(self.document, &members, &self.new).is_none() {
+                let entry = new_map(self.document, &members, &self.new);
+                put(self.document, &entry, schema::NAME, name);
+            }
         }
     }
 
@@ -135,12 +138,15 @@ impl Renaming<'_> {
     }
 
     /// Moves the value under the key that begins with `prefix` and ends with
-    /// the identifier.
+    /// the identifier. What the new member has there already counts more.
     fn replace_key(&mut self, map: &ObjId, prefix: &str) {
         let former = format!("{prefix}{}", self.former);
         if let Some(value) = scalar(self.document, map, &former) {
             delete(self.document, map, &former);
-            put(self.document, map, &format!("{prefix}{}", self.new), value);
+            let new = format!("{prefix}{}", self.new);
+            if scalar(self.document, map, &new).is_none() {
+                put(self.document, map, &new, value);
+            }
         }
     }
 }
@@ -168,7 +174,7 @@ mod tests {
         list_draft::test_data as lists,
         person::CaredForPerson,
         person_document_mapper::PersonDocumentMapper,
-        reminder::USUAL_PREFERENCES,
+        reminder::{ReminderPreferences, USUAL_PREFERENCES},
         reminder_document_mapper::ReminderDocumentMapper,
         routine::{
             Routine,
@@ -289,6 +295,28 @@ mod tests {
 
     fn replaced(area: AreaDocument) -> AreaDocument {
         MemberReplacement::replace(area, former(), &new_member())
+    }
+
+    #[test]
+    fn whoever_is_here_already_keeps_their_name_and_settings() {
+        let area = full_family(former(), "Alex");
+        let present = Member {
+            member_id: NEW,
+            name: "Alex Sample".into(),
+        };
+        let area = HouseholdDocumentMapper::write_member(area, &present);
+        let own = ReminderPreferences {
+            morning_summary_at: None,
+            ..USUAL_PREFERENCES
+        };
+        let area = replaced(ReminderDocumentMapper::write(area, NEW, &own));
+        let household = HouseholdDocumentMapper::read_household(std::slice::from_ref(&area));
+        assert_eq!(household.members.len(), 2);
+        assert!(household.members.contains(&present));
+        assert_eq!(ReminderDocumentMapper::find(&area, NEW), Some(own));
+        assert_eq!(ReminderDocumentMapper::find(&area, former()), None);
+        let tasks = TaskDocumentMapper::list(&area, Visibility::Shared);
+        assert_eq!(tasks[0].task, task(NEW));
     }
 
     #[test]

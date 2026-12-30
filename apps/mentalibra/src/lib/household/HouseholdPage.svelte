@@ -3,8 +3,10 @@
   import {
     deviceCountText,
     showHousehold,
+    splitMembers,
     type HouseholdMembersSummary,
   } from "./members.ts";
+  import MemberMergeView from "./MemberMergeView.svelte";
   import PageFrame from "./PageFrame.svelte";
   import PersonForm from "./PersonForm.svelte";
   import type { HouseholdSummary } from "./setup.ts";
@@ -18,6 +20,10 @@
   let failed = $state(false);
   /** The person whose form is open, or "new". */
   let editing = $state<string | null>(null);
+  /** The former member who is being merged. */
+  let merging = $state<string | null>(null);
+  let notice = $state<string | null>(null);
+  const groups = $derived(splitMembers(shown?.members ?? []));
 
   function load() {
     failed = false;
@@ -30,6 +36,23 @@
 
   function finish() {
     close();
+    void load();
+  }
+
+  function startMerging(memberId: string) {
+    notice = null;
+    merging = memberId;
+  }
+
+  function showMerged(summary: HouseholdMembersSummary, name: string) {
+    shown = summary;
+    merging = null;
+    notice = t(locale, "membersMerged").replace("{name}", () => name);
+  }
+
+  function showUnavailable() {
+    merging = null;
+    notice = t(locale, "mergeMembersUnavailable");
     void load();
   }
 
@@ -48,15 +71,42 @@
   {#if shown}
     <ul>
       {#each shown.members as member (member.member_id)}
-        <li>
+        <li class:editing={member.device_count === 0}>
           <button class="row" onclick={ondevices}>
             <strong>{member.name}</strong>
             {#if member.is_me}<em>{t(locale, "me")}</em>{/if}
             <span>{deviceCountText(locale, member.device_count)}</span>
           </button>
+          {#if merging === member.member_id}
+            <MemberMergeView
+              former={member}
+              present={groups.present}
+              onmerged={showMerged}
+              onunavailable={showUnavailable}
+              oncancel={() => (merging = null)}
+            />
+          {:else if groups.absent.includes(member)}
+            <button
+              class="quiet"
+              disabled={merging !== null}
+              onclick={() => startMerging(member.member_id)}
+            >
+              {t(locale, "isBackAgain")}
+            </button>
+          {/if}
         </li>
       {/each}
     </ul>
+    {#if notice}<p role="status">{notice}</p>{/if}
+    {#if groups.present.length > 1}
+      <details>
+        <summary>{t(locale, "lostDeviceQuestion")}</summary>
+        <p>{t(locale, "lostDeviceHint")}</p>
+        <button class="quiet" onclick={ondevices}>
+          {t(locale, "devicesTitle")}
+        </button>
+      </details>
+    {/if}
 
     <h2>{t(locale, "caredForPersons")}</h2>
     <p>{t(locale, "caredForPersonsIntro")}</p>
@@ -97,6 +147,10 @@
 
   li.editing {
     padding-bottom: 1.25rem;
+  }
+
+  details {
+    margin-top: 1rem;
   }
 
   h2 {

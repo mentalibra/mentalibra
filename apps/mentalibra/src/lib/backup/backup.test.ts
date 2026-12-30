@@ -7,6 +7,8 @@ import {
   problemAfterOpen,
   problemAfterPersonalLine,
   problemAfterPrivatePart,
+  problemAfterRecovery,
+  recoveredText,
   savedTexts,
   type BackupPreview,
   type BackupStatus,
@@ -107,6 +109,24 @@ describe("problemAfterPrivatePart", () => {
     expect(problem({ kind: "OtherPerson" })).toBe("privatePartMissing");
     expect(problem({ kind: "Damaged" })).toBe("backupDamaged");
     expect(problem({ kind: "Outdated" })).toBe("backupOutdated");
+  });
+});
+
+describe("problemAfterRecovery", () => {
+  it("says why no entries came back", () => {
+    const problem = problemAfterRecovery;
+    expect(problem({ kind: "Recovered", value: 0 })).toBeNull();
+    expect(problem({ kind: "Locked" })).toBe("recoverPrivateLocked");
+    expect(problem({ kind: "OtherPerson" })).toBe("recoverPrivateOtherPerson");
+    expect(problem({ kind: "Outdated" })).toBe("backupOutdated");
+  });
+});
+
+describe("recoveredText", () => {
+  it("counts what came back", () => {
+    expect(recoveredText("en", 0)).toContain("Nothing was missing");
+    expect(recoveredText("en", 1)).toContain("One private entry");
+    expect(recoveredText("de", 12)).toContain("12 private Einträge");
   });
 });
 

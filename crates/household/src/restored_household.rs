@@ -9,6 +9,8 @@ use mentalibra_core::{
     leftover_rules::LeftoverRules,
     log_identifiers::LogIdentifiers,
     member_replacement::MemberReplacement,
+    member_succession::MemberSuccession,
+    member_succession_document_mapper::MemberSuccessionDocumentMapper,
     visibility::Visibility,
 };
 use mentalibra_store::keys::{AreaKey, DeviceKeys, NewHouseholdKeys};
@@ -58,7 +60,13 @@ impl RestoredHousehold {
         };
         let document = HouseholdReplacement::replace(family.clone(), household_id, now);
         let document = HouseholdDocumentMapper::remove_areas(document, former);
-        let mut document = MemberReplacement::replace(document, former, &member);
+        let document = MemberReplacement::replace(document, former, &member);
+        // Then their private part can still be fetched from a backup later.
+        let succession = MemberSuccession {
+            former_member_id: former,
+            member_id: member.member_id,
+        };
+        let mut document = MemberSuccessionDocumentMapper::write(document, &succession);
         let family_key = AreaKey {
             area_id: document.area_id,
             ..keys.family_key
@@ -98,7 +106,7 @@ impl RestoredHousehold {
 
 /// What private feeds brought. It comes again once somebody subscribes to
 /// them again.
-fn remove_fetched_events(private: AreaDocument) -> AreaDocument {
+pub(crate) fn remove_fetched_events(private: AreaDocument) -> AreaDocument {
     let visibility = Visibility::Private;
     let mut events = EventDocumentMapper::list(&private, visibility);
     events.retain(|entry| LeftoverRules::is_without_feed_in_backup(&entry.event, visibility));
@@ -116,11 +124,14 @@ mod tests {
         event_draft::{EventEntry, EventVisibility},
         household::{EventId, FeedId},
     };
-    use mentalibra_store::secret_provider::SecretProvider;
+    use mentalibra_store::{backup::OpenedPrivate, secret_provider::SecretProvider};
     use mentalibra_sync::sync_peer_provider::test_data::loopback_peers;
 
     use super::*;
-    use crate::sync_interactors::test_data::TestHome;
+    use crate::{
+        private_recovery::PrivateRecovery, restore_interactors::RecoverEntriesOutcome,
+        sync_interactors::test_data::TestHome,
+    };
 
     fn event(number: u8, source: EventSource) -> EventEntry {
         let day = jiff::civil::date(2027, 1, 5);
@@ -173,7 +184,21 @@ mod tests {
             .find(|area| area.area_id == private.area_id)
             .unwrap();
         let events = EventDocumentMapper::list(restored, Visibility::Private);
-        assert_eq!(events, [own]);
+        assert_eq!(events, std::slice::from_ref(&own));
         assert_eq!(FeedDocumentMapper::list_applied(restored), [].into());
+
+        // Nor if somebody fetches private entries later.
+        let part = OpenedPrivate {
+            member_id: former,
+            document: private,
+        };
+        let access = home.session.read_known_devices().access;
+        let open = home.session.read_open_household();
+        let (outcome, recovered) = PrivateRecovery::run(open, &access, &part);
+        assert_eq!(outcome, RecoverEntriesOutcome::Recovered(1));
+        let recovered = recovered.unwrap().document;
+        let events = EventDocumentMapper::list(&recovered, Visibility::Private);
+        assert_eq!(events, [own]);
+        assert_eq!(FeedDocumentMapper::list_applied(&recovered), [].into());
     }
 }

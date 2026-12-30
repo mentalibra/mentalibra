@@ -14,6 +14,7 @@ use crate::{
     area_changes::AreaChanges,
     device_log_changes::DeviceLogChanges,
     family_key_rotation::FamilyKeyRotation,
+    member_handover::MemberHandover,
     session::Session,
     sync_notices::{SyncNotice, SyncNotices},
     sync_rules::{SyncPartner, SyncRules},
@@ -80,7 +81,19 @@ impl DeviceSync {
         };
         // The other device may have brought news about who belongs here.
         self.rotation.catch_up();
+        self.hand_over_members();
         Some(synced.unwrap_or_default())
+    }
+
+    /// Gives members who came back what still names them as they were before.
+    pub fn hand_over_members(&self) {
+        let access = self.session.read_known_devices().access;
+        let saved = self
+            .area_changes
+            .save_quietly(|open| MemberHandover::run(open, &access));
+        if let Err(error) = saved {
+            warn!("a former person is still named: {error}");
+        }
     }
 
     fn exchange_areas(&self, connection: SyncConnection) -> Option<Vec<AreaId>> {

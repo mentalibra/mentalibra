@@ -68,7 +68,13 @@ fn check_backup(version: &Path) {
     let folder = tempfile::tempdir().unwrap();
     let session = Session::default();
     let keystore = keystore_with(&MASTER_KEY);
-    let mut page = RestoreInteractors::new(folder.path(), keystore, session.clone());
+    let mut page = RestoreInteractors::new(
+        folder.path(),
+        keystore,
+        session.clone(),
+        SyncQueue::new(SyncPauses::default()).0,
+        SyncNotices::default(),
+    );
 
     let OpenBackupOutcome::Opened(preview) = page.open_backup(&bytes, &lines) else {
         panic!("the sheet does not open the backup");

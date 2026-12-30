@@ -2,7 +2,7 @@
 
 use mentalibra_core::{
     device_log::{EntryId, JoinOffer, Ownership},
-    household::Timestamp,
+    household::{Member, Timestamp},
     number_comparison::ComparisonNonce,
 };
 use mentalibra_store::keys::HouseholdInvitationSecret;
@@ -27,6 +27,11 @@ impl HouseholdInvitationFactory {
         HouseholdInvitationPurpose::NewPerson {
             name: name.trim().to_owned(),
         }
+    }
+
+    /// The purpose of an invitation for somebody who comes back.
+    pub const fn create_for_former_member(member: Member) -> HouseholdInvitationPurpose {
+        HouseholdInvitationPurpose::FormerMember(member)
     }
 
     /// An invitation by the device with this endpoint key that is valid for

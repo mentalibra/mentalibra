@@ -81,6 +81,8 @@ pub mod log_identifiers;
 #[cfg(test)]
 mod log_test_data;
 pub mod member_replacement;
+pub mod member_succession;
+pub mod member_succession_document_mapper;
 mod morning_summary;
 pub mod number_comparison;
 mod occurrence_times;
@@ -90,6 +92,7 @@ pub mod person_factory;
 pub mod person_rules;
 pub mod person_update;
 mod planned_reminders;
+pub mod private_entry_copy;
 pub mod private_times;
 mod quiet_hours;
 pub mod received_area_rules;

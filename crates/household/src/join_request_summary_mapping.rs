@@ -15,6 +15,7 @@ impl From<&WaitingJoin> for JoinRequestSummary {
             person_name: match &waiting.purpose {
                 HouseholdInvitationPurpose::OwnDevice => None,
                 HouseholdInvitationPurpose::NewPerson { name } => Some(name.clone()),
+                HouseholdInvitationPurpose::FormerMember(former) => Some(former.name.clone()),
             },
         }
     }

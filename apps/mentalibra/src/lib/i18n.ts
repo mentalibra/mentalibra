@@ -749,6 +749,23 @@ export const messages = {
     inviteOwnDevice: "Add my other device",
     newPersonName: "Name of the new person",
     invitePerson: "Invite person",
+    formerMembersIntro:
+      "Someone lost every device and has a new one? Invite them as the same person. Everything that was theirs is theirs again.",
+    inviteFormerMember: "{name} is coming back",
+    formerMemberUnavailable:
+      "This person has a device by now or is no longer in the household.",
+    isBackAgain: "Is back again",
+    whoIsItToday: "Who is {name} today?",
+    mergeMembersConfirm:
+      "Everything of {former} (without a device) will belong to {name}. This cannot be undone.",
+    mergeMembers: "Merge",
+    membersMerged: "Done. Everything belongs to {name} now.",
+    mergeMembersUnavailable:
+      "This is not possible any more: something about the devices has changed. Please look again.",
+    mergeMembersFailed: "This could not be saved. Please try again.",
+    lostDeviceQuestion: "Is someone here twice?",
+    lostDeviceHint:
+      "Someone who lost a device can come back as a new person. Remove the lost device first. Then you can merge both here.",
     invitationTitle: "Invitation",
     invitationIntro:
       "On the new device, choose “Join a household” and type this code. Keep Mentalibra open here until the device asks.",
@@ -956,8 +973,28 @@ export const messages = {
       "A personal sheet opens only the backups made for it. Keep an old one as long as there are such backups. Your other devices use a new sheet once your private area was open there.",
     privatePartTitle: "Your private area",
     privatePartIntro:
-      "Type the five lines of your personal sheet, and your private entries come back too. Without them your private area starts empty, and they cannot be added later.",
+      "Type the five lines of your personal sheet, and your private entries come back too. Without them your private area starts empty. You can also fetch them later on the backup page.",
     privatePartOpen: "Open private area",
+    recoverPrivate: "Fetch private entries from a file",
+    recoverPrivateIntro:
+      "Did you lose your devices or an entry? Your private tasks, events and lists come back from a backup made by a device of yours. What is here already stays as it is.",
+    recoverPrivateSheet:
+      "Type the five lines of the personal sheet that was valid when the backup was made.",
+    recoverPrivateDate:
+      "This backup is from {moment}. What you deleted since then comes back too.",
+    recoverPrivateMissing:
+      "There is no private area in this backup. Take one made by a device of your own.",
+    recoverPrivateLocked:
+      "Your private area is locked. Enter the app PIN to go on.",
+    recoverPrivateOtherPerson:
+      "This private area belongs to somebody else. Are you {name} and have joined again? Then first choose “Is back again” for {name} on the household page, and come back here.",
+    recoverPrivateNow: "Fetch entries",
+    recoverPrivateFailed: "The entries could not be saved. Please try again.",
+    recoveredNothing: "Nothing was missing. Everything is here already.",
+    recoveredOne: "One private entry is back.",
+    recoveredCount: "{count} private entries are back.",
+    recoveredNewSheet:
+      "Your former personal sheet does not protect new backups. Create a new one now.",
     privatePartOpened: "Your private area comes back too.",
     privatePartOtherSheet:
       "Your private area does not open with this sheet. Take your personal sheet, not the recovery sheet, and the one that was valid when the backup was made.",
@@ -1744,6 +1781,24 @@ export const messages = {
     inviteOwnDevice: "Mein weiteres Gerät hinzufügen",
     newPersonName: "Name der neuen Person",
     invitePerson: "Person einladen",
+    formerMembersIntro:
+      "Jemand hat alle Geräte verloren und ein neues? Lade die Person als dieselbe wieder ein. Alles, was ihr gehörte, gehört ihr dann wieder.",
+    inviteFormerMember: "{name} kommt zurück",
+    formerMemberUnavailable:
+      "Diese Person hat inzwischen ein Gerät oder gehört nicht mehr zum Haushalt.",
+    isBackAgain: "Ist wieder da",
+    whoIsItToday: "Wer ist {name} heute?",
+    mergeMembersConfirm:
+      "Alles von {former} (ohne Gerät) gehört danach {name}. Das lässt sich nicht zurücknehmen.",
+    mergeMembers: "Zusammenlegen",
+    membersMerged: "Fertig. Alles gehört jetzt {name}.",
+    mergeMembersUnavailable:
+      "Das geht nicht mehr: An den Geräten hat sich etwas geändert. Bitte schau noch einmal.",
+    mergeMembersFailed:
+      "Das konnte nicht gespeichert werden. Bitte versuche es noch einmal.",
+    lostDeviceQuestion: "Steht jemand doppelt hier?",
+    lostDeviceHint:
+      "Wer ein Gerät verloren hat, kann als neue Person zurückkommen. Entferne zuerst das verlorene Gerät. Dann kannst du beide hier zusammenlegen.",
     invitationTitle: "Einladung",
     invitationIntro:
       "Wähle auf dem neuen Gerät „Haushalt beitreten“ und tippe diesen Code ein. Lass Mentalibra hier offen, bis das Gerät anfragt.",
@@ -1953,8 +2008,29 @@ export const messages = {
       "Ein persönliches Blatt öffnet nur die Sicherungen, die dafür entstanden sind. Hebe ein altes auf, solange es solche Sicherungen gibt. Deine anderen Geräte nutzen ein neues Blatt, sobald dort dein privater Bereich einmal offen war.",
     privatePartTitle: "Dein privater Bereich",
     privatePartIntro:
-      "Tippe die fünf Zeilen deines persönlichen Blatts ab, dann kommen auch deine privaten Einträge zurück. Ohne sie fängt dein privater Bereich leer an, und später lassen sie sich nicht mehr ergänzen.",
+      "Tippe die fünf Zeilen deines persönlichen Blatts ab, dann kommen auch deine privaten Einträge zurück. Ohne sie fängt dein privater Bereich leer an. Du kannst sie auch später noch auf der Seite „Sicherung“ holen.",
     privatePartOpen: "Privaten Bereich öffnen",
+    recoverPrivate: "Private Einträge aus einer Datei holen",
+    recoverPrivateIntro:
+      "Hast du deine Geräte oder einen Eintrag verloren? Deine privaten Aufgaben, Termine und Listen kommen aus einer Sicherung zurück, die ein Gerät von dir gemacht hat. Was schon hier ist, bleibt, wie es ist.",
+    recoverPrivateSheet:
+      "Tippe die fünf Zeilen des persönlichen Blatts ab, das galt, als die Sicherung entstand.",
+    recoverPrivateDate:
+      "Diese Sicherung ist vom {moment}. Was du seitdem gelöscht hast, kommt auch wieder.",
+    recoverPrivateMissing:
+      "In dieser Sicherung ist kein privater Bereich. Nimm eine, die ein eigenes Gerät von dir gemacht hat.",
+    recoverPrivateLocked:
+      "Dein privater Bereich ist gesperrt. Gib die App-PIN ein, dann geht es weiter.",
+    recoverPrivateOtherPerson:
+      "Dieser private Bereich gehört jemand anderem. Bist du {name} und neu beigetreten? Dann wähle zuerst auf der Seite „Haushalt“ bei {name} „Ist wieder da“ und komm wieder her.",
+    recoverPrivateNow: "Einträge holen",
+    recoverPrivateFailed:
+      "Die Einträge konnten nicht gespeichert werden. Bitte versuche es noch einmal.",
+    recoveredNothing: "Es fehlte nichts. Alles ist schon hier.",
+    recoveredOne: "Ein privater Eintrag ist wieder da.",
+    recoveredCount: "{count} private Einträge sind wieder da.",
+    recoveredNewSheet:
+      "Dein früheres persönliches Blatt schützt neue Sicherungen nicht. Erstelle jetzt ein neues.",
     privatePartOpened: "Dein privater Bereich kommt mit zurück.",
     privatePartOtherSheet:
       "Dein privater Bereich geht mit diesem Blatt nicht auf. Nimm dein persönliches Blatt, nicht das Notfallblatt, und zwar das, das galt, als die Sicherung entstand.",

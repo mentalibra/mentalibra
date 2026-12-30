@@ -6,8 +6,14 @@
   import InvitationView from "./InvitationView.svelte";
   import { joinRequest } from "./join-request.svelte.ts";
   import JoinRequestView from "./JoinRequestView.svelte";
+  import {
+    showHousehold,
+    splitMembers,
+    type MemberSummary,
+  } from "./members.ts";
   import PageFrame from "./PageFrame.svelte";
   import {
+    inviteFormerMember,
     inviteOwnDevice,
     invitePerson,
     removeDevices,
@@ -29,6 +35,7 @@
   let busy = $state(false);
   let removalTarget = $state<string | null>(null);
   let disputed = $state<DisputedRemoval[]>([]);
+  let absent = $state<MemberSummary[]>([]);
   // Only the latest list is shown, however long an earlier call takes.
   let latestList = 0;
 
@@ -48,15 +55,29 @@
     notice = null;
   }
 
+  async function refreshAbsent() {
+    absent = splitMembers((await showHousehold()).members).absent;
+  }
+
   const inviterName = (device: DeviceSummary) =>
     devices.find((other) => other.device_id === device.added_by)?.device_name;
 
-  async function invite(create: () => Promise<Invitation>) {
+  /** Nothing is created if the person cannot come back any more. */
+  async function createForFormerMember(member: MemberSummary) {
+    const outcome = await inviteFormerMember(member.member_id);
+    if (outcome.kind === "Invited") return outcome.value;
+    notice = "formerMemberUnavailable";
+    await refreshAbsent();
+    return null;
+  }
+
+  async function invite(create: () => Promise<Invitation | null>) {
     if (busy) return;
     busy = true;
     notice = null;
     try {
       const created = await create();
+      if (!created) return;
       invitation = created;
       joinRequest.invitationId = created.invitation_id;
       // A request for an earlier invitation ends with it. One for this
@@ -83,6 +104,7 @@
         showList(outcome.value);
         cancelRemoval();
         notice = deviceIds.length > 1 ? "devicesRemoved" : "deviceRemoved";
+        void refreshAbsent();
       } else {
         await refreshDevices();
         removalTarget = null;
@@ -127,10 +149,12 @@
     addedName = asked.device_name;
     showList(added.devices);
     finishInvitation(result, asked);
+    void refreshAbsent();
   }
 
   $effect(() => {
     void refreshDevices();
+    void refreshAbsent();
     void showDisputedRemovals().then((shown) => (disputed = shown));
   });
 </script>
@@ -197,6 +221,18 @@
     <button disabled={busy} onclick={() => invite(inviteOwnDevice)}>
       {t(locale, "inviteOwnDevice")}
     </button>
+    {#if absent.length > 0}
+      <p>{t(locale, "formerMembersIntro")}</p>
+      {#each absent as member (member.member_id)}
+        <button
+          class="quiet"
+          disabled={busy}
+          onclick={() => invite(() => createForFormerMember(member))}
+        >
+          {t(locale, "inviteFormerMember").replace("{name}", () => member.name)}
+        </button>
+      {/each}
+    {/if}
     <form
       onsubmit={(event) => {
         event.preventDefault();

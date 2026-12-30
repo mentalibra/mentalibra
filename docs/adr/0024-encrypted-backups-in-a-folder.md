@@ -1,7 +1,7 @@
 # 0024 – Encrypted backups in a folder of the household's choice
 
 - Status: accepted
-- Date: 2026-12-27, extended on 2026-12-28 by the private area and the folder on Android
+- Date: 2026-12-27, extended on 2026-12-28 by the private area and the folder on Android, on 2026-12-30 by people who come back
 
 ## Context
 
@@ -19,7 +19,10 @@ The devices of a household are each other's copies, and the recovery sheet lets 
 - **On Android the folder holds documents, not files with a path.** Not every app can rename a document, so a new backup has its name from the start. It counts only after it was read back, like anywhere else. What cannot be read back is deleted. Backups are made while the app is open and after the regular sync in the background.
 - **Once a day if something has changed, otherwise once a week.** Every device that makes backups notes the day in the family area, so that "Today" can mention it if none is known for two weeks.
 - **Restoring founds a new household** with new keys and a new device log, filled with the former content. Background jobs start again, without what former devices had reserved. The entries keep their identifiers. Only the identifier of the person who restores changes, because it follows from the device key (ADR 0017), and every reference to it is rewritten. Lost devices do not belong to the new household. Everybody else joins again with an invitation.
-- **Restoring brings the private area back with the personal sheet**, under a new key. Without it the area starts empty, and adding it later is not possible yet. The sheet still counts afterwards.
+- **Restoring brings the private area back with the personal sheet**, under a new key. Without it the area starts empty and can be filled later. The sheet still counts afterwards.
+- **Whoever lost every device comes back as somebody new, and the household keeps who that is.** The identifier of a member follows from a device key (ADR 0017), so nobody can have the former one again. A member without a device can be invited as the same person, or be merged later with who they are today. The family area then says who followed whom, for good, because a device that was offline may go on naming the former one. Every device rewrites the references by itself after a sync and stops once nothing is left. That goes for its own private area, too.
+- **Only the device log says who may be followed.** Any device can write into the family area. An entry counts only if the former member has no device and the other one has; circles and unknown members are ignored.
+- **Private entries can be fetched from a file later**, with both sheets and only by the same person. The former private area has another history, so nothing is merged: entries that are in neither area now are copied, everything else stays. The former personal sheet and key are not taken over, and neither is what private feeds brought (ADR 0022).
 - **The format has a number**, and the test `earlier_backup` restores files of earlier versions. The release pipeline runs it. Format 2 has a private part. A file without one still says format 1, so that earlier versions of the app open it.
 
 ## Consequences
@@ -41,4 +44,6 @@ The devices of a household are each other's copies, and the recovery sheet lets 
 - If a phone goes out while it writes a backup, half a file can stay. It never counts and never takes the place of another one, but nobody deletes it either.
 - To tell which old files are whole, the app reads its own files again after every backup. A cloud storage may have to load them for that.
 - What a cloud storage does with a file after it took it, the app cannot see. It only knows that the other app gave back the same bytes.
+- Merging two members cannot be undone, and the app cannot check whether they are the same person. It asks before.
+- An entry that was deleted for good after a backup comes back when somebody fetches private entries from it.
 - Up to a day may be missing.
