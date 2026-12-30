@@ -838,6 +838,10 @@ mod tests {
         let mut page = restore(&app.device, &app.session);
         let preview = open(&mut page, &app.read_backup(), &lines);
         page.open_private_part(&preview.saved_by_member_id, &personal_lines);
+        let access = app.session.read_known_devices().access;
+        let part = page.pending.read_private_part().unwrap();
+        let (_, area) = PrivateRecovery::run(app.session.read_open_household(), &access, part);
+        assert!(area.is_none(), "nothing to save");
         let recovered = page.recover_private_entries().unwrap();
         assert_eq!(recovered, RecoverEntriesOutcome::Recovered(0));
     }

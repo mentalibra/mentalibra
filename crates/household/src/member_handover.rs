@@ -211,6 +211,13 @@ mod tests {
         let back = phone.invite(peers.next().unwrap(), robin());
         let new = person(&back);
 
+        let open = phone.session.read_open_household();
+        let access = phone.session.read_known_devices().access;
+        let changed = MemberHandover::merge(open, &access, former, new).unwrap();
+        let area_ids: Vec<_> = changed.iter().map(|area| area.key.area_id).collect();
+        let (family, private) = phone.open_areas();
+        assert_eq!(area_ids, [family.key.area_id, private.key.area_id]);
+
         phone.session.forget_private_area();
         assert!(merge(&phone, former, new));
         phone
