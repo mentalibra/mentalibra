@@ -207,7 +207,11 @@ mod tests {
         assert!(run(&phone).is_none(), "nothing left");
 
         let both = [new, new];
-        phone.sync_until(|| family_assignees(&phone) == both && family_assignees(&laptop) == both);
+        // The laptop answers in the background: first it saves what it
+        // received, then it hands over.
+        phone.sync_until(|| {
+            [&phone, &laptop].map(family_assignees) == [both, both] && run(&laptop).is_none()
+        });
         let private = laptop.open_areas().1.document;
         assert_eq!(assignees(&private), [new], "also in the private area");
         for home in [&phone, &laptop] {
@@ -281,9 +285,10 @@ mod tests {
             family_assignees(&phone) == family_assignees(&laptop)
                 && members(&phone) == members(&laptop)
                 && members(&phone).len() == 2
+                && run(&phone).is_none()
+                && run(&laptop).is_none()
         });
         assert_ne!(family_assignees(&phone), [former]);
-        assert!(run(&phone).is_none() && run(&laptop).is_none());
     }
 
     #[test]
