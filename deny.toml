@@ -14,12 +14,7 @@ all-features = true
 [advisories]
 # Report unmaintained crates only for our own direct dependencies, not deep inside Tauri.
 unmaintained = "workspace"
-ignore = [
-  # zbus only reaches our Linux development build, never Windows or Android. It comes from
-  # tauri-plugin-notification, which needs zbus 5, and only zbus 6.9.0 has the fix.
-  # Remove this entry once the plugin uses a fixed zbus.
-  "RUSTSEC-2026-0724",
-]
+ignore = []
 
 [licenses]
 # Every license must be compatible with AGPL-3.0-or-later.
