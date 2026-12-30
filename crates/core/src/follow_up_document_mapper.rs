@@ -80,6 +80,16 @@ impl FollowUpDocumentMapper {
         put(&mut area.document, &ROOT, &key, to_json(&stored));
         area
     }
+
+    /// The text of an agreement with another member in place of the former
+    /// one. `None` if it cannot be read.
+    pub(crate) fn replace_relief(text: &str, former: MemberId, new: MemberId) -> Option<String> {
+        let mut stored: StoredAgreement = from_json(text)?;
+        if stored.member_id == Some(former.to_string()) {
+            stored.member_id = Some(new.to_string());
+        }
+        Some(to_json(&stored))
+    }
 }
 
 /// Every key that starts with `prefix`, with all the different texts written
