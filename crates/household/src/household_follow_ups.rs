@@ -126,7 +126,9 @@ impl HouseholdFollowUps {
 mod tests {
     use jiff::{ToSpan, civil::Time};
     use mentalibra_core::{
-        household::MemberId, responsibility::Refusal, task::DueTime,
+        household::{MemberId, OfferId},
+        responsibility::Refusal,
+        task::DueTime,
         time_zone_conversion::TimeZoneConversion,
     };
     use mentalibra_store::{
@@ -365,8 +367,22 @@ mod tests {
             key: key(&asked),
             offer_id: offer.offer_id,
         };
+        let pauses = || {
+            let open = phone.session.read_open_household();
+            HouseholdFollowUps::list_from(&open).unwrap().pauses.len()
+        };
+        let before = pauses();
+        // A page that is out of date changes nothing.
+        let outdated = TaskOfferKey {
+            offer_id: OfferId::from_bytes([1; 16]).to_string(),
+            ..key.clone()
+        };
+        let missing = open_tasks(&phone).withdraw_task_offer(&outdated).unwrap();
+        assert_eq!(missing, ChangeTaskOutcome::Missing);
+        assert_eq!(pauses(), before);
         let withdrawn = open_tasks(&phone).withdraw_task_offer(&key).unwrap();
         assert_eq!(withdrawn, ChangeTaskOutcome::Saved);
+        assert_eq!(pauses(), before + 1);
         assert_eq!(show_today(&phone).follow_ups, [], "it counts anew");
         phone.sync_until(|| show_today(&robins).task_offers.is_empty());
         for _ in 0..20 {

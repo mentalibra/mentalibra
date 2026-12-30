@@ -330,9 +330,16 @@ impl TaskInteractors {
     /// Takes back my own offer, or puts it away after somebody declined. From
     /// then on, it counts anew how long the task has been waiting.
     pub fn withdraw_task_offer(&self, key: &TaskOfferKey) -> Result<ChangeTaskOutcome, SaveError> {
-        // First, so that nobody is asked again in between.
+        // First, so that nobody is asked again in between. Not if the page is
+        // out of date: then nothing must change.
         let local_time = ClockProvider::read_local_time();
         let waiting = self.find_waiting(&key.key, &local_time);
+        let membership = self.persons.find_membership();
+        let is_mine = |it: &TaskOccurrence| {
+            let offer_id = OfferId::parse(&key.offer_id);
+            offer_id.is_some_and(|id| TaskOfferRules::find_own(it, id, &membership).is_some())
+        };
+        let waiting = waiting.filter(is_mine);
         let begin_anew = |it| TaskPauseFactory::create(&it, 0, local_time.today);
         if let Some(pause) = waiting.and_then(begin_anew) {
             self.follow_ups.save_pause(&pause)?;
