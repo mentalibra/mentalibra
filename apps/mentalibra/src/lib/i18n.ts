@@ -718,6 +718,20 @@ export const messages = {
     inviteOwnDevice: "Add my other device",
     newPersonName: "Name of the new person",
     invitePerson: "Invite person",
+    formerMembersIntro:
+      "Someone lost every device and has a new one? Invite them as the same person. Everything that was theirs is theirs again.",
+    inviteFormerMember: "{name} is coming back",
+    formerMemberUnavailable:
+      "This person has a device by now or is no longer in the household.",
+    isBackAgain: "Is back again",
+    whoIsItToday: "Who is {name} today?",
+    mergeMembersConfirm:
+      "Everything of {former} (without a device) will belong to {name}. This cannot be undone.",
+    mergeMembers: "Merge",
+    membersMerged: "Done. Everything belongs to {name} now.",
+    mergeMembersUnavailable:
+      "This is not possible any more: something about the devices has changed. Please look again.",
+    mergeMembersFailed: "This could not be saved. Please try again.",
     invitationTitle: "Invitation",
     invitationIntro:
       "On the new device, choose “Join a household” and type this code. Keep Mentalibra open here until the device asks.",
@@ -1680,6 +1694,21 @@ export const messages = {
     inviteOwnDevice: "Mein weiteres Gerät hinzufügen",
     newPersonName: "Name der neuen Person",
     invitePerson: "Person einladen",
+    formerMembersIntro:
+      "Jemand hat alle Geräte verloren und ein neues? Lade die Person als dieselbe wieder ein. Alles, was ihr gehörte, gehört ihr dann wieder.",
+    inviteFormerMember: "{name} kommt zurück",
+    formerMemberUnavailable:
+      "Diese Person hat inzwischen ein Gerät oder gehört nicht mehr zum Haushalt.",
+    isBackAgain: "Ist wieder da",
+    whoIsItToday: "Wer ist {name} heute?",
+    mergeMembersConfirm:
+      "Alles von {former} (ohne Gerät) gehört danach {name}. Das lässt sich nicht zurücknehmen.",
+    mergeMembers: "Zusammenlegen",
+    membersMerged: "Fertig. Alles gehört jetzt {name}.",
+    mergeMembersUnavailable:
+      "Das geht nicht mehr: An den Geräten hat sich etwas geändert. Bitte schau noch einmal.",
+    mergeMembersFailed:
+      "Das konnte nicht gespeichert werden. Bitte versuche es noch einmal.",
     invitationTitle: "Einladung",
     invitationIntro:
       "Wähle auf dem neuen Gerät „Haushalt beitreten“ und tippe diesen Code ein. Lass Mentalibra hier offen, bis das Gerät anfragt.",

@@ -218,6 +218,8 @@ pub(crate) const FAMILY_KEY_UPDATE_OF: &str = "family_key_update:";
 
 /// Starts the key of what a device tells of its backups.
 pub(crate) const BACKUP_STATUS: &str = "backup_status:";
+/// Starts the key of who a former member is today.
+pub(crate) const SUCCESSOR: &str = "successor:";
 /// Starts the key of the seal of a recovery sheet.
 pub(crate) const SHEET_SEAL: &str = "sheet_seal:";
 

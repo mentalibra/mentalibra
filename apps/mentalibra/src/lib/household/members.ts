@@ -31,8 +31,26 @@ export type AddPersonOutcome =
 
 export type EditPersonOutcome = AddPersonOutcome | { kind: "Missing" };
 
+/** Not possible if one of them got or lost a device in the meantime. */
+export type MergeMembersOutcome =
+  { kind: "Merged"; value: HouseholdMembersSummary } | { kind: "Unavailable" };
+
+/** Those who lost every device, and those who have one. */
+export function splitMembers(members: MemberSummary[]) {
+  const hasDevice = (member: MemberSummary) => member.device_count > 0;
+  return {
+    present: members.filter(hasDevice),
+    absent: members.filter((member) => !hasDevice(member)),
+  };
+}
+
 export const showHousehold = () =>
   invoke<HouseholdMembersSummary>("show_household");
+
+/** Gives everything of the former member to the other one, for good. Rejects
+ * if it could not be saved. */
+export const mergeMembers = (formerMemberId: string, memberId: string) =>
+  invoke<MergeMembersOutcome>("merge_members", { formerMemberId, memberId });
 
 /** Rejects if the person could not be saved. */
 export const addCaredForPerson = (draft: CaredForPersonDraft) =>

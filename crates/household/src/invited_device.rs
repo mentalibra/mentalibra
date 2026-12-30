@@ -16,9 +16,11 @@ use crate::{
     device_log_changes::{DeviceLogChanges, LogProblem},
     family_key_rotation::FamilyKeyRotation,
     household_devices::HouseholdDevices,
+    household_invitation_rules::HouseholdInvitationPurpose,
     join_approval_envelope::JoinApprovalEnvelope,
     log_entry_factory::LogEntryFactory,
     member_factory::MemberFactory,
+    member_handover::MemberHandover,
     open_household_invitations::{OpenHouseholdInvitations, WaitingJoin},
     session::Session,
 };
@@ -97,6 +99,11 @@ impl InvitedDevice {
         let device_id = LogIdentifiers::device_id(&request.public_keys.endpoint);
         let device = HouseholdDevices::find_active(&known.access, device_id)
             .ok_or(LogProblem::Unavailable)?;
+        if let (HouseholdInvitationPurpose::FormerMember(former), Some(member)) =
+            (&waiting.purpose, &member)
+        {
+            self.hand_over(former.member_id, member.member_id);
+        }
         // Read again: the new person must find itself in the family area.
         let open = self.session.read_open_household();
         let open = open.with_private_area(private_area);
@@ -123,6 +130,18 @@ impl InvitedDevice {
             Some(vec![area])
         })?;
         is_saved.then_some(()).ok_or(LogProblem::Unavailable)
+    }
+
+    /// The device belongs to the household anyway. If this fails, somebody can
+    /// merge both on the household page.
+    fn hand_over(&self, former: MemberId, member_id: MemberId) {
+        let access = self.session.read_known_devices().access;
+        let saved = self
+            .area_changes
+            .save_quietly(|open| MemberHandover::merge(open, &access, former, member_id));
+        if let Err(error) = saved {
+            tracing::warn!("the former person is not merged yet: {error}");
+        }
     }
 
     /// A person without a device would only be a name too many. If this cannot

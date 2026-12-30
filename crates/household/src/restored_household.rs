@@ -6,6 +6,8 @@ use mentalibra_core::{
     household_replacement::HouseholdReplacement,
     log_identifiers::LogIdentifiers,
     member_replacement::MemberReplacement,
+    member_succession::MemberSuccession,
+    member_succession_document_mapper::MemberSuccessionDocumentMapper,
 };
 use mentalibra_store::keys::{AreaKey, DeviceKeys, NewHouseholdKeys};
 
@@ -54,7 +56,13 @@ impl RestoredHousehold {
         };
         let document = HouseholdReplacement::replace(family.clone(), household_id, now);
         let document = HouseholdDocumentMapper::remove_areas(document, former);
-        let mut document = MemberReplacement::replace(document, former, &member);
+        let document = MemberReplacement::replace(document, former, &member);
+        // Then their private part can still be fetched from a backup later.
+        let succession = MemberSuccession {
+            former,
+            member_id: member.member_id,
+        };
+        let mut document = MemberSuccessionDocumentMapper::write(document, &succession);
         let family_key = AreaKey {
             area_id: document.area_id,
             ..keys.family_key

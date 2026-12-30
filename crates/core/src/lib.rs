@@ -79,6 +79,8 @@ pub mod log_identifiers;
 #[cfg(test)]
 mod log_test_data;
 pub mod member_replacement;
+pub mod member_succession;
+pub mod member_succession_document_mapper;
 mod morning_summary;
 pub mod number_comparison;
 mod occurrence_times;

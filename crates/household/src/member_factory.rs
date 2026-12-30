@@ -15,13 +15,15 @@ pub struct MemberFactory;
 impl MemberFactory {
     /// `None` if the device belongs to the person who invited it.
     pub fn create(waiting: &WaitingJoin) -> Option<Member> {
-        match &waiting.purpose {
-            HouseholdInvitationPurpose::OwnDevice => None,
-            HouseholdInvitationPurpose::NewPerson { name } => Some(Member {
-                member_id: LogIdentifiers::member_id(&waiting.request.public_keys.endpoint),
-                name: name.clone(),
-            }),
-        }
+        let name = match &waiting.purpose {
+            HouseholdInvitationPurpose::OwnDevice => return None,
+            HouseholdInvitationPurpose::NewPerson { name } => name,
+            HouseholdInvitationPurpose::FormerMember(former) => &former.name,
+        };
+        Some(Member {
+            member_id: LogIdentifiers::member_id(&waiting.request.public_keys.endpoint),
+            name: name.clone(),
+        })
     }
 
     /// A device that joins with the recovery sheet always belongs to a new

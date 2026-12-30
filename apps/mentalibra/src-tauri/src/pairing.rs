@@ -9,8 +9,8 @@ use mentalibra_household::{
         DeviceSummary, DisputedRemovalSummary, RemovalDecision, ShareableHouseholdInvitation,
     },
     pairing_interactors::{
-        AcceptOutcome, AgreeOutcome, ConfirmOutcome, FinishOutcome, JoinOutcome, PairingListeners,
-        RemoveOutcome,
+        AcceptOutcome, AgreeOutcome, ConfirmOutcome, FinishOutcome, InviteFormerOutcome,
+        JoinOutcome, PairingListeners, RemoveOutcome,
     },
 };
 use mentalibra_store::save_error::SaveError;
@@ -92,6 +92,17 @@ pub fn invite_person(
     name: String,
 ) -> ShareableHouseholdInvitation {
     interactors.run(&app, |interactors| interactors.pairing.invite_person(&name))
+}
+
+#[tauri::command(async)]
+pub fn invite_former_member(
+    app: AppHandle,
+    interactors: State<'_, SharedInteractors>,
+    member_id: String,
+) -> InviteFormerOutcome {
+    interactors.run(&app, |interactors| {
+        interactors.pairing.invite_former_member(&member_id)
+    })
 }
 
 #[tauri::command(async)]

@@ -3,7 +3,7 @@
 use mentalibra_core::person::CaredForPersonDraft;
 use mentalibra_household::{
     dialog::HouseholdMembersSummary,
-    household_interactors::{AddPersonOutcome, EditPersonOutcome},
+    household_interactors::{AddPersonOutcome, EditPersonOutcome, MergeMembersOutcome},
 };
 use tauri::{AppHandle, State};
 
@@ -15,6 +15,22 @@ pub fn show_household(
     interactors: State<'_, SharedInteractors>,
 ) -> HouseholdMembersSummary {
     interactors.run(&app, |interactors| interactors.household.show_household())
+}
+
+#[tauri::command(async)]
+pub fn merge_members(
+    app: AppHandle,
+    interactors: State<'_, SharedInteractors>,
+    former_member_id: String,
+    member_id: String,
+) -> Result<MergeMembersOutcome, String> {
+    interactors
+        .run(&app, |interactors| {
+            interactors
+                .household
+                .merge_members(&former_member_id, &member_id)
+        })
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command(async)]
