@@ -86,8 +86,10 @@
   }
 
   .month {
-    border-top: 1px solid var(--line);
-    border-left: 1px solid var(--line);
+    margin-top: 0.4rem;
+    padding: 0.4rem;
+    border-radius: var(--radius-card);
+    background: var(--raised);
   }
 
   .month button {
@@ -102,18 +104,17 @@
     margin: 0;
     padding: 2px;
     border: 0;
-    border-right: 1px solid var(--line);
-    border-bottom: 1px solid var(--line);
+    border-top: 1px solid var(--line);
     border-radius: 0;
     color: inherit;
     font-size: 0.7rem;
     font-weight: 400;
     text-align: start;
-    background: var(--raised);
+    background: transparent;
   }
 
-  .month button.other {
-    background: transparent;
+  .month button:nth-child(-n + 7) {
+    border-top: 0;
   }
 
   .month button.other .day {
@@ -140,12 +141,12 @@
     padding: 0 2px;
     line-height: 1.35;
     white-space: nowrap;
-    background: color-mix(in srgb, var(--accent) 18%, transparent);
-    border-radius: 2px;
+    background: color-mix(in srgb, var(--main) 32%, transparent);
+    border-radius: 0.3rem;
   }
 
   .row.busy {
-    background: color-mix(in srgb, var(--text) 10%, transparent);
+    background: color-mix(in srgb, var(--light-1) 38%, transparent);
   }
 
   .more {

@@ -126,6 +126,8 @@
 
   .actions {
     position: absolute;
+    z-index: 1;
+    color: var(--on-sky);
     top: calc(env(safe-area-inset-top) + var(--space));
     right: calc(env(safe-area-inset-right) + var(--space) / 2);
     display: flex;
@@ -144,7 +146,8 @@
     display: flex;
     padding-bottom: env(safe-area-inset-bottom);
     background: var(--raised);
-    border-top: 1px solid var(--line);
+    border-radius: 1.5rem 1.5rem 0 0;
+    box-shadow: 0 -2px 16px rgb(80 40 60 / 10%);
   }
 
   nav button {
@@ -162,11 +165,14 @@
 
   nav button[aria-current] {
     color: var(--accent);
-    font-weight: 600;
+    font-weight: 700;
   }
 
   nav button[aria-current] svg {
     stroke-width: 2.25;
+    padding: 0.15rem 0.9rem;
+    border-radius: 1rem;
+    background: var(--soft);
   }
 
   @media (min-width: 48rem) {
@@ -190,8 +196,7 @@
       flex-direction: column;
       gap: 0.25rem;
       padding: calc(env(safe-area-inset-top) + 2rem) 0.75rem var(--space);
-      border-top: 0;
-      border-right: 1px solid var(--line);
+      border-radius: 0 1.5rem 1.5rem 0;
     }
 
     nav button {
@@ -200,6 +205,14 @@
       gap: 0.75rem;
       padding: 0 0.75rem;
       font-size: 1rem;
+    }
+
+    nav button[aria-current] {
+      background: var(--soft);
+    }
+
+    nav button[aria-current] svg {
+      padding: 0;
     }
   }
 

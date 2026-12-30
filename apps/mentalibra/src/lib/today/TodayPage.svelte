@@ -61,6 +61,14 @@
   };
 
   let today = $state<TodaySummary | null>(null);
+  /** Of the day that is shown, so that it changes at midnight too. */
+  const dateText = $derived(
+    new Intl.DateTimeFormat(locale, {
+      weekday: "long",
+      day: "numeric",
+      month: "long",
+    }).format(today ? new Date(`${today.date}T00:00:00`) : new Date()),
+  );
   /** The routine that is accompanied. */
   let opened = $state.raw<RunSummary | null>(null);
   let failed = $state(false);
@@ -199,8 +207,7 @@
     }}
   />
 {:else}
-  <PageFrame title={t(locale, greetingKey(new Date()))}>
-    <p>{household.household_name}: {household.member_names.join(", ")}</p>
+  <PageFrame title={t(locale, greetingKey(new Date()))} lead={dateText}>
     <UpdateNotice />
     <AutostartOffer />
     <BackupNotice {household} onopen={onbackup} />
@@ -355,16 +362,21 @@
     border-bottom: 1px solid var(--line);
   }
 
+  ul.routines {
+    padding: 0;
+    background: transparent;
+  }
+
   .routines button {
     width: 100%;
+    max-width: none;
     margin: 0.5rem 0 0;
-    padding: 0.75rem;
+    padding: 0.9rem 1.1rem;
     color: inherit;
     text-align: start;
     overflow-wrap: anywhere;
-    background: var(--raised);
-    border: 1px solid var(--line);
-    border-left: 4px solid var(--accent);
+    background: var(--soft);
+    border-radius: var(--radius-card);
   }
 
   .routines span {
