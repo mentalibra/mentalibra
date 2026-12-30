@@ -54,8 +54,10 @@
 //!              { title, goal_time, time_zone, weekdays, steps (JSON),
 //!                members { <id>: true }, persons { <id>: true },
 //!                lead_minutes, holds_back, paused_until, created_at,
-//!                trashed_at }
+//!                trashed_at, symbol }
 //!                The steps are always replaced as a whole
+//!   event_symbol:<event id>
+//!              the name of the picture of a shared event
 //!   run:<routine id>:<day>:<field>
 //!              What happened with a routine on one day.
 //!              step:<id> (JSON: when it began, under which plan),
@@ -224,6 +226,8 @@ pub(crate) const LIST_ITEM: &str = "list_item:";
 /// Starts the key of a task.
 pub(crate) const TASK: &str = "task:";
 /// Starts the key of a routine.
+pub(crate) const EVENT_SYMBOL: &str = "event_symbol:";
+pub(crate) const SYMBOL: &str = "symbol";
 pub(crate) const ROUTINE: &str = "routine:";
 /// Starts the keys of what happened with a routine.
 pub(crate) const RUN: &str = "run:";
@@ -275,6 +279,10 @@ pub(crate) fn event_prefix(event_id: EventId) -> String {
 
 /// Starts the keys of everything about the block, at the root of the family
 /// area.
+pub(crate) fn event_symbol_key(event_id: EventId) -> String {
+    format!("{EVENT_SYMBOL}{event_id}")
+}
+
 pub(crate) fn busy_prefix(busy_id: BusyId) -> String {
     format!("{BUSY}{busy_id}:")
 }

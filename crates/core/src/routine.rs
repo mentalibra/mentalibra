@@ -4,7 +4,10 @@ use std::collections::BTreeSet;
 
 use jiff::civil::{Date, Time, Weekday};
 
-use crate::household::{MemberId, RoutineId, StepId, Timestamp};
+use crate::{
+    household::{MemberId, RoutineId, StepId, Timestamp},
+    week_plan::PlanSymbol,
+};
 
 /// Something that comes back on some weekdays and has a goal, such as children
 /// in bed at eight. When it has to begin is calculated and never stored.
@@ -32,6 +35,8 @@ pub struct Routine {
     pub holds_back: bool,
     /// The last day on which it does not take place.
     pub paused_until: Option<Date>,
+    /// In the plan of the week.
+    pub symbol: Option<PlanSymbol>,
     pub created_at: Timestamp,
     /// Set while the routine is in the trash.
     pub trashed_at: Option<Timestamp>,
@@ -129,6 +134,7 @@ pub(crate) mod test_data {
             lead_minutes: 15,
             holds_back: true,
             paused_until: None,
+            symbol: None,
             created_at: Timestamp { unix_millis: 7 },
             trashed_at: None,
         }

@@ -138,3 +138,5 @@ pub mod wake_interactors;
 pub mod wake_rules;
 mod wake_settings_mapping;
 pub mod wake_signals;
+pub mod week_plan_interactors;
+mod week_plan_mapping;

@@ -6,8 +6,11 @@ import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
+import android.print.PrintAttributes
+import android.print.PrintManager
 import android.provider.Settings
 import android.util.Log
+import android.webkit.WebView
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import java.lang.ref.WeakReference
@@ -40,6 +43,25 @@ class MainActivity : TauriActivity() {
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
     Reminders.open(intent)
+  }
+
+  /**
+   * Opens the print dialog of Android for what the page shows, which can also
+   * save a PDF file. Rust calls it by name on the main thread (see
+   * print_dialog.rs). Returns whether the dialog is there.
+   */
+  fun printPage(page: WebView, title: String): Boolean {
+    val printing = getSystemService(PRINT_SERVICE) as? PrintManager ?: return false
+    val paper = PrintAttributes.Builder()
+      .setMediaSize(PrintAttributes.MediaSize.ISO_A4.asLandscape())
+      .build()
+    return try {
+      printing.print(title, page.createPrintDocumentAdapter(title), paper)
+      true
+    } catch (error: RuntimeException) {
+      Log.w("Mentalibra", "Android does not open the print dialog", error)
+      false
+    }
   }
 
   private fun ask(answer: CountDownLatch) {

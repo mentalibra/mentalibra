@@ -30,6 +30,7 @@ mod household;
 mod interactors;
 mod lists;
 mod pairing;
+mod print_dialog;
 mod private;
 mod recovery;
 mod reminder_system;
@@ -49,6 +50,7 @@ mod updates;
 mod vault;
 mod wake;
 mod wake_system;
+mod week_plan;
 
 /// Basic information for the UI.
 #[derive(Debug, Serialize)]
@@ -200,6 +202,9 @@ pub fn run() {
             routines::edit_routine,
             routines::delete_routine,
             routines::restore_routine,
+            week_plan::show_week_plan,
+            week_plan::choose_symbol,
+            week_plan::print_week_plan,
             runs::show_run,
             runs::start_step,
             runs::undo_step,

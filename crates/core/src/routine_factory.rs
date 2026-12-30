@@ -24,6 +24,7 @@ impl RoutineFactory {
             lead_minutes: draft.lead_minutes,
             holds_back: draft.holds_back,
             paused_until: draft.paused_until,
+            symbol: None,
             created_at: local_time.now,
             trashed_at: None,
         }
@@ -48,6 +49,7 @@ mod tests {
             time_zone: "Europe/Lisbon".into(),
             created_at: local_time.now,
             paused_until: Some(date(2027, 1, 3)),
+            symbol: None,
             ..evening()
         };
         let draft = RoutineDraft::from(&expected);

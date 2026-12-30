@@ -1,5 +1,7 @@
 //! The events this device can see.
 
+use std::collections::BTreeMap;
+
 use mentalibra_core::{
     busy_block_document_mapper::BusyBlockDocumentMapper,
     busy_block_factory::BusyBlockFactory,
@@ -9,9 +11,11 @@ use mentalibra_core::{
     event_entries::EventEntries,
     event_placement::EventPlacement,
     event_rules::EventRules,
+    event_symbol_document_mapper::EventSymbolDocumentMapper,
     household::{EventId, MemberId},
     series_update::SeriesUpdate,
     visibility::Visibility,
+    week_plan::PlanSymbol,
 };
 use mentalibra_store::{keys::KeyedArea, save_error::SaveError};
 use serde::Serialize;
@@ -220,6 +224,35 @@ impl HouseholdEvents {
     /// If the household is locked.
     pub fn list(&self) -> Vec<EventEntry> {
         Self::list_from(&AreaSelection::list(self.session.read_open_household()))
+    }
+
+    /// The pictures of shared events.
+    ///
+    /// # Panics
+    /// If the household is locked.
+    pub fn list_symbols(&self) -> BTreeMap<EventId, PlanSymbol> {
+        let family = self.session.read_open_household().into_family_area();
+        EventSymbolDocumentMapper::list(&family.document)
+    }
+
+    /// Gives a shared event another picture, or none. Also one of a calendar
+    /// somebody has subscribed to: the picture stays in the household.
+    pub fn set_symbol(
+        &self,
+        event_id: EventId,
+        symbol: Option<&PlanSymbol>,
+    ) -> Result<ChangeEventOutcome, SaveError> {
+        let is_saved = self.area_changes.save_and_commit(|open| {
+            let mut family = open.into_family_area();
+            EventDocumentMapper::find(&family.document, event_id, Visibility::Shared)?;
+            family.document = EventSymbolDocumentMapper::write(family.document, event_id, symbol);
+            Some(family)
+        })?;
+        Ok(if is_saved {
+            ChangeEventOutcome::Saved
+        } else {
+            ChangeEventOutcome::Missing
+        })
     }
 
     /// Every event of these areas once.
