@@ -228,7 +228,7 @@ export const messages = {
     deleteChosen: "Delete",
     eventDayDeleted: "“{title}” does not take place on {day}.",
     seriesDeleted:
-      "“{title}” is in the trash with all of its days. To only end it, bring it back and enter a last day.",
+      "“{title}” is in the trash with all of its days. To only end it, bring it back and choose “This and all following”.",
     wholeDay: "all day",
     busyOnlyMark: "others see “{reason}”",
     busyShort: "busy",
@@ -1327,7 +1327,7 @@ export const messages = {
     deleteChosen: "Löschen",
     eventDayDeleted: "„{title}“ fällt am {day} aus.",
     seriesDeleted:
-      "„{title}“ liegt mit allen Tagen im Papierkorb. Soll er nur enden, hole ihn zurück und trage einen letzten Tag ein.",
+      "„{title}“ liegt mit allen Tagen im Papierkorb. Soll er nur enden, hole ihn zurück und wähle „Dieser und alle folgenden“.",
     wholeDay: "ganztägig",
     busyOnlyMark: "andere sehen „{reason}“",
     busyShort: "belegt",
