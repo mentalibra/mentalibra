@@ -7,7 +7,7 @@ use jiff::{
 
 use crate::{
     follow_up::{FollowUp, FollowUpKind, PrivateFollowUps},
-    household::{MemberId, Timestamp},
+    household::MemberId,
     local_time::LocalTime,
     membership::Membership,
     planned_reminders::to_timestamp,
@@ -93,12 +93,14 @@ fn list_steps(
     Some(steps.collect())
 }
 
-/// The clock of the other device may be ahead. That must not silence this one
-/// for years.
+/// The clock of the other device may be ahead, but by no more than a day. A
+/// later time does not count: it would be new every day and silence this
+/// device for years.
 fn find_day(refusal: &Refusal, local_time: &LocalTime) -> Option<Date> {
-    let at = Timestamp::min(refusal.at, local_time.now);
-    let at = TimeZoneConversion::to_datetime(at, &local_time.time_zone);
-    Some(at.ok()?.date())
+    let at = TimeZoneConversion::to_datetime(refusal.at, &local_time.time_zone);
+    let day = at.ok()?.date();
+    let tomorrow = local_time.today.tomorrow().ok()?;
+    (day <= tomorrow).then_some(day)
 }
 
 /// Whom I agreed on. Whoever stands in for me has agreed on nothing.
@@ -128,7 +130,7 @@ mod tests {
     use super::*;
     use crate::{
         follow_up::{ReliefAgreement, TaskPause},
-        household::DoingId,
+        household::{DoingId, Timestamp},
         reminder::test_data::{ME, PARTNER, clock, local, moment, task},
         responsibility::test_data::{owners, shoes},
         task::Substitute,
@@ -304,9 +306,11 @@ mod tests {
         };
         let refused = moment(date(2027, 1, 7), 23, 30);
         assert_eq!(after(refused, 8), (RemindAgain, january(10)));
-        // The clock of the other device is years ahead.
-        let later = moment(date(2040, 1, 1), 0, 0);
-        assert_eq!(after(later, 8), (RemindAgain, january(11)));
+        // The clock of the other device is a little ahead, or by years.
+        let ahead = moment(date(2027, 1, 9), 0, 30);
+        assert_eq!(after(ahead, 8), (RemindAgain, january(12)));
+        let later = moment(date(2027, 1, 10), 0, 30);
+        assert_eq!(after(later, 8), (RemindAgain, january(8)));
     }
 
     #[test]
