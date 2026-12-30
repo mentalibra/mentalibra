@@ -27,11 +27,15 @@ Until now, giving a task to somebody else put it on their list at once. That is 
 **Notes with links**
 
 - **A task carries what is known already**, up to 4,000 characters.
-- **Links open in the browser, never in the app.** Only `http` and `https` are links. The page first shows the host and the whole address, because the text around a link can pretend anything. The plugin that opens them accepts nothing else either.
+- **Links open outside the app**, in the browser or, as anywhere on a phone, in the app that belongs to the address. Only `http` and `https` are links. The page first shows the host and the whole address, because the text around a link can pretend anything. The plugin that opens them accepts nothing else either.
 
 ## Consequences
 
 - A household with an offer needs the current app on every device.
 - A new task for somebody else is open until they agree, and the page of today says so.
+- Whoever said yes has the task, also if the offer was taken back on another device at the same time. If the task went to somebody else or to nobody at that time, one of both decisions counts, on every device the same.
+- Taking back an offer closes every offer for the task that this device knows, also one that was written at the same time.
+- Every device of a member can write an offer or an answer in the name of another one, like everything else in the family area. Only the device log is protected against that.
+- An offer for a single occurrence of a task that was never offered before can count again if the task meanwhile went to somebody and back.
 - A refusal is not announced. Whoever asked sees it on the page of today.
 - `tauri-plugin-opener` is a new dependency on both platforms.

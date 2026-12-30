@@ -9,7 +9,7 @@ Tasks that nobody gets round to are the moment when one parent begins to check u
 
 ## Decision
 
-**Three steps, each after the period of the responsibility (3 days without one)**
+**Three steps, each after the period of the responsibility (3 days unless somebody changes it). Tasks without a responsibility are not asked about**
 
 1. Whoever does the task is **reminded once more**.
 2. They are asked whether **somebody should relieve them**. The question stays on their page of today until they answer.
@@ -34,5 +34,8 @@ Tasks that nobody gets round to are the moment when one parent begins to check u
 
 - A device without the background area neither puts off nor asks anybody. The page says so.
 - Whoever chooses a person while many tasks are long overdue sends one question for each of them.
+- If two own devices have not reached each other for days and different persons were chosen there, both can be asked. The same goes for a task that was put off or done on a device out of reach.
+- The refusal of a device whose clock is more than a day ahead does not count as a new beginning.
+- The person I chose stays chosen if they come back under a new identifier (ADR 0024).
 - "Later" and the chosen person are not part of a backup. After a restore they have to be chosen again.
 - An offer from the third step looks like one the person has written. That is what they agreed to when they chose somebody.
