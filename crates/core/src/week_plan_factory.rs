@@ -196,10 +196,10 @@ fn place_event(
 }
 
 /// In the usual week also while it is paused.
-/// A single day that was changed keeps the picture of its series until it gets
-/// one of its own.
+/// A single day that was changed, or what goes on from a day on, keeps the
+/// picture of its series until it gets one of its own.
 fn find_symbol(event: &Event, symbols: &BTreeMap<EventId, PlanSymbol>) -> Option<PlanSymbol> {
-    let of_series = || symbols.get(&event.series?.event_id);
+    let of_series = || symbols.get(&event.series.or(event.continues)?.event_id);
     symbols.get(&event.event_id).or_else(of_series).cloned()
 }
 
@@ -617,14 +617,16 @@ mod tests {
     }
 
     #[test]
-    fn a_changed_day_has_the_picture_of_its_series() {
-        let find = |own: Option<&str>, of_series: Option<&str>| {
+    fn what_belongs_to_a_series_has_its_picture() {
+        let series_id = EventId::from_bytes([99; 16]);
+        let link = Some(SeriesLink {
+            event_id: series_id,
+            day: MONDAY,
+        });
+        let find_in = |series, continues, own: Option<&str>, of_series: Option<&str>| {
             let mut entry = event("Music", hour_from(MONDAY, clock(15, 0)));
-            let series_id = EventId::from_bytes([99; 16]);
-            entry.event.series = Some(SeriesLink {
-                event_id: series_id,
-                day: MONDAY,
-            });
+            entry.event.series = series;
+            entry.event.continues = continues;
             let symbols = [(entry.event.event_id, own), (series_id, of_series)].into_iter();
             let symbols = symbols.filter_map(|(id, name)| Some((id, PlanSymbol(name?.into()))));
             let sources = WeekPlanSources {
@@ -634,9 +636,12 @@ mod tests {
             let monday = create(&week_of(MONDAY), sources).remove(0);
             monday.afternoon[0].symbol.clone().map(|symbol| symbol.0)
         };
-        assert_eq!(find(None, Some("music")).as_deref(), Some("music"));
-        assert_eq!(find(Some("gift"), Some("music")).as_deref(), Some("gift"));
-        assert_eq!(find(None, None), None);
+        for (series, continues) in [(link, None), (None, link)] {
+            let find = |own, of_series| find_in(series, continues, own, of_series);
+            assert_eq!(find(None, Some("music")).as_deref(), Some("music"));
+            assert_eq!(find(Some("gift"), Some("music")).as_deref(), Some("gift"));
+            assert_eq!(find(None, None), None);
+        }
     }
 
     #[test]
