@@ -5,10 +5,10 @@ use std::num::NonZeroU16;
 use jiff::{Span, civil::Date};
 
 use crate::{
-    event::{EventRecurrence, EventRule, EventTime},
-    event_draft::{EventProblem, EventRhythmDraft},
+    event::{Event, EventRecurrence, EventRule, EventTime},
+    event_draft::{EventDraft, EventEdit, EventProblem, EventRhythmDraft},
     recurrence_schedule::RecurrenceSchedule,
-    task::Recurrence,
+    task::{Recurrence, Rhythm},
 };
 
 /// Creates the first time and the recurrence from a checked draft.
@@ -44,6 +44,41 @@ impl EventScheduleFactory {
             last_date: *last_date,
         };
         Ok((time, Some(recurrence)))
+    }
+
+    /// The same after an edit. While neither the first day nor the rhythm
+    /// changes, it is still counted from the same day: what comes back on
+    /// every 31st also does after February.
+    pub fn change(
+        event: &Event,
+        EventEdit { before, after }: &EventEdit,
+    ) -> Result<(EventTime, Option<EventRecurrence>), EventProblem> {
+        let (time, recurrence) = Self::create(&after.time, after.rhythm.as_ref())?;
+        let rhythm_in =
+            |draft: &EventDraft| draft.rhythm.as_ref().map(|draft| draft.rhythm.clone());
+        let is_same = start_of(&before.time) == start_of(&after.time)
+            && rhythm_in(before) == rhythm_in(after);
+        let old = event.recurrence.as_ref().filter(|_| is_same);
+        let recurrence = recurrence.map(|EventRecurrence { rule, last_date }| EventRecurrence {
+            rule: old.map_or(rule, |old| old.rule.clone()),
+            last_date,
+        });
+        Ok((time, recurrence))
+    }
+
+    /// When it takes place if it begins on this day, one of its own, instead
+    /// of earlier. Only what depends on the day of the month is still counted
+    /// from where it was, and only if a shorter month moved this day.
+    pub fn begin_on(recurrence: &EventRecurrence, day: Date) -> EventRecurrence {
+        let mut recurrence = recurrence.clone();
+        if let EventRule::Rhythm(rhythm) = &mut recurrence.rule {
+            let is_moved = matches!(rhythm.rhythm, Rhythm::Months | Rhythm::Years)
+                && rhythm.start.day() != day.day();
+            if !is_moved {
+                rhythm.start = day;
+            }
+        }
+        recurrence
     }
 }
 
@@ -138,5 +173,74 @@ mod tests {
             let problem = Err(EventProblem::DateOutOfRange);
             assert_eq!(create(time, thursdays(None)), problem);
         }
+    }
+
+    fn rhythm_from(start: Date, rhythm: Rhythm) -> EventRecurrence {
+        EventRecurrence {
+            rule: EventRule::Rhythm(Recurrence {
+                start,
+                every: NonZeroU16::MIN,
+                rhythm,
+            }),
+            last_date: None,
+        }
+    }
+
+    #[test]
+    fn only_a_day_that_a_short_month_moved_is_counted_from_before() {
+        let [last, february, leap] = [date(2027, 1, 31), date(2027, 2, 28), date(2028, 2, 29)];
+        for (rhythm, start, day, expected) in [
+            (Rhythm::Months, last, february, last),
+            (Rhythm::Years, leap, date(2029, 2, 28), leap),
+            (Rhythm::Months, last, date(2027, 3, 31), date(2027, 3, 31)),
+            (Rhythm::Days, last, february, february),
+        ] {
+            let begun = EventScheduleFactory::begin_on(&rhythm_from(start, rhythm.clone()), day);
+            assert_eq!(begun, rhythm_from(expected, rhythm));
+        }
+    }
+
+    #[test]
+    fn an_edit_counts_anew_only_with_another_first_day_or_rhythm() {
+        let [last, february] = [date(2027, 1, 31), date(2027, 2, 28)];
+        let event = Event {
+            time: afternoon(february),
+            recurrence: Some(rhythm_from(last, Rhythm::Months)),
+            ..full_event()
+        };
+        let draft = |day, every| EventDraft {
+            title: String::new(),
+            place: None,
+            time: afternoon(day),
+            rhythm: Some(EventRhythmDraft {
+                rhythm: RhythmDraft {
+                    every,
+                    rhythm: Rhythm::Months,
+                },
+                last_date: None,
+            }),
+            person_ids: [].into(),
+            visibility: crate::event_draft::EventVisibility::Shared,
+            busy_reason: crate::event::BusyReason::BusyOnly,
+        };
+        let before = draft(february, 1);
+        let start_after = |after: &EventDraft| {
+            let edit = EventEdit {
+                before: before.clone(),
+                after: after.clone(),
+            };
+            let (time, recurrence) = EventScheduleFactory::change(&event, &edit).unwrap();
+            assert_eq!(time, after.time);
+            match recurrence.unwrap().rule {
+                EventRule::Rhythm(rhythm) => rhythm.start,
+                EventRule::Imported(_) => unreachable!(),
+            }
+        };
+        let mut longer = before.clone();
+        longer.time = whole_days(february, date(2027, 3, 1));
+        assert_eq!(start_after(&longer), last);
+        assert_eq!(start_after(&draft(february, 2)), february);
+        let first = date(2027, 3, 1);
+        assert_eq!(start_after(&draft(first, 1)), first);
     }
 }

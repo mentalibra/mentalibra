@@ -194,6 +194,8 @@ export const messages = {
     eventTimeZone: "These are the times in {place}.",
     eventLastDate: "Last day (optional)",
     eventLastDateBeforeStart: "The last day is before the first one.",
+    eventSeriesGoesOn:
+      "The series goes on in another way later. The last day has to be before that.",
     eventTooLongToRepeat: "An event that repeats can last 31 days at most.",
     eventVisibility: "What do the others see?",
     eventShared: "Everything",
@@ -214,9 +216,15 @@ export const messages = {
     scopeOfEdit: "What do you want to change?",
     scopeOfDelete: "What do you want to delete?",
     scopeOnlyThis: "Only this event",
-    scopeOnlyThisHint: "{day}",
+    scopeFromHereOn: "This and all following",
     scopeAll: "The whole series",
-    scopeAllHint: "All of its days, also past ones",
+    scopeFrom: "from {day}",
+    scopeFromUntil: "from {day} until {last}",
+    eventRestChanges:
+      "What you change here counts from this day on. Who can see it can be changed afterwards, for the whole series.",
+    eventChangedDaysStay:
+      "Days that were changed on their own stay as they are.",
+    eventRestDeleted: "“{title}” does not take place any more from {day} on.",
     deleteChosen: "Delete",
     eventDayDeleted: "“{title}” does not take place on {day}.",
     seriesDeleted:
@@ -1285,6 +1293,8 @@ export const messages = {
     eventTimeZone: "Das sind die Uhrzeiten in {place}.",
     eventLastDate: "Letzter Tag (freiwillig)",
     eventLastDateBeforeStart: "Der letzte Tag liegt vor dem ersten.",
+    eventSeriesGoesOn:
+      "Die Reihe geht später anders weiter. Der letzte Tag muss davor liegen.",
     eventTooLongToRepeat:
       "Ein Termin, der sich wiederholt, darf höchstens 31 Tage dauern.",
     eventVisibility: "Was sehen die anderen?",
@@ -1306,9 +1316,14 @@ export const messages = {
     scopeOfEdit: "Was möchtest du ändern?",
     scopeOfDelete: "Was möchtest du löschen?",
     scopeOnlyThis: "Nur dieser Termin",
-    scopeOnlyThisHint: "{day}",
+    scopeFromHereOn: "Dieser und alle folgenden",
     scopeAll: "Die ganze Reihe",
-    scopeAllHint: "Alle Tage, auch vergangene",
+    scopeFrom: "ab {day}",
+    scopeFromUntil: "{day} bis {last}",
+    eventRestChanges:
+      "Was du hier änderst, gilt ab diesem Tag. Wer den Termin sieht, kannst du danach für die ganze Reihe ändern.",
+    eventChangedDaysStay: "Einzeln geänderte Tage bleiben, wie sie sind.",
+    eventRestDeleted: "„{title}“ findet ab {day} nicht mehr statt.",
     deleteChosen: "Löschen",
     eventDayDeleted: "„{title}“ fällt am {day} aus.",
     seriesDeleted:

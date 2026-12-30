@@ -251,6 +251,7 @@ mod tests {
                 recurrence: None,
                 excluded_days: BTreeSet::new(),
                 series: None,
+                continues: None,
                 person_ids: BTreeSet::from([member(3), member(8)]),
                 busy_id: None,
                 busy_reason: BusyReason::BusyOnly,

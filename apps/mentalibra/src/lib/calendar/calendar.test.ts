@@ -5,7 +5,10 @@ import {
   dayKeyOf,
   dayToBegin,
   draftOfDay,
+  draftOfRest,
   hasSingleDays,
+  scopeDays,
+  scopesOf,
   hoursText,
   hoursThere,
   moveEnd,
@@ -20,6 +23,7 @@ import {
   type CalendarDay,
   type CalendarRow,
   type EventInput,
+  type EventScope,
   type EventSummary,
   type EventTime,
 } from "./calendar";
@@ -234,6 +238,32 @@ describe("single days of an event that repeats", () => {
       last_day: "2027-03-31",
     };
     expect(startOf(wholeDay)).toBe("2027-03-30");
+  });
+
+  it("offers what follows only after the first day", () => {
+    expect(draftOfRest(event)).toEqual({ ...draft, time });
+    expect(scopesOf(event)).toEqual(["OnlyThis", "FromHereOn", "All"]);
+    const first = { ...event, time: draft.time };
+    expect(scopesOf(first)).toEqual(["OnlyThis", "All"]);
+  });
+
+  it("says which days a change is about", () => {
+    const ending = {
+      ...event,
+      draft: {
+        ...draft,
+        rhythm: draft.rhythm && { ...draft.rhythm, last_date: "2027-04-27" },
+      },
+    };
+    const days = (scope: EventScope, of: EventSummary) =>
+      scopeDays("de", scope, of);
+    expect(days("All", ending)).toBe("23.03.2027 bis 27.04.2027");
+    expect(days("All", event)).toBe("ab 23.03.2027");
+    expect(days("OnlyThis", ending)).toBe("Dienstag, 30. März 2027");
+    expect(days("FromHereOn", event)).toBe("ab Dienstag, 30. März 2027");
+    expect(days("FromHereOn", ending)).toBe(
+      "Dienstag, 30. März 2027 bis Dienstag, 27. April 2027",
+    );
   });
 
   it("can only be changed if this app knows them", () => {

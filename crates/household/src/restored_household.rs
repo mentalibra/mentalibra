@@ -148,6 +148,7 @@ mod tests {
                 recurrence: None,
                 excluded_days: [].into(),
                 series: None,
+                continues: None,
                 person_ids: [].into(),
                 busy_id: None,
                 busy_reason: BusyReason::BusyOnly,

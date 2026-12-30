@@ -47,12 +47,14 @@ impl BusyBlockDocumentMapper {
     pub fn list(area: &AreaDocument) -> Vec<BusyBlock> {
         EntryFields::list_ids(&area.document, schema::BUSY)
             .iter()
-            .filter_map(|id| {
-                let busy_id = BusyId::parse(id)?;
-                let fields = EntryFields::read(&area.document, &schema::busy_prefix(busy_id));
-                decode(busy_id, &fields, read_label(area, busy_id))
-            })
+            .filter_map(|id| Self::find(area, BusyId::parse(id)?))
             .collect()
+    }
+
+    /// `None` if it does not say who is busy and when.
+    pub fn find(area: &AreaDocument, busy_id: BusyId) -> Option<BusyBlock> {
+        let fields = EntryFields::read(&area.document, &schema::busy_prefix(busy_id));
+        decode(busy_id, &fields, read_label(area, busy_id))
     }
 
     /// Also if there is none.

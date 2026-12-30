@@ -34,7 +34,10 @@
 //!              title, place, time, trashed_at, excluded:<day> (each as
 //!              { "value": ... } in JSON), created_at, person:<id>,
 //!              series: the day of another event this one takes the place
-//!              of (JSON)
+//!              of (JSON), continues: the first series and the day from which
+//!              on this event goes on for it (JSON)
+//!              Only at the first series, for all that continue it:
+//!              split:<day>, and also excluded:<day>
 //!              In the private area also busy_id, former_busy:<id>,
 //!              moved_from, moved_to: the created_at in the family area
 //!              From another calendar: server_version (JSON), what that one
@@ -176,6 +179,10 @@ pub(crate) const BUSY_REASON: &str = "busy_reason";
 pub(crate) const LABEL: &str = "label";
 /// Starts the field of a day on which an event does not take place.
 pub(crate) const EXCLUDED: &str = "excluded:";
+/// Starts the field of a day from which on a series goes on in another way.
+pub(crate) const SPLIT: &str = "split:";
+/// The series that an event goes on for, and from which day on.
+pub(crate) const CONTINUES: &str = "continues";
 /// The day of a series that an event takes the place of.
 pub(crate) const SERIES: &str = "series";
 /// Starts the field of a block that an event does not have any more.

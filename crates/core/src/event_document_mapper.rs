@@ -9,7 +9,9 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use crate::{
     area_schema as schema,
     busy_reason_codec::BusyReasonCodec,
+    day_marks::DayMarks,
     document_fields::values,
+    edited_value::{edit, edited_in},
     entry_fields::{EntryFields, Fields},
     event::{BusyReason, Event, EventContent, EventRecurrence, EventSource, EventTime, SeriesLink},
     event_draft::{EventEntry, EventVisibility},
@@ -25,12 +27,6 @@ pub struct EventDocumentMapper;
 /// What the private area says about who knows of the event.
 const BUSY_ONLY: &str = "busy_only";
 const PRIVATE: &str = "private";
-
-/// A value somebody typed. A newer app also notes here what it was based on.
-#[derive(Serialize, Deserialize)]
-struct EditedValue<T> {
-    value: T,
-}
 
 /// What another calendar says about the event. One value, so that two devices
 /// that read different versions never mix them.
@@ -69,12 +65,9 @@ impl EventDocumentMapper {
         let stored = EntryFields::read(&area.document, &prefix);
         let mut changes = find_changes(&stored, entry);
         if entry.event.source == EventSource::Mentalibra {
-            let days = stored_excluded_days(&area, entry.event.event_id, &stored);
-            for day in days.symmetric_difference(&entry.event.excluded_days) {
-                let is_excluded = entry.event.excluded_days.contains(day);
-                let field = format!("{}{day}", schema::EXCLUDED);
-                changes.push((field, Some(edit(&is_excluded))));
-            }
+            let days = DayMarks::read(&area, entry.event.event_id, schema::EXCLUDED);
+            let wanted = &entry.event.excluded_days;
+            changes.extend(DayMarks::find_changes(schema::EXCLUDED, &days, wanted));
         }
         if stored_visibility(&area, entry.event.event_id) != Some(entry.visibility) {
             let visibility = match entry.visibility {
@@ -134,7 +127,7 @@ impl EventDocumentMapper {
             entry.event.busy_reason = stored_reason(area, event_id);
         }
         if entry.event.source == EventSource::Mentalibra {
-            entry.event.excluded_days = stored_excluded_days(area, event_id, &fields);
+            entry.event.excluded_days = DayMarks::read(area, event_id, schema::EXCLUDED);
         }
         Some(entry)
     }
@@ -173,22 +166,6 @@ fn stored_reason(area: &AreaDocument, event_id: EventId) -> BusyReason {
         .unwrap_or(BusyReason::BusyOnly)
 }
 
-/// Also those that one device brought back while another one excluded them:
-/// that one may have put an event of its own there.
-fn stored_excluded_days(area: &AreaDocument, event_id: EventId, fields: &Fields) -> BTreeSet<Date> {
-    let prefix = schema::event_prefix(event_id);
-    let is_excluded = |field: &String| {
-        values(&area.document, &ROOT, &format!("{prefix}{field}"))
-            .any(|(value, _)| edited_in(value.as_str().unwrap_or_default()) == Some(true))
-    };
-    let days = fields
-        .keys()
-        .filter(|field| field.starts_with(schema::EXCLUDED));
-    days.filter(|field| is_excluded(field))
-        .filter_map(|field| field[schema::EXCLUDED.len()..].parse().ok())
-        .collect()
-}
-
 fn decode(fields: &Fields, event_id: EventId, visibility: EventVisibility) -> Option<EventEntry> {
     let stored = fields.get(schema::SERVER_VERSION);
     if let Some((source, content)) = stored.and_then(decode_server_version) {
@@ -203,6 +180,7 @@ fn decode(fields: &Fields, event_id: EventId, visibility: EventVisibility) -> Op
                 recurrence: content.recurrence,
                 excluded_days: content.excluded_days,
                 series: None,
+                continues: None,
                 person_ids: persons_in(fields),
                 busy_id: None,
                 busy_reason: BusyReason::BusyOnly,
@@ -224,7 +202,8 @@ fn decode(fields: &Fields, event_id: EventId, visibility: EventVisibility) -> Op
             recurrence,
             // Read with those of other devices.
             excluded_days: BTreeSet::new(),
-            series: series_in(fields),
+            series: link_in(fields, schema::SERIES),
+            continues: link_in(fields, schema::CONTINUES),
             person_ids: persons_in(fields),
             busy_id,
             busy_reason: BusyReason::BusyOnly,
@@ -289,12 +268,18 @@ fn find_edits(stored: &Fields, event: &Event) -> Vec<(String, Option<ScalarValue
         let at = event.trashed_at.map(|at| at.unix_millis);
         set(schema::TRASHED_AT.into(), edit(&at));
     }
-    if series_in(stored) != event.series {
-        let series = event.series.map(|SeriesLink { event_id, day }| {
-            let event_id = event_id.to_string();
-            to_json(&StoredSeriesLink { event_id, day }).into()
-        });
-        changes.push((schema::SERIES.into(), series));
+    let links = [
+        (schema::SERIES, event.series),
+        (schema::CONTINUES, event.continues),
+    ];
+    for (field, link) in links {
+        if link_in(stored, field) != link {
+            let link = link.map(|SeriesLink { event_id, day }| {
+                let event_id = event_id.to_string();
+                to_json(&StoredSeriesLink { event_id, day }).into()
+            });
+            changes.push((field.into(), link));
+        }
     }
     changes
 }
@@ -334,10 +319,6 @@ fn decode_server_version(stored: &ScalarValue) -> Option<(EventSource, EventCont
     Some((source, content))
 }
 
-fn edit(value: &impl Serialize) -> ScalarValue {
-    to_json(&EditedValue { value }).into()
-}
-
 fn text<'a>(fields: &'a Fields, field: &str) -> Option<&'a str> {
     match fields.get(field)? {
         ScalarValue::Str(text) => Some(text),
@@ -349,17 +330,12 @@ fn edited<T: DeserializeOwned>(fields: &Fields, field: &str) -> Option<T> {
     edited_in(text(fields, field)?)
 }
 
-fn edited_in<T: DeserializeOwned>(text: &str) -> Option<T> {
-    let EditedValue { value } = from_json(text)?;
-    Some(value)
-}
-
 fn time_in(fields: &Fields) -> Option<(EventTime, Option<EventRecurrence>)> {
     EventTimeCodec::decode(&edited::<String>(fields, schema::TIME)?)
 }
 
-fn series_in(fields: &Fields) -> Option<SeriesLink> {
-    let StoredSeriesLink { event_id, day } = from_json(text(fields, schema::SERIES)?)?;
+fn link_in(fields: &Fields, field: &str) -> Option<SeriesLink> {
+    let StoredSeriesLink { event_id, day } = from_json(text(fields, field)?)?;
     let event_id = EventId::parse(&event_id)?;
     Some(SeriesLink { event_id, day })
 }
@@ -462,6 +438,7 @@ mod tests {
         let event = Event {
             source: EventSource::Feed(FEED_ID),
             series: None,
+            continues: None,
             busy_id: None,
             ..full_event()
         };
