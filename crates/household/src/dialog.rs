@@ -8,6 +8,8 @@ use mentalibra_core::{
     list::{ListKind, Urgency},
     list_draft::ListProblem,
     reminder::{NotificationAccess, ReminderPreferences, ReminderProblem},
+    responsibility::OwnerPart,
+    responsibility_draft::ResponsibilityProblem,
     routine_draft::RoutineProblem,
     run::{RunState, RunStepState},
     task_draft::AssignmentScope,
@@ -70,6 +72,8 @@ pub struct PersonName {
 pub struct TaskInput {
     pub title: String,
     pub visibility: Visibility,
+    /// Then whoever does what belongs to it takes care of the task.
+    pub responsibility_id: Option<String>,
     pub assignee: Option<String>,
     pub person_ids: Vec<String>,
     pub due: Option<DueInput>,
@@ -376,6 +380,8 @@ pub struct TodaySummary {
     pub date: Date,
     /// Mine that are running or about to begin.
     pub routines: Vec<RunSummary>,
+    /// Responsibilities somebody asks me about, or answered me about.
+    pub offers: Vec<ResponsibilityRow>,
     pub events: Vec<CalendarRow>,
     /// Mine.
     pub due_today: Vec<TaskRow>,
@@ -1005,4 +1011,210 @@ pub enum ChooseSymbolOutcome {
     Saved,
     /// It is gone or private by now.
     Missing,
+}
+
+/// Whom a part of a responsibility is to belong to.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value")]
+pub enum PartOwnerInput {
+    /// Hexadecimal.
+    Member(String),
+    Mentalibra,
+    Nobody,
+}
+
+/// Whom a part of a responsibility belongs to, as the page names them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", content = "value")]
+pub enum PartOwnerName {
+    Me,
+    Other(String),
+    Mentalibra,
+    Nobody,
+}
+
+/// A responsibility as it was typed, with the identifiers the page was given.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResponsibilityInput {
+    pub title: String,
+    /// Whom it is for.
+    pub person_ids: Vec<String>,
+    /// Counts only for a new one. After that it is handed over.
+    pub remembering: PartOwnerInput,
+    /// Counts only for a new one. After that it is handed over.
+    pub doing: PartOwnerInput,
+    pub knowledge: String,
+    pub follow_up_days: u16,
+}
+
+/// What was changed about a responsibility on its form.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ResponsibilityEditInput {
+    /// Hexadecimal.
+    pub responsibility_id: String,
+    /// As the form showed it.
+    pub before: ResponsibilityInput,
+    pub after: ResponsibilityInput,
+}
+
+/// Which responsibilities the page shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ResponsibilityFilter {
+    Active,
+    /// Deleted ones, the latest first.
+    Trash,
+}
+
+/// What the responsibilities of a group have in common.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", content = "value")]
+pub enum ResponsibilityGroupKind {
+    Remembers(PartOwnerName),
+    Does(PartOwnerName),
+    /// Nobody took on at least one part.
+    Open,
+    Trash,
+}
+
+/// Responsibilities the page shows together. One can be in several groups.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ResponsibilityGroup {
+    pub kind: ResponsibilityGroupKind,
+    pub rows: Vec<ResponsibilityRow>,
+}
+
+/// A responsibility among others.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ResponsibilityRow {
+    /// Hexadecimal.
+    pub responsibility_id: String,
+    pub title: String,
+    pub remembering: PartOwnerName,
+    pub doing: PartOwnerName,
+    /// Whom it is for.
+    pub person_names: Vec<String>,
+    pub open_task_count: usize,
+    /// Two devices assigned it at the same time. One of them counts.
+    pub has_conflict: bool,
+    /// Only if I am part of it.
+    pub offer: Option<OfferSummary>,
+    /// I offered something at the same time as somebody else. Theirs is
+    /// answered first.
+    pub has_later_offer: bool,
+}
+
+/// Who has to answer an offer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum OfferKind {
+    /// Somebody would like me to take over.
+    OfferedToMe,
+    /// Somebody would like to take over from me.
+    AskedOfMe,
+    WaitingForOther,
+}
+
+/// An offer as I see it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct OfferSummary {
+    /// Hexadecimal. The page hands it back.
+    pub offer_id: String,
+    pub kind: OfferKind,
+    pub parts: Vec<OwnerPart>,
+    /// Missing if they do not belong to the household any more.
+    pub other_name: Option<String>,
+    pub note: String,
+    /// What they said to it. Only if they would rather not.
+    pub refusal: Option<String>,
+}
+
+/// The responsibilities that match a filter, and what a new one needs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ResponsibilitiesSummary {
+    pub filter: ResponsibilityFilter,
+    pub groups: Vec<ResponsibilityGroup>,
+    /// Those with an offer that needs me.
+    pub offers: Vec<ResponsibilityRow>,
+    pub persons: Vec<PersonName>,
+    /// Hexadecimal. Other members who can be asked.
+    pub askable_ids: Vec<String>,
+    /// There was never one. From then on, older apps cannot take part.
+    pub is_first: bool,
+}
+
+/// Parts of a responsibility, and to whom I can give them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct HandOverChoice {
+    pub parts: Vec<OwnerPart>,
+    pub to: PartOwnerInput,
+    pub to_name: PartOwnerName,
+    /// Whoever is asked first. Missing if it happens at once.
+    pub asked_name: Option<String>,
+}
+
+/// Everything about one responsibility.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ResponsibilityDetails {
+    pub row: ResponsibilityRow,
+    /// What the form begins with to edit it.
+    pub draft: ResponsibilityInput,
+    /// Those that are open.
+    pub tasks: Vec<TaskRow>,
+    pub hand_overs: Vec<HandOverChoice>,
+}
+
+/// How showing a responsibility ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", content = "value")]
+pub enum ShowResponsibilityOutcome {
+    Found(Box<ResponsibilityDetails>),
+    Missing,
+}
+
+/// How creating a responsibility ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", content = "value")]
+pub enum CreateResponsibilityOutcome {
+    Saved,
+    Invalid(ResponsibilityProblem),
+    /// It is for two others, or for somebody who hears of nothing right now.
+    CannotAsk,
+}
+
+/// Who is to have parts of a responsibility.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct HandOverInput {
+    /// Hexadecimal.
+    pub responsibility_id: String,
+    pub parts: Vec<OwnerPart>,
+    pub to: PartOwnerInput,
+    pub note: String,
+}
+
+/// How handing over a responsibility ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum HandOverOutcome {
+    HandedOver,
+    /// It stays as it is until somebody agrees.
+    Offered,
+    /// Not any more, or not at all.
+    NotAllowed,
+    Missing,
+}
+
+/// An offer as the page showed it, so that nobody answers another one.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ResponsibilityOfferKey {
+    /// Hexadecimal.
+    pub responsibility_id: String,
+    /// Hexadecimal.
+    pub offer_id: String,
+}
+
+/// What somebody says to an offer.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct OfferAnswerInput {
+    pub key: ResponsibilityOfferKey,
+    pub is_accepted: bool,
+    /// Only for whoever would rather not.
+    pub note: String,
 }

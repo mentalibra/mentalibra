@@ -9,6 +9,7 @@ export type Tab = (typeof tabs)[number];
 export type FramedPageName =
   | Tab
   | "more"
+  | "responsibilities"
   | "routines"
   | "weekPlan"
   | "settings"
@@ -29,6 +30,7 @@ const before: Record<FramedPageName, FramedPageName | null> = {
   calendar: "today",
   lists: "today",
   more: "today",
+  responsibilities: "more",
   routines: "more",
   weekPlan: "more",
   settings: "more",

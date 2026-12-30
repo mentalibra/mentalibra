@@ -1,9 +1,8 @@
 //! Decides whether an area may replace the own version after a merge.
 
 use crate::{
-    area_schema::{SCHEMA, SCHEMA_VERSION},
-    household::AreaDocument,
-    household_document_mapper::{fixed_writes_in, highest_number_in},
+    household::AreaDocument, household_document_mapper::fixed_writes_in,
+    schema_version_rules::SchemaVersionRules,
 };
 
 /// Why a merged area must not be saved.
@@ -30,11 +29,14 @@ impl ReceivedAreaRules {
         own: &AreaDocument,
         merged: &AreaDocument,
     ) -> Result<(), ReceivedAreaProblem> {
-        if highest_number_in(&merged.document, SCHEMA) > Some(SCHEMA_VERSION) {
+        if SchemaVersionRules::is_newer(&merged.document) {
             return Err(ReceivedAreaProblem::NewerApp);
         }
-        // The own version is readable, and only these values decide that.
-        if fixed_writes_in(&own.document) == fixed_writes_in(&merged.document) {
+        // The own version is readable, and only these values decide that. So
+        // whatever is accepted here can be opened again, also elsewhere.
+        if SchemaVersionRules::may_follow(&own.document, &merged.document)
+            && fixed_writes_in(&own.document) == fixed_writes_in(&merged.document)
+        {
             Ok(())
         } else {
             Err(ReceivedAreaProblem::Invalid)
@@ -52,7 +54,7 @@ mod tests {
         area_merge::AreaMerge,
         area_schema::{
             AREA_ID, FOUNDED_AT, HOUSEHOLD, ID, KIND, KIND_BACKGROUND, KIND_FAMILY, KIND_PRIVATE,
-            MEMBER_ID, MEMBERS, NAME,
+            MEMBER_ID, MEMBERS, NAME, SCHEMA, SCHEMA_VERSION,
         },
         household::{AreaId, StoreProblem},
         household_document_mapper::{HouseholdDocumentMapper, test_data::*},
@@ -186,7 +188,7 @@ mod tests {
             assert_eq!(raised, newer);
         }
         let lowered = check(family(), |document| {
-            document.put(ROOT, SCHEMA, SCHEMA_VERSION - 1).unwrap();
+            document.put(ROOT, SCHEMA, -1).unwrap();
         });
         assert_eq!(lowered, INVALID);
     }
@@ -202,7 +204,7 @@ mod tests {
     #[test]
     fn a_hidden_value_counts_as_well() {
         let own = family();
-        for (one, two) in [(0, 1), (1, 0)] {
+        for (one, two) in [(0, 2), (2, 0)] {
             let merged = with_two(own.clone(), SCHEMA, one, two);
             assert_eq!(
                 ReceivedAreaRules::check_merged_area(&own, &merged),

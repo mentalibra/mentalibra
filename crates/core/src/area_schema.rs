@@ -1,4 +1,4 @@
-//! Keys of the area documents, version 0 of the household data model.
+//! Keys of the area documents, versions 0 and 1 of the household data model.
 //!
 //! Everything that several devices may add at the same time is a map keyed by
 //! its identifier, so that Automerge keeps every addition.
@@ -56,6 +56,11 @@
 //!                lead_minutes, holds_back, paused_until, created_at,
 //!                trashed_at, symbol }
 //!                The steps are always replaced as a whole
+//!   responsibility:<id>
+//!              { title, persons { <id>: true }, owners (JSON), offer (JSON),
+//!                knowledge (a text in which several can write at once),
+//!                follow_up_days, created_at, trashed_at }
+//!                Needs version 1
 //!   event_symbol:<event id>
 //!              the name of the picture of a shared event
 //!   run:<routine id>:<day>:<field>
@@ -102,13 +107,18 @@
 use crate::{
     household::{
         BusyId, DeviceId, EventId, FeedId, InboxEntryId, ItemId, JobId, ListId, MemberId,
-        RoutineId, TaskId,
+        ResponsibilityId, RoutineId, TaskId,
     },
     run::RunKey,
 };
 
-/// Version of this layout. Raise it only for changes older apps cannot read.
-pub(crate) const SCHEMA_VERSION: i64 = 0;
+/// The highest version this app reads. Raise it only for changes older apps
+/// cannot read.
+pub(crate) const SCHEMA_VERSION: i64 = 1;
+
+/// What a new area begins with. It gets a higher version only with the first
+/// entry that needs it.
+pub(crate) const FIRST_SCHEMA_VERSION: i64 = 0;
 
 pub(crate) const SCHEMA: &str = "schema";
 pub(crate) const AREA_ID: &str = "area_id";
@@ -136,6 +146,11 @@ pub(crate) const BIRTH_DATE: &str = "birth_date";
 pub(crate) const TITLE: &str = "title";
 pub(crate) const ASSIGNEE: &str = "assignee";
 pub(crate) const SUBSTITUTE: &str = "substitute";
+/// Who has a task for good, in place of `ASSIGNEE`, which older apps write.
+pub(crate) const ASSIGNED: &str = "assigned";
+/// Who has a task for once, in place of `SUBSTITUTE`.
+pub(crate) const STAND_IN: &str = "stand_in";
+pub(crate) const RESPONSIBILITY_ID: &str = "responsibility_id";
 pub(crate) const PERSONS: &str = "persons";
 pub(crate) const COMPLETIONS: &str = "completions";
 pub(crate) const AT: &str = "at";
@@ -229,6 +244,13 @@ pub(crate) const TASK: &str = "task:";
 pub(crate) const EVENT_SYMBOL: &str = "event_symbol:";
 pub(crate) const SYMBOL: &str = "symbol";
 pub(crate) const ROUTINE: &str = "routine:";
+pub(crate) const RESPONSIBILITY: &str = "responsibility:";
+pub(crate) const OWNERS: &str = "owners";
+pub(crate) const OFFER: &str = "offer";
+/// Starts the key of the answer to an offer, inside its responsibility.
+pub(crate) const REFUSAL: &str = "refusal:";
+pub(crate) const KNOWLEDGE: &str = "knowledge";
+pub(crate) const FOLLOW_UP_DAYS: &str = "follow_up_days";
 /// Starts the keys of what happened with a routine.
 pub(crate) const RUN: &str = "run:";
 /// Starts the key of a cared-for person.
@@ -249,6 +271,11 @@ pub(crate) const SHEET_SEAL: &str = "sheet_seal:";
 /// Where the task is, at the root of its area.
 pub(crate) fn task_key(task_id: TaskId) -> String {
     format!("{TASK}{task_id}")
+}
+
+/// Where the responsibility is, at the root of the family area.
+pub(crate) fn responsibility_key(responsibility_id: ResponsibilityId) -> String {
+    format!("{RESPONSIBILITY}{responsibility_id}")
 }
 
 /// Where the routine is, at the root of the family area.

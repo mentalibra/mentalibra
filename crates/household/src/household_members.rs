@@ -1,10 +1,11 @@
 //! Who belongs to the household.
 
-use std::cmp::Reverse;
+use std::{cmp::Reverse, collections::BTreeSet};
 
 use mentalibra_core::{
     device_log::{DeviceState, HouseholdAccess},
     household::{DeviceId, Household, MemberId},
+    membership::Membership,
     person::CaredForPerson,
 };
 
@@ -22,6 +23,23 @@ impl HouseholdMembers {
         devices
             .find(|device| device.device_id == this_device)
             .map(|device| device.member_id)
+    }
+
+    /// Who belongs to the household, by the devices. The names in the family
+    /// area do not count: any member can change them.
+    ///
+    /// `None` if the device log does not know this device.
+    pub fn find_membership(access: &HouseholdAccess, this_device: DeviceId) -> Option<Membership> {
+        let list_with = |states: &[DeviceState]| -> BTreeSet<MemberId> {
+            let devices = access.devices.iter();
+            let devices = devices.filter(|device| states.contains(&device.state));
+            devices.map(|device| device.member_id).collect()
+        };
+        Some(Membership {
+            me: Self::find_own(access, this_device)?,
+            member_ids: list_with(&[DeviceState::Active, DeviceState::Suspended]),
+            reachable_ids: list_with(&[DeviceState::Active]),
+        })
     }
 
     /// Everybody by name. Whoever is both counts as a member.
@@ -94,7 +112,10 @@ fn count_devices(access: &HouseholdAccess, member_id: MemberId) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use mentalibra_core::household::{HouseholdId, Member, Timestamp};
+    use mentalibra_core::{
+        device_log::DeviceAccess,
+        household::{HouseholdId, Member, Timestamp},
+    };
 
     use super::*;
     use crate::setup_interactors::test_data::{access_of, device_access, removed};
@@ -150,6 +171,28 @@ mod tests {
                 cared_for_persons: Vec::new(),
             }
         );
+    }
+
+    #[test]
+    fn a_member_has_a_device_that_was_not_removed() {
+        let suspended = |device| DeviceAccess {
+            state: DeviceState::Suspended,
+            ..device
+        };
+        let access = access_of(&[
+            device_access(11, ALEX, "Phone"),
+            suspended(device_access(12, ROBIN, "Phone")),
+            removed(device_access(13, ALEX, "Tablet")),
+            removed(device_access(14, KIM, "Lost")),
+        ]);
+        let expected = Membership {
+            me: ALEX,
+            member_ids: BTreeSet::from([ALEX, ROBIN]),
+            reachable_ids: BTreeSet::from([ALEX]),
+        };
+        let find = |number| HouseholdMembers::find_membership(&access, device(number));
+        assert_eq!(find(11), Some(expected));
+        assert_eq!(find(15), None);
     }
 
     #[test]

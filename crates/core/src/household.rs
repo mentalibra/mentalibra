@@ -95,6 +95,23 @@ id_type!(
     PlanId
 );
 id_type!(
+    /// Identifies a responsibility.
+    ResponsibilityId
+);
+id_type!(
+    /// Identifies who owns the parts of a responsibility from one change of
+    /// that to the next.
+    AssignmentId
+);
+id_type!(
+    /// Identifies who does it, from one change of that to the next.
+    DoingId
+);
+id_type!(
+    /// Identifies an offer to take something over.
+    OfferId
+);
+id_type!(
     /// Identifies work in the background.
     JobId
 );

@@ -3,12 +3,14 @@
 use std::iter;
 
 use mentalibra_core::{
+    hand_over::OfferIds,
     household::{
-        AreaId, BusyId, EventId, FeedId, ItemId, ListId, MemberId, NewHouseholdIds, RoutineId,
-        StepId, TaskId,
+        AreaId, AssignmentId, BusyId, DoingId, EventId, FeedId, ItemId, ListId, MemberId,
+        NewHouseholdIds, OfferId, ResponsibilityId, RoutineId, StepId, TaskId,
     },
     log_identifiers::LogIdentifiers,
     number_comparison::ComparisonNonce,
+    responsibility::ResponsibilityIds,
 };
 
 use crate::backup::{BackupId, BackupKey};
@@ -132,6 +134,30 @@ impl SecretProvider {
     /// Names a busy block. Nothing leads from it to its event.
     pub fn draw_busy_id() -> BusyId {
         BusyId::from_bytes(draw_bytes())
+    }
+
+    /// Tells an assignment from every other one.
+    pub fn draw_assignment_id() -> AssignmentId {
+        AssignmentId::from_bytes(draw_bytes())
+    }
+
+    /// Names a responsibility and what comes with it.
+    pub fn draw_responsibility_ids() -> ResponsibilityIds {
+        ResponsibilityIds {
+            responsibility_id: ResponsibilityId::from_bytes(draw_bytes()),
+            assignment_id: Self::draw_assignment_id(),
+            doing_id: DoingId::from_bytes(draw_bytes()),
+            offer_id: OfferId::from_bytes(draw_bytes()),
+        }
+    }
+
+    /// Names an offer and the assignment that may come of it.
+    pub fn draw_offer_ids() -> OfferIds {
+        OfferIds {
+            offer_id: OfferId::from_bytes(draw_bytes()),
+            assignment_id: Self::draw_assignment_id(),
+            doing_id: DoingId::from_bytes(draw_bytes()),
+        }
     }
 
     /// Names a task.

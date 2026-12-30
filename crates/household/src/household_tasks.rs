@@ -1,11 +1,15 @@
 //! The tasks this device can see.
 
+use std::collections::BTreeSet;
+
 use mentalibra_core::{
-    household::TaskId,
+    household::{MemberId, TaskId},
+    responsibility_entries::ResponsibilityEntries,
     task::Task,
     task_document_mapper::TaskDocumentMapper,
     task_draft::{EditProblem, TaskEntry, TaskProblem},
     task_entries::TaskEntries,
+    task_links::TaskLinks,
     task_move::TaskMove,
     visibility::Visibility,
 };
@@ -15,6 +19,8 @@ use serde::Serialize;
 use crate::{
     area_changes::AreaChanges,
     area_selection::{AreaSelection, VisibleArea},
+    household_members::HouseholdMembers,
+    household_responsibilities::HouseholdResponsibilities,
     open_areas::OpenAreas,
     session::Session,
 };
@@ -25,6 +31,8 @@ pub enum SaveTaskOutcome {
     Saved,
     /// Nothing changed. The app PIN opens the private area.
     PrivateAreaLocked,
+    /// Nothing changed. What it should belong to is in the trash by now.
+    ResponsibilityMissing,
 }
 
 /// How changing an existing task ended.
@@ -66,9 +74,15 @@ impl HouseholdTasks {
     /// Saves a new task.
     pub fn save(&self, entry: &TaskEntry) -> Result<SaveTaskOutcome, SaveError> {
         let task_id = entry.task.task_id;
+        let mut refused = SaveTaskOutcome::PrivateAreaLocked;
         let is_saved = self.area_changes.save_new(
             |open| {
-                let area = AreaSelection::choose(AreaSelection::list(open), entry.visibility)?;
+                let areas = AreaSelection::list(open);
+                if !has_responsibility(&areas, &entry.task) {
+                    refused = SaveTaskOutcome::ResponsibilityMissing;
+                    return None;
+                }
+                let area = AreaSelection::choose(areas, entry.visibility)?;
                 Some(write_task(area, &entry.task))
             },
             |saved| {
@@ -79,7 +93,7 @@ impl HouseholdTasks {
         Ok(if is_saved {
             SaveTaskOutcome::Saved
         } else {
-            SaveTaskOutcome::PrivateAreaLocked
+            refused
         })
     }
 
@@ -92,9 +106,10 @@ impl HouseholdTasks {
         visibility: Visibility,
         change: impl FnOnce(TaskEntry) -> Option<Task>,
     ) -> Result<ChangeTaskOutcome, SaveError> {
+        let member_ids = self.find_member_ids();
         let is_saved = self.area_changes.save_and_commit(|open| {
             let areas = AreaSelection::list(open);
-            let entry = TaskEntries::find(Self::list_from(&areas), task_id)?;
+            let entry = TaskEntries::find(Self::list_from(&areas, &member_ids), task_id)?;
             if entry.visibility != visibility {
                 return None;
             }
@@ -127,6 +142,7 @@ impl HouseholdTasks {
     ) -> Result<EditTaskOutcome, SaveError> {
         let needs_private_area = visibilities.contains(&Visibility::Private);
         let mut refused = EditTaskOutcome::Missing;
+        let member_ids = self.find_member_ids();
         let is_saved = self.area_changes.save_and_commit_all(|open| {
             let areas = AreaSelection::list(open);
             if needs_private_area && !OpenAreas::has_private(&areas) {
@@ -135,9 +151,16 @@ impl HouseholdTasks {
             }
             // What an earlier move left behind is not what the form showed.
             let (areas, mut steps) = OpenAreas::finish_moves(areas, TaskMove::finish);
-            let entry = TaskEntries::find(Self::list_from(&areas), task_id)?;
+            let entry = TaskEntries::find(Self::list_from(&areas, &member_ids), task_id)?;
             let visibility = entry.visibility;
+            let responsibility_id = entry.task.responsibility_id;
             match change(entry) {
+                Ok(changed)
+                    if changed.task.responsibility_id != responsibility_id
+                        && !has_responsibility(&areas, &changed.task) =>
+                {
+                    return None;
+                }
                 Ok(changed) => steps.extend(place(areas, visibility, &changed)?),
                 Err(EditProblem::OutOfDate) => return None,
                 Err(EditProblem::Invalid(problem)) => {
@@ -170,16 +193,40 @@ impl HouseholdTasks {
     /// # Panics
     /// If the household is locked.
     pub fn list(&self) -> Vec<TaskEntry> {
-        Self::list_from(&AreaSelection::list(self.session.read_open_household()))
+        let areas = AreaSelection::list(self.session.read_open_household());
+        Self::list_from(&areas, &self.find_member_ids())
     }
 
-    /// Every task of these areas once.
-    pub fn list_from(areas: &[VisibleArea]) -> Vec<TaskEntry> {
+    /// Every task of these areas once, with the responsibility it belongs to.
+    ///
+    /// Those whose responsibility is in the trash go before the duplicates:
+    /// all devices leave out the same ones, whether a private version is open
+    /// there or not.
+    pub fn list_from(areas: &[VisibleArea], member_ids: &BTreeSet<MemberId>) -> Vec<TaskEntry> {
         let entries = areas.iter().flat_map(|VisibleArea { area, visibility }| {
             TaskDocumentMapper::list(&area.document, *visibility)
         });
-        TaskEntries::remove_duplicates(entries.collect())
+        let responsibilities = HouseholdResponsibilities::list_from(areas, member_ids);
+        let entries = TaskLinks::resolve(entries.collect(), &responsibilities);
+        TaskEntries::remove_duplicates(entries)
     }
+
+    fn find_member_ids(&self) -> BTreeSet<MemberId> {
+        let device_id = self.session.read_locked_keyring().device_id;
+        let access = self.session.read_known_devices().access;
+        let membership = HouseholdMembers::find_membership(&access, device_id);
+        membership.map_or_else(BTreeSet::new, |membership| membership.member_ids)
+    }
+}
+
+/// With one in the trash, the task would disappear at once.
+fn has_responsibility(areas: &[VisibleArea], task: &Task) -> bool {
+    let Some(responsibility_id) = task.responsibility_id else {
+        return true;
+    };
+    let responsibilities = HouseholdResponsibilities::list_from(areas, &BTreeSet::new());
+    ResponsibilityEntries::find(responsibilities, responsibility_id)
+        .is_some_and(|responsibility| responsibility.trashed_at.is_none())
 }
 
 fn write_task(area: KeyedArea, task: &Task) -> KeyedArea {
@@ -208,7 +255,10 @@ fn place(areas: Vec<VisibleArea>, from: Visibility, entry: &TaskEntry) -> Option
 mod tests {
     use std::{collections::BTreeSet, fs, path::PathBuf};
 
-    use mentalibra_core::household::{AreaId, MemberId, Timestamp};
+    use mentalibra_core::{
+        household::{AreaId, AssignmentId, DoingId, MemberId, ResponsibilityId, Timestamp},
+        responsibility::{Owners, PartOwner, Responsibility},
+    };
     use mentalibra_store::{area_store::AreaStore, household_file_provider::HouseholdFileProvider};
 
     use super::*;
@@ -308,9 +358,12 @@ mod tests {
                 trashed_at: None,
                 substitute: None,
                 open_number: None,
+                responsibility_id: None,
+                assignment_id: None,
             },
             visibility,
             has_unreadable_due: false,
+            responsibility: None,
         }
     }
 
@@ -582,5 +635,103 @@ mod tests {
         fixture.session.forget_private_area();
         assert_eq!(fixture.rename(&hidden, "Something"), missing);
         assert_eq!(fixture.after_restart(), [hidden]);
+    }
+
+    fn responsibility(number: u8) -> Responsibility {
+        Responsibility {
+            responsibility_id: ResponsibilityId::from_bytes([number; 16]),
+            title: "Shoes".into(),
+            person_ids: BTreeSet::new(),
+            owners: Owners {
+                assignment_id: AssignmentId::from_bytes([1; 16]),
+                doing_id: DoingId::from_bytes([1; 16]),
+                remembering: PartOwner::Mentalibra,
+                doing: PartOwner::Member(MemberId::from_bytes([3; 16])),
+            },
+            has_conflict: false,
+            offer: None,
+            other_offers: Vec::new(),
+            knowledge: String::new(),
+            follow_up_days: 3,
+            created_at: Timestamp { unix_millis: 1 },
+            trashed_at: None,
+        }
+    }
+
+    fn linked(number: u8) -> TaskEntry {
+        let mut entry = entry(Visibility::Shared, "Buy shoes");
+        entry.task.responsibility_id = Some(ResponsibilityId::from_bytes([number; 16]));
+        entry
+    }
+
+    impl Fixture {
+        fn save_responsibility(&self, responsibility: &Responsibility) {
+            let changes = area_changes(&self.device, &self.session);
+            let all = HouseholdResponsibilities::new(self.session.clone(), changes);
+            all.save(responsibility).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_task_is_listed_with_its_responsibility_and_goes_with_it() {
+        let fixture = founded();
+        let refused = SaveTaskOutcome::ResponsibilityMissing;
+        assert_eq!(fixture.tasks.save(&linked(1)).unwrap(), refused);
+        assert_eq!(fixture.tasks.list(), []);
+        let shoes = responsibility(1);
+        fixture.save_responsibility(&shoes);
+        assert_eq!(fixture.tasks.save(&linked(1)).unwrap(), SAVED);
+        // Whoever does it is no member of this household.
+        let mut shown = shoes.clone();
+        shown.owners.doing = PartOwner::Nobody;
+        let expected = TaskEntry {
+            responsibility: Some(shown),
+            ..linked(1)
+        };
+        assert_eq!(fixture.tasks.list(), std::slice::from_ref(&expected));
+        assert_eq!(fixture.after_restart(), [expected]);
+        fixture.save_responsibility(&Responsibility {
+            trashed_at: Some(Timestamp { unix_millis: 9 }),
+            ..shoes
+        });
+        assert_eq!(fixture.tasks.list(), []);
+        assert_eq!(
+            fixture.rename(&linked(1), "Boots"),
+            ChangeTaskOutcome::Missing
+        );
+        assert_eq!(fixture.tasks.save(&linked(1)).unwrap(), refused);
+    }
+
+    #[test]
+    fn a_task_moves_only_to_a_responsibility_that_is_there() {
+        let fixture = founded();
+        fixture.save_responsibility(&responsibility(1));
+        fixture
+            .tasks
+            .save(&entry(Visibility::Shared, "Buy shoes"))
+            .unwrap();
+        let link = |number, title: &str| {
+            let change = |mut entry: TaskEntry| {
+                entry.task.responsibility_id = linked(number).task.responsibility_id;
+                entry.task.title = title.into();
+                Ok(entry)
+            };
+            let task_id = linked(1).task.task_id;
+            let edited = fixture.tasks.edit(task_id, [Visibility::Shared; 2], change);
+            edited.unwrap()
+        };
+        assert_eq!(link(2, "Boots"), EditTaskOutcome::Missing);
+        assert_eq!(fixture.tasks.list()[0].task.title, "Buy shoes");
+        assert_eq!(link(1, "Boots"), EditTaskOutcome::Saved);
+        assert_eq!(fixture.tasks.list()[0].task.title, "Boots");
+        // One that nobody can read any more does not lock the task.
+        let area = fixture.session.read_open_household().into_family_area();
+        let task = Task {
+            responsibility_id: Some(ResponsibilityId::from_bytes([9; 16])),
+            ..linked(1).task
+        };
+        let changes = area_changes(&fixture.device, &fixture.session);
+        changes.commit(write_task(area, &task)).unwrap();
+        assert_eq!(link(9, "Sandals"), EditTaskOutcome::Saved);
     }
 }

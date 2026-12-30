@@ -3,7 +3,6 @@
 use mentalibra_core::{
     device_log::{DeviceAccess, DeviceState},
     household::MemberId,
-    household_document_mapper::HouseholdDocumentMapper,
     local_time::LocalTime,
     reminder::{ReminderPreferences, ReminderSources, USUAL_PREFERENCES},
     reminder_document_mapper::ReminderDocumentMapper,
@@ -14,7 +13,8 @@ use tracing::warn;
 
 use crate::{
     area_changes::AreaChanges, household_feeds::HouseholdFeeds,
-    household_schedule::HouseholdSchedule, private_reminders::PrivateReminders, session::Session,
+    household_members::HouseholdMembers, household_schedule::HouseholdSchedule,
+    private_reminders::PrivateReminders, session::Session,
 };
 
 /// Collects what to remind of, and keeps how each member wants it.
@@ -55,17 +55,16 @@ impl HouseholdReminders {
     /// right now.
     pub fn collect(&self, local_time: &LocalTime) -> Option<ReminderSources> {
         let open = self.session.read_syncable_household()?;
-        let me = self.find_this_device()?.member_id;
-        let household = HouseholdDocumentMapper::read_household(&open.documents);
-        let members = household.members.iter();
-        let member_ids = members.map(|member| member.member_id).collect();
+        let access = self.session.read_known_devices().access;
+        let membership = HouseholdMembers::find_membership(&access, open.keyring.device_id)?;
+        let me = membership.me;
         let mut documents = open.documents.iter();
         let family = documents.find(|area| area.area_id == open.keyring.family_key.area_id)?;
         let preferences = ReminderDocumentMapper::find(family, me);
         let feeds = HouseholdFeeds::list_from(&open).into_iter();
         let reminding_feeds = feeds.filter(|feed| feed.is_reminding);
         let reminding_feeds = reminding_feeds.map(|feed| feed.feed_id).collect();
-        let items = HouseholdSchedule::list(open, me, local_time);
+        let items = HouseholdSchedule::list(open, &membership, local_time);
         let device = self
             .private_reminders
             .update(&items, &reminding_feeds, local_time);
@@ -74,7 +73,7 @@ impl HouseholdReminders {
             .ok()?;
         Some(ReminderSources {
             me,
-            member_ids,
+            member_ids: membership.member_ids,
             occurrences: items.occurrences,
             entries: items.entries,
             routines: items.routines,

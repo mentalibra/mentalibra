@@ -47,6 +47,8 @@ pub enum CreateTaskOutcome {
     Invalid(TaskProblem),
     /// The page asks for the app PIN and tries again.
     PrivateAreaLocked,
+    /// What it should belong to is in the trash by now.
+    ResponsibilityMissing,
 }
 
 /// Shows, creates, completes and deletes tasks.
@@ -127,6 +129,7 @@ impl TaskInteractors {
         Ok(match self.tasks.save(&entry)? {
             SaveTaskOutcome::Saved => CreateTaskOutcome::Saved,
             SaveTaskOutcome::PrivateAreaLocked => CreateTaskOutcome::PrivateAreaLocked,
+            SaveTaskOutcome::ResponsibilityMissing => CreateTaskOutcome::ResponsibilityMissing,
         })
     }
 
@@ -148,14 +151,18 @@ impl TaskInteractors {
         };
         let local_time = ClockProvider::read_local_time();
         let me = self.persons.find_own();
-        let others = self.persons.list_other_members();
+        let mut others = self.persons.find_membership().member_ids;
+        others.remove(&me);
+        let assignment_id = SecretProvider::draw_assignment_id();
         let visibilities = [edit.before.visibility, edit.after.visibility];
         self.tasks.edit(task_id, visibilities, |entry| {
             let occurrence = TaskOccurrences::find(entry, &local_time);
             let current = TaskInput::from(&occurrence).into();
             match TaskRules::check_edit(&occurrence, &edit, &current, &others)? {
-                EditStep::Apply => TaskUpdate::apply(&occurrence, &edit, me, &local_time)
-                    .map_err(|problem| EditProblem::Invalid(problem.into())),
+                EditStep::Apply => {
+                    TaskUpdate::apply(&occurrence, &edit, me, assignment_id, &local_time)
+                        .map_err(|problem| EditProblem::Invalid(problem.into()))
+                }
                 EditStep::AlreadyDone => Ok(occurrence.entry),
             }
         })
@@ -211,11 +218,12 @@ impl TaskInteractors {
             assignee: assignee.flatten(),
             scope: *scope,
         };
+        let assignment_id = SecretProvider::draw_assignment_id();
         let local_time = ClockProvider::read_local_time();
         change_task(&self.tasks, key, |entry| {
             let occurrence = TaskOccurrences::find(entry, &local_time);
-            TaskRules::can_assign(&occurrence, key.number)
-                .then(|| TaskUpdate::assign(occurrence.entry.task, assignment))
+            TaskRules::can_assign(&occurrence, &assignment)
+                .then(|| TaskUpdate::assign(occurrence.entry, assignment, assignment_id))
         })
     }
 }
@@ -284,6 +292,7 @@ mod tests {
             title: title.into(),
             visibility,
             assignee: None,
+            responsibility_id: None,
             person_ids: Vec::new(),
             due: None,
         }
@@ -296,6 +305,7 @@ mod tests {
         assert!(me.is_me);
         let typed = TaskInput {
             assignee: Some(me.person_id.clone()),
+            responsibility_id: None,
             person_ids: vec![me.person_id.clone(), "nobody".into()],
             due: Some(DueInput {
                 date: date(9999, 1, 1),
@@ -628,9 +638,12 @@ mod tests {
                 trashed_at: None,
                 substitute: None,
                 open_number: None,
+                responsibility_id: None,
+                assignment_id: None,
             },
             visibility,
             has_unreadable_due: false,
+            responsibility: None,
         }
     }
 

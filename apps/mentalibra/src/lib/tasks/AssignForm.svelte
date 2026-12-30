@@ -3,6 +3,7 @@
   import AssigneeSelect from "./AssigneeSelect.svelte";
   import {
     suggestAssignee,
+    usualScope,
     type AssignmentScope,
     type PersonName,
     type TaskRow,
@@ -22,9 +23,7 @@
   // svelte-ignore state_referenced_locally
   let assignee = $state(suggestAssignee(row, persons));
   // svelte-ignore state_referenced_locally
-  let scope = $state<AssignmentScope>(
-    row.is_recurring ? "OnlyThisTime" : "FromNowOn",
-  );
+  let scope = $state<AssignmentScope>(usualScope(row));
 
   function submit(event: SubmitEvent) {
     event.preventDefault();
@@ -34,7 +33,7 @@
 
 <form onsubmit={submit}>
   <AssigneeSelect {persons} bind:value={assignee} />
-  {#if row.is_recurring}
+  {#if row.is_recurring && row.draft.responsibility_id === null}
     <fieldset>
       <legend>{t(locale, "assignScope")}</legend>
       <label>

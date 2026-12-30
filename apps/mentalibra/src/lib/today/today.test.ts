@@ -34,6 +34,7 @@ const busy: CalendarRow = {
 const empty: TodaySummary = {
   date: "2026-12-24",
   routines: [],
+  offers: [],
   events: [],
   due_today: [],
   still_open: [],

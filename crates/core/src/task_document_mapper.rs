@@ -10,9 +10,13 @@ use jiff::civil::Weekday;
 
 use crate::{
     area_schema as schema,
-    document_fields::{child, delete, map_in, new_map, number, put, scalar, text},
-    household::{AreaDocument, DeviceId, MemberId, TaskId, Timestamp},
+    document_fields::{child, delete, map_in, new_map, number, put, put_or_delete, scalar, text},
+    household::{
+        AreaDocument, AssignmentId, DeviceId, MemberId, ResponsibilityId, TaskId, Timestamp,
+    },
+    schema_version_update::SchemaVersionUpdate,
     task::{Completion, DueTime, Recurrence, Rhythm, Substitute, Task, TaskDue},
+    task_assignment_codec::TaskAssignmentCodec,
     task_draft::TaskEntry,
     visibility::Visibility,
 };
@@ -31,6 +35,34 @@ enum StoredDue {
     Unreadable,
 }
 
+/// Who takes care of a task, whichever fields say so.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct Assignment {
+    responsibility_id: Option<ResponsibilityId>,
+    assignee: Option<MemberId>,
+    assignment_id: Option<AssignmentId>,
+    substitute: Option<Substitute>,
+}
+
+impl From<&Task> for Assignment {
+    fn from(task: &Task) -> Self {
+        Self {
+            responsibility_id: task.responsibility_id,
+            assignee: task.assignee,
+            assignment_id: task.assignment_id,
+            substitute: task.substitute,
+        }
+    }
+}
+
+/// The fields older apps do not know. As soon as one of them is there, theirs
+/// do not count any more.
+const NEW_ASSIGNMENT: [&str; 3] = [
+    schema::RESPONSIBILITY_ID,
+    schema::ASSIGNED,
+    schema::STAND_IN,
+];
+
 impl TaskDocumentMapper {
     /// Writes only what differs, so that a change made elsewhere at the same
     /// time is kept. That also leaves a value alone that this app cannot read,
@@ -43,15 +75,7 @@ impl TaskDocumentMapper {
         if text(document, &entry, schema::TITLE).as_ref() != Some(&task.title) {
             put(document, &entry, schema::TITLE, task.title.as_str());
         }
-        if assignee_in(document, &entry) != task.assignee {
-            match task.assignee {
-                Some(member_id) => {
-                    put(document, &entry, schema::ASSIGNEE, member_id.to_string());
-                }
-                None => delete(document, &entry, schema::ASSIGNEE),
-            }
-        }
-        write_substitute(document, &entry, task.substitute);
+        write_assignment(document, &entry, &Assignment::from(task));
         write_persons(document, &entry, &task.person_ids);
         write_due(document, &entry, task.due.as_ref());
         write_completions(document, &entry, &task.completions);
@@ -94,13 +118,50 @@ fn create_entry(document: &mut AutoCommit, field: &str, created_at: Timestamp) -
     entry
 }
 
+/// Older apps cannot take over the area any more once the new fields are
+/// there: they would show the task as if nobody took care of it.
+fn write_assignment(document: &mut AutoCommit, entry: &ObjId, assignment: &Assignment) {
+    if assignment_in(document, entry) == *assignment {
+        return;
+    }
+    let Assignment {
+        responsibility_id,
+        assignee,
+        assignment_id,
+        substitute,
+    } = *assignment;
+    if responsibility_id.is_none() && assignment_id.is_none() {
+        for key in NEW_ASSIGNMENT {
+            delete(document, entry, key);
+        }
+        let assignee = assignee.map(|assignee| assignee.to_string());
+        put_or_delete(document, entry, schema::ASSIGNEE, assignee);
+        write_substitute(document, entry, substitute);
+        return;
+    }
+    SchemaVersionUpdate::raise(document);
+    for key in [schema::ASSIGNEE, schema::SUBSTITUTE] {
+        delete(document, entry, key);
+    }
+    let responsibility_id = responsibility_id.map(|id| id.to_string());
+    let assigned = assignment_id.map(|id| TaskAssignmentCodec::encode_assignee(id, assignee));
+    let stand_in = substitute.as_ref();
+    let stand_in = stand_in.map(TaskAssignmentCodec::encode_substitute);
+    let values = [responsibility_id, assigned, stand_in];
+    for (key, value) in NEW_ASSIGNMENT.into_iter().zip(values) {
+        put_or_delete(document, entry, key, value);
+    }
+}
+
 /// Replaces it as a whole, like the due date.
 fn write_substitute(document: &mut AutoCommit, entry: &ObjId, substitute: Option<Substitute>) {
     if substitute_in(document, entry) == substitute {
         return;
     }
     match substitute {
-        Some(Substitute { number, assignee }) => {
+        Some(Substitute {
+            number, assignee, ..
+        }) => {
             let map = new_map(document, entry, schema::SUBSTITUTE);
             put(document, &map, schema::NUMBER, number.to_string());
             if let Some(assignee) = assignee {
@@ -222,13 +283,21 @@ fn task_in(
     visibility: Visibility,
 ) -> Option<TaskEntry> {
     let due = due_in(document, entry);
+    // A private task is always mine, whatever else its entry says.
+    let assignment = match visibility {
+        Visibility::Shared => assignment_in(document, entry),
+        Visibility::Private => older_assignment_in(document, entry),
+    };
     Some(TaskEntry {
+        responsibility: None,
         has_unreadable_due: due == StoredDue::Unreadable,
         task: Task {
             task_id,
             title: text(document, entry, schema::TITLE)?,
-            assignee: assignee_in(document, entry),
-            substitute: substitute_in(document, entry),
+            responsibility_id: assignment.responsibility_id,
+            assignee: assignment.assignee,
+            assignment_id: assignment.assignment_id,
+            substitute: assignment.substitute,
             person_ids: persons_in(document, entry),
             due: match due {
                 StoredDue::Readable(due) => Some(due),
@@ -245,6 +314,34 @@ fn task_in(
     })
 }
 
+/// What the new fields say that this app cannot read is nobody, not whoever
+/// had the task before.
+fn assignment_in(document: &AutoCommit, entry: &ObjId) -> Assignment {
+    let is_there = |key: &str| matches!(document.get(entry, key), Ok(Some(_)));
+    if !NEW_ASSIGNMENT.iter().any(|key| is_there(key)) {
+        return older_assignment_in(document, entry);
+    }
+    let [responsibility_id, assigned, stand_in] =
+        NEW_ASSIGNMENT.map(|key| text(document, entry, key));
+    let responsibility_id = responsibility_id.and_then(|id| ResponsibilityId::parse(&id));
+    let assigned = assigned.filter(|_| responsibility_id.is_none());
+    let assigned = assigned.and_then(|text| TaskAssignmentCodec::decode_assignee(&text));
+    Assignment {
+        responsibility_id,
+        assignment_id: assigned.map(|(assignment_id, _)| assignment_id),
+        assignee: assigned.and_then(|(_, assignee)| assignee),
+        substitute: stand_in.and_then(|text| TaskAssignmentCodec::decode_substitute(&text)),
+    }
+}
+
+fn older_assignment_in(document: &AutoCommit, entry: &ObjId) -> Assignment {
+    Assignment {
+        assignee: assignee_in(document, entry),
+        substitute: substitute_in(document, entry),
+        ..Assignment::default()
+    }
+}
+
 fn assignee_in(document: &AutoCommit, entry: &ObjId) -> Option<MemberId> {
     MemberId::parse(&text(document, entry, schema::ASSIGNEE)?)
 }
@@ -257,6 +354,7 @@ fn substitute_in(document: &AutoCommit, entry: &ObjId) -> Option<Substitute> {
     (assignee.is_some() == has_assignee).then_some(Substitute {
         number: decode_number(&text(document, &map, schema::NUMBER)?)?,
         assignee,
+        assignment_id: None,
     })
 }
 
@@ -483,6 +581,7 @@ mod tests {
                 substitute: (number > 1).then(|| Substitute {
                     number: number.into(),
                     assignee: (number % 3 == 0).then_some(ALEX),
+                    assignment_id: None,
                 }),
                 person_ids: (1..number)
                     .map(|id| MemberId::from_bytes([id; 16]))
@@ -507,7 +606,11 @@ mod tests {
     #[test]
     fn a_substitute_is_replaced_as_a_whole_and_ignored_if_broken() {
         let with = |number, assignee| Task {
-            substitute: Some(Substitute { number, assignee }),
+            substitute: Some(Substitute {
+                number,
+                assignee,
+                assignment_id: None,
+            }),
             ..task(1)
         };
         let robin = MemberId::from_bytes([9; 16]);
@@ -528,6 +631,115 @@ mod tests {
             assert_eq!(tasks(&area), [with(2, None)]);
             assert_eq!(tasks(&Mapper::write(area, &task(1))), [task(1)]);
         }
+    }
+
+    const DRAWN: AssignmentId = AssignmentId::from_bytes([3; 16]);
+
+    /// Each way of saying who takes care of a task that older apps do not know.
+    fn newer_tasks() -> [Task; 5] {
+        let shoes = Some(ResponsibilityId::from_bytes([4; 16]));
+        let substitute = |assignment_id| {
+            Some(Substitute {
+                number: 2,
+                assignee: Some(ROBIN),
+                assignment_id,
+            })
+        };
+        let linked = Task {
+            responsibility_id: shoes,
+            ..task(1)
+        };
+        let assigned = Task {
+            assignee: Some(ALEX),
+            assignment_id: Some(DRAWN),
+            ..task(1)
+        };
+        [
+            linked.clone(),
+            Task {
+                substitute: substitute(None),
+                ..linked
+            },
+            assigned.clone(),
+            Task {
+                substitute: substitute(Some(DRAWN)),
+                ..assigned.clone()
+            },
+            Task {
+                assignee: None,
+                ..assigned
+            },
+        ]
+    }
+
+    fn older_task() -> Task {
+        Task {
+            assignee: Some(ALEX),
+            substitute: Some(Substitute {
+                number: 5,
+                assignee: None,
+                assignment_id: None,
+            }),
+            ..task(1)
+        }
+    }
+
+    #[test]
+    fn who_takes_care_can_be_said_in_both_ways() {
+        let version = |area: &AreaDocument| number(&area.document, &ROOT, schema::SCHEMA);
+        let mut area = Mapper::write(family(), &older_task());
+        assert_eq!(version(&area), Some(0), "older apps can go on");
+        for task in newer_tasks() {
+            let new = Mapper::write(family(), &task);
+            assert_eq!((tasks(&new), version(&new)), (vec![task.clone()], Some(1)));
+            area = Mapper::write(area, &task);
+            assert_eq!(tasks(&area), std::slice::from_ref(&task));
+            let mut area = Mapper::write(area.clone(), &older_task());
+            assert_eq!(tasks(&area), [older_task()]);
+            area = Mapper::write(area, &task);
+            let before = area.document.get_heads();
+            let mut area = Mapper::write(area, &task);
+            assert_eq!(area.document.get_heads(), before, "nothing new");
+        }
+    }
+
+    #[test]
+    fn what_an_older_app_writes_meanwhile_does_not_count() {
+        let start = Mapper::write(family(), &task(1));
+        for task in newer_tasks() {
+            let new = Mapper::write(fork_of(&start), &task);
+            let older = Mapper::write(fork_of(&start), &older_task());
+            assert_eq!(tasks_after_merge(new, older), [task]);
+        }
+    }
+
+    #[test]
+    fn what_nobody_can_read_leaves_the_task_open() {
+        for key in NEW_ASSIGNMENT {
+            for value in ["?", "{}"] {
+                let mut area = Mapper::write(family(), &older_task());
+                let entry = entry_of(&area, 1);
+                put(&mut area.document, &entry, key, value);
+                assert_eq!(tasks(&area), [task(1)], "{key}");
+                // And it stays so if something else is changed.
+                let renamed = Task {
+                    title: "Boots".into(),
+                    ..task(1)
+                };
+                area = Mapper::write(area, &renamed);
+                assert_eq!(tasks(&area), [renamed], "{key}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_private_task_belongs_to_no_responsibility() {
+        let mut area = Mapper::write(family(), &older_task());
+        let entry = entry_of(&area, 1);
+        let shoes = ResponsibilityId::from_bytes([4; 16]).to_string();
+        put(&mut area.document, &entry, schema::RESPONSIBILITY_ID, shoes);
+        let listed = Mapper::list(&area, Visibility::Private);
+        assert_eq!(listed[0].task, older_task());
     }
 
     #[test]
