@@ -98,6 +98,15 @@
       {/each}
     </ul>
     {#if notice}<p role="status">{notice}</p>{/if}
+    {#if groups.present.length > 1}
+      <details>
+        <summary>{t(locale, "lostDeviceQuestion")}</summary>
+        <p>{t(locale, "lostDeviceHint")}</p>
+        <button class="quiet" onclick={ondevices}>
+          {t(locale, "devicesTitle")}
+        </button>
+      </details>
+    {/if}
 
     <h2>{t(locale, "caredForPersons")}</h2>
     <p>{t(locale, "caredForPersonsIntro")}</p>
@@ -138,6 +147,10 @@
 
   li.editing {
     padding-bottom: 1.25rem;
+  }
+
+  details {
+    margin-top: 1rem;
   }
 
   h2 {

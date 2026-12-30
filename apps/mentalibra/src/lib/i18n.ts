@@ -732,6 +732,9 @@ export const messages = {
     mergeMembersUnavailable:
       "This is not possible any more: something about the devices has changed. Please look again.",
     mergeMembersFailed: "This could not be saved. Please try again.",
+    lostDeviceQuestion: "Is someone here twice?",
+    lostDeviceHint:
+      "Someone who lost a device can come back as a new person. Remove the lost device first. Then you can merge both here.",
     invitationTitle: "Invitation",
     invitationIntro:
       "On the new device, choose “Join a household” and type this code. Keep Mentalibra open here until the device asks.",
@@ -1729,6 +1732,9 @@ export const messages = {
       "Das geht nicht mehr: An den Geräten hat sich etwas geändert. Bitte schau noch einmal.",
     mergeMembersFailed:
       "Das konnte nicht gespeichert werden. Bitte versuche es noch einmal.",
+    lostDeviceQuestion: "Steht jemand doppelt hier?",
+    lostDeviceHint:
+      "Wer ein Gerät verloren hat, kann als neue Person zurückkommen. Entferne zuerst das verlorene Gerät. Dann kannst du beide hier zusammenlegen.",
     invitationTitle: "Einladung",
     invitationIntro:
       "Wähle auf dem neuen Gerät „Haushalt beitreten“ und tippe diesen Code ein. Lass Mentalibra hier offen, bis das Gerät anfragt.",
