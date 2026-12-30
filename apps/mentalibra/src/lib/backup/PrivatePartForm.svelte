@@ -4,10 +4,14 @@
   import { pickLocale, t, type MessageKey } from "#lib/i18n.ts";
   import { openPrivatePart, problemAfterPrivatePart } from "./backup.ts";
 
-  type Props = { memberId: string; onopened: () => void };
+  type Props = {
+    memberId: string;
+    intro?: MessageKey;
+    onopened: () => void;
+  };
 
   /** Brings back the private area of the person who goes on. */
-  let { memberId, onopened }: Props = $props();
+  let { memberId, intro = "privatePartIntro", onopened }: Props = $props();
 
   const locale = pickLocale(navigator.language);
   let lines = $state(Array.from({ length: SHEET_LINES }, () => ""));
@@ -34,7 +38,7 @@
 
 <form onsubmit={open} novalidate>
   <h2>{t(locale, "privatePartTitle")}</h2>
-  <p>{t(locale, "privatePartIntro")}</p>
+  <p>{t(locale, intro)}</p>
   <SheetLinesFields bind:lines {typos} />
   {#if problem}
     <p role="alert">{t(locale, problem)}</p>

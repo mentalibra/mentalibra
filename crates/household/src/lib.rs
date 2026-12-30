@@ -84,6 +84,7 @@ pub mod personal_key;
 pub mod pin_attempts;
 pub mod private_area;
 pub mod private_interactors;
+mod private_recovery;
 pub mod private_reminders;
 pub mod push_provider;
 pub mod qr_code;

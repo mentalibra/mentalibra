@@ -62,6 +62,9 @@
 //!              how this member wants to be reminded (JSON)
 //!   backup_status:<device id>
 //!              the day of the last backup of this device that it told of
+//!   successor:<former member id>
+//!              who that member is today, if every device they had is gone.
+//!              Stays for good
 //!   sheet_seal:<sheet id>
 //!              proves with the code of the sheet that it is for this household
 //!

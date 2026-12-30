@@ -59,7 +59,7 @@ impl RestoredHousehold {
         let document = MemberReplacement::replace(document, former, &member);
         // Then their private part can still be fetched from a backup later.
         let succession = MemberSuccession {
-            former,
+            former_member_id: former,
             member_id: member.member_id,
         };
         let mut document = MemberSuccessionDocumentMapper::write(document, &succession);

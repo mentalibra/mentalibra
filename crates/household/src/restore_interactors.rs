@@ -20,14 +20,18 @@ use mentalibra_store::{
 use serde::Serialize;
 
 use crate::{
+    area_changes::AreaChanges,
     background_area::BackgroundArea,
     clock_provider::ClockProvider,
     dialog::{BackupPreview, HouseholdSummary, InputProblem, RestoreDraft},
     pending_backup::PendingBackup,
+    private_recovery::PrivateRecovery,
     recovery_code_rules::RecoveryCodeRules,
     restored_household::RestoredHousehold,
     session::{OpenHousehold, Session},
     setup_rules::SetupRules,
+    sync_notices::SyncNotices,
+    sync_queue::SyncQueue,
 };
 
 /// What became of opening a backup.
@@ -68,24 +72,48 @@ pub enum RestoreHouseholdOutcome {
     Outdated,
 }
 
-/// Opens backups and restores the household from one.
+/// What became of fetching the entries of the opened private part.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", content = "value")]
+pub enum RecoverEntriesOutcome {
+    /// So many were missing. None if they were all there already.
+    Recovered(usize),
+    /// The private area was closed meanwhile.
+    Locked,
+    /// Whoever saved the backup is somebody else today, or nobody told the
+    /// household yet who they are.
+    OtherPerson,
+    /// The app was closed meanwhile, or no private part is open.
+    Outdated,
+}
+
+/// Opens backups and restores the household from one, or only what somebody
+/// lost.
 #[derive(Debug)]
 pub struct RestoreInteractors {
     households: HouseholdStore,
     background_area: BackgroundArea,
     session: Session,
+    area_changes: AreaChanges,
     pending: PendingBackup,
 }
 
 impl RestoreInteractors {
     /// Restores to `folder` and opens the household in `session`.
-    pub fn new(folder: &Path, keystore: KeystoreProvider, session: Session) -> Self {
+    pub fn new(
+        folder: &Path,
+        keystore: KeystoreProvider,
+        session: Session,
+        sync_queue: SyncQueue,
+        notices: SyncNotices,
+    ) -> Self {
         let files = HouseholdFileProvider::new(folder);
         let protector = KeyringProtector::new(keystore);
         let areas = AreaStore::new(files.clone());
         let device_log = DeviceLogStore::new(files.clone(), protector.clone());
         let keyrings = KeyringStore::new(files, protector);
         Self {
+            area_changes: AreaChanges::new(session.clone(), areas.clone(), sync_queue, notices),
             background_area: BackgroundArea::new(keyrings.clone(), areas.clone(), session.clone()),
             households: HouseholdStore::new(areas, device_log, keyrings),
             session,
@@ -147,6 +175,27 @@ impl RestoreInteractors {
     /// Forgets the opened backup, for whoever only checked it.
     pub fn close_backup(&mut self) {
         self.pending.discard();
+    }
+
+    /// Brings what is missing from the opened private part into the private area
+    /// of whoever uses this device, if both are the same person.
+    pub fn recover_private_entries(&mut self) -> Result<RecoverEntriesOutcome, SaveError> {
+        let Some(part) = self.pending.read_private_part() else {
+            return Ok(RecoverEntriesOutcome::Outdated);
+        };
+        let access = self.session.read_known_devices().access;
+        let mut outcome = RecoverEntriesOutcome::Locked;
+        self.area_changes.save_and_commit(|open| {
+            let (recovered, private) = PrivateRecovery::run(open, &access, part);
+            outcome = recovered;
+            private
+        })?;
+        // Whoever only has to open the private area or to merge the persons
+        // need not type both sheets again.
+        if matches!(outcome, RecoverEntriesOutcome::Recovered(_)) {
+            self.pending.discard();
+        }
+        Ok(outcome)
     }
 
     /// Founds a new household with the content of the opened backup and opens
@@ -223,6 +272,7 @@ mod tests {
         log_identifiers::LogIdentifiers,
         visibility::Visibility,
     };
+    use mentalibra_sync::sync_peer_provider::test_data::loopback_peers;
 
     use super::*;
     use crate::{
@@ -232,12 +282,14 @@ mod tests {
             CalendarPeriod, CalendarRowSubject, CalendarView, EventInput, OccurrenceKey,
             TaskEditInput, TaskFilter, TaskInput,
         },
+        household_interactors::{HouseholdInteractors, MergeMembersOutcome},
+        household_invitation_rules::HouseholdInvitationPurpose,
         household_tasks::EditTaskOutcome,
         setup_interactors::{
             StartOutcome, UnlockOutcome,
             test_data::{PIN, TestDevice, unheard_queue},
         },
-        sync_notices::SyncNotices,
+        sync_interactors::test_data::TestHome,
         task_interactors::TaskInteractors,
     };
 
@@ -256,6 +308,8 @@ mod tests {
             device.folder.path(),
             device.keystore.clone(),
             session.clone(),
+            unheard_queue(),
+            SyncNotices::default(),
         )
     }
 
@@ -296,7 +350,16 @@ mod tests {
         let shared = Visibility::Shared;
         create_task(&app, "Water the plants", Some(&alex), shared);
         create_task(&app, "Fix the bicycle", Some(&robin), shared);
-        create_task(&app, "Buy a present", None, Visibility::Private);
+        let present = TaskInput {
+            title: "Buy a present".into(),
+            visibility: Visibility::Private,
+            assignee: None,
+            person_ids: vec![robin.clone()],
+            due: None,
+        };
+        tasks(&app.device, &app.session)
+            .create_task(present)
+            .unwrap();
         let event = EventInput {
             title: "Swimming".into(),
             place: None,
@@ -689,5 +752,93 @@ mod tests {
         assert_eq!(restored, RestoreHouseholdOutcome::Outdated);
         let restored = page.restore_household(&draft, PIN).unwrap();
         assert!(matches!(restored, RestoreHouseholdOutcome::Restored(_)));
+    }
+
+    /// Every device is gone. Robin restores the household, and Alex, who made
+    /// the backup, comes back with a new phone.
+    #[test]
+    fn whoever_comes_back_fetches_their_private_area() {
+        let (file, lines, personal_lines) = lose_everything();
+        let mut peers = loopback_peers(2).into_iter();
+        let robin = TestHome::new(peers.next().unwrap());
+        let mut page = restore(&robin.device, &robin.session);
+        let preview = open(&mut page, &file, &lines);
+        let former = member_id(&preview, "Alex");
+        page.restore_household(&draft(member_id(&preview, "Robin")), PIN)
+            .unwrap();
+        let name = "Alex".into();
+        let new_person = HouseholdInvitationPurpose::NewPerson { name };
+        let alex = robin.invite(peers.next().unwrap(), new_person);
+
+        let mut page = restore(&alex.device, &alex.session);
+        let open_both = |page: &mut RestoreInteractors| {
+            open(page, &file, &lines);
+            let opened = page.open_private_part(&former, &personal_lines);
+            assert_eq!(opened, OpenPrivatePartOutcome::Opened);
+        };
+        let recover = |page: &mut RestoreInteractors| page.recover_private_entries().unwrap();
+        assert_eq!(recover(&mut page), RecoverEntriesOutcome::Outdated);
+        open_both(&mut page);
+        assert_eq!(recover(&mut page), RecoverEntriesOutcome::OtherPerson);
+
+        let household = HouseholdInteractors::new(
+            alex.device.folder.path(),
+            alex.session.clone(),
+            alex.queue.clone(),
+            alex.notices.clone(),
+        );
+        let members = household.show_household().members;
+        assert_eq!(members.len(), 3);
+        let me = members.into_iter().find(|member| member.is_me).unwrap();
+        let merged = household.merge_members(&former, &me.member_id).unwrap();
+        assert!(matches!(merged, MergeMembersOutcome::Merged(_)));
+
+        alex.session.forget_private_area();
+        assert_eq!(recover(&mut page), RecoverEntriesOutcome::Locked);
+        alex.device
+            .private_interactors(&alex.session)
+            .open_private_area(PIN)
+            .unwrap();
+        assert_eq!(recover(&mut page), RecoverEntriesOutcome::Recovered(1));
+        assert_eq!(recover(&mut page), RecoverEntriesOutcome::Outdated);
+        open_both(&mut page);
+        assert_eq!(recover(&mut page), RecoverEntriesOutcome::Recovered(0));
+
+        let rows = tasks(&alex.device, &alex.session)
+            .show_tasks(TaskFilter::All)
+            .rows;
+        let rows: Vec<_> = rows
+            .iter()
+            .map(|row| (row.title.as_str(), row.person_names.as_slice()))
+            .collect();
+        assert_eq!(rows.len(), 3);
+        // Robin has another identifier today, too.
+        assert!(rows.contains(&("Buy a present", &["Robin".to_owned()])));
+        let private = alex.open_areas().1.document;
+        assert!(HouseholdDocumentMapper::read_personal_sheet(&private).is_none());
+        // Nothing of it reaches the family.
+        assert!(!robin_sees(&robin, "Buy a present"));
+    }
+
+    fn robin_sees(robin: &TestHome, title: &str) -> bool {
+        let rows = tasks(&robin.device, &robin.session)
+            .show_tasks(TaskFilter::All)
+            .rows;
+        rows.iter().any(|row| row.title == title)
+    }
+
+    /// Nothing was lost but an entry.
+    #[test]
+    fn whoever_is_still_here_fetches_what_is_missing() {
+        let app = BackedUpDevice::new();
+        create_task(&app, "Buy a present", None, Visibility::Private);
+        let lines = app.replace_sheet();
+        let personal_lines = app.replace_personal_sheet();
+        app.choose_folder();
+        let mut page = restore(&app.device, &app.session);
+        let preview = open(&mut page, &app.read_backup(), &lines);
+        page.open_private_part(&preview.saved_by_member_id, &personal_lines);
+        let recovered = page.recover_private_entries().unwrap();
+        assert_eq!(recovered, RecoverEntriesOutcome::Recovered(0));
     }
 }

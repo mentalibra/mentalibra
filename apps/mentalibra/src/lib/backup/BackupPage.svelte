@@ -9,6 +9,7 @@
     chooseBackupFolder,
     closeBackup,
     privateText,
+    recoveredText,
     savedTexts,
     showBackupStatus,
     type BackupPreview,
@@ -18,6 +19,7 @@
   import BackupPreviewView from "./BackupPreviewView.svelte";
   import OpenBackupForm from "./OpenBackupForm.svelte";
   import PersonalSheetPage from "./PersonalSheetPage.svelte";
+  import RecoverPrivateForm from "./RecoverPrivateForm.svelte";
 
   type Props = { household: HouseholdSummary; onnewsheet: () => void };
 
@@ -28,7 +30,10 @@
   let status = $state<BackupStatus | null>(null);
   let problem = $state<MessageKey | null>(null);
   let busy = $state(false);
-  let step = $state<"status" | "check" | "checked" | "personalSheet">("status");
+  let step = $state<
+    "status" | "check" | "checked" | "personalSheet" | "recover"
+  >("status");
+  let recoveredCount = $state<number | null>(null);
   let preview = $state.raw<BackupPreview | null>(null);
 
   async function load() {
@@ -66,6 +71,12 @@
     void closeBackup();
   }
 
+  function showRecovered(count: number) {
+    recoveredCount = count;
+    step = "status";
+    void load();
+  }
+
   /** Otherwise the private area would only be in the next backup. */
   async function backUpPrivateArea() {
     step = "status";
@@ -95,11 +106,24 @@
         onopened={showPreview}
         oncancel={() => (step = "status")}
       />
+    {:else if step === "recover"}
+      <RecoverPrivateForm
+        onrecovered={showRecovered}
+        oncancel={() => (step = "status")}
+      />
     {:else if step === "checked" && preview}
       <p role="status">{t(locale, "backupCheckPassed")}</p>
       <BackupPreviewView {preview} />
       <button onclick={() => (step = "status")}>{t(locale, "back")}</button>
     {:else}
+      {#if recoveredCount !== null}
+        <p role="status">
+          {recoveredText(locale, recoveredCount)}
+          {#if status && !status.personal_sheet_id}
+            {t(locale, "recoveredNewSheet")}
+          {/if}
+        </p>
+      {/if}
       <p>{t(locale, "backupPurpose")}</p>
       {#if status}
         {#each savedTexts(locale, status) as text (text)}
@@ -150,6 +174,15 @@
               ? "newPersonalSheet"
               : "createPersonalSheet",
           )}
+        </button>
+        <button
+          class="quiet"
+          onclick={() => {
+            recoveredCount = null;
+            step = "recover";
+          }}
+        >
+          {t(locale, "recoverPrivate")}
         </button>
       {:else if problem}
         <p role="alert">{t(locale, problem)}</p>

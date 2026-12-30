@@ -133,6 +133,7 @@ pub fn run() {
             backup::verify_personal_sheet,
             backup::open_backup,
             backup::open_private_part,
+            backup::recover_private_entries,
             backup::restore_household,
             backup::show_backup_status,
             household::add_cared_for_person,

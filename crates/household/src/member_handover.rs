@@ -70,8 +70,8 @@ fn hand_over(mut area: KeyedArea, steps: &[MemberHandoverStep]) -> Option<KeyedA
     let before = area.document.document.get_heads();
     for step in steps {
         // Their private area is lost. Otherwise they would have two.
-        let document = HouseholdDocumentMapper::remove_areas(area.document, step.former);
-        area.document = MemberReplacement::replace(document, step.former, &step.member);
+        let document = HouseholdDocumentMapper::remove_areas(area.document, step.former_member_id);
+        area.document = MemberReplacement::replace(document, step.former_member_id, &step.member);
     }
     (area.document.document.get_heads() != before).then_some(area)
 }
@@ -259,7 +259,7 @@ mod tests {
 
         // A changed app writes it anyway.
         let succession = mentalibra_core::member_succession::MemberSuccession {
-            former: person(&robin),
+            former_member_id: person(&robin),
             member_id: person(&phone),
         };
         let mut family = phone.open_areas().0;

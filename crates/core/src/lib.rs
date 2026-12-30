@@ -90,6 +90,7 @@ pub mod person_factory;
 pub mod person_rules;
 pub mod person_update;
 mod planned_reminders;
+pub mod private_entry_copy;
 pub mod private_times;
 mod quiet_hours;
 pub mod received_area_rules;

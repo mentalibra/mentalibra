@@ -31,7 +31,10 @@ impl MemberSuccessionRules {
     ) -> Option<MemberSuccession> {
         Self::find_absent(household, access, former)?;
         find_present(household, access, member_id)?;
-        Some(MemberSuccession { former, member_id })
+        Some(MemberSuccession {
+            former_member_id: former,
+            member_id,
+        })
     }
 
     /// The successions that count. Those of somebody who still has a device
@@ -41,11 +44,16 @@ impl MemberSuccessionRules {
         household: &Household,
         access: &HouseholdAccess,
     ) -> Vec<MemberHandoverStep> {
-        let formers = successions.iter().map(|succession| succession.former);
+        let formers = successions
+            .iter()
+            .map(|succession| succession.former_member_id);
         formers
             .filter_map(|former| {
                 let member = Self::find_present_member(successions, household, access, former)?;
-                Some(MemberHandoverStep { former, member })
+                Some(MemberHandoverStep {
+                    former_member_id: former,
+                    member,
+                })
             })
             .collect()
     }
@@ -65,7 +73,9 @@ impl MemberSuccessionRules {
                 return None;
             }
             let mut entries = successions.iter();
-            current = entries.find(|entry| entry.former == current)?.member_id;
+            current = entries
+                .find(|entry| entry.former_member_id == current)?
+                .member_id;
             if let Some(member) = find_present(household, access, current) {
                 return Some(member);
             }
@@ -139,7 +149,7 @@ mod tests {
 
     fn succession(former: u8, member: u8) -> MemberSuccession {
         MemberSuccession {
-            former: id(former),
+            former_member_id: id(former),
             member_id: id(member),
         }
     }
@@ -151,7 +161,7 @@ mod tests {
         let number = |member: MemberId| (0..=u8::MAX).find(|n| id(*n) == member).unwrap();
         let pairs = steps.iter();
         pairs
-            .map(|step| (number(step.former), number(step.member.member_id)))
+            .map(|step| (number(step.former_member_id), number(step.member.member_id)))
             .collect()
     }
 

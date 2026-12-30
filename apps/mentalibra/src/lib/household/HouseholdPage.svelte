@@ -71,7 +71,7 @@
   {#if shown}
     <ul>
       {#each shown.members as member (member.member_id)}
-        <li>
+        <li class:editing={member.device_count === 0}>
           <button class="row" onclick={ondevices}>
             <strong>{member.name}</strong>
             {#if member.is_me}<em>{t(locale, "me")}</em>{/if}

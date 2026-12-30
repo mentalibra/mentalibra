@@ -11,7 +11,9 @@ use mentalibra_household::{
         VerifyPersonalSheetOutcome,
     },
     dialog::{BackupStatus, RestoreDraft},
-    restore_interactors::{OpenBackupOutcome, OpenPrivatePartOutcome, RestoreHouseholdOutcome},
+    restore_interactors::{
+        OpenBackupOutcome, OpenPrivatePartOutcome, RecoverEntriesOutcome, RestoreHouseholdOutcome,
+    },
 };
 use mentalibra_store::{
     backup::BackupFileProblem, backup_codec::MAX_FILE_BYTES, save_error::SaveError,
@@ -113,6 +115,18 @@ pub fn open_private_part(
             .restore
             .open_private_part(&former_member_id, &lines)
     })
+}
+
+#[tauri::command(async)]
+pub fn recover_private_entries(
+    app: AppHandle,
+    interactors: State<'_, SharedInteractors>,
+) -> Result<RecoverEntriesOutcome, String> {
+    interactors
+        .run(&app, |interactors| {
+            interactors.restore.recover_private_entries()
+        })
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command(async)]

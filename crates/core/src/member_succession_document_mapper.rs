@@ -16,7 +16,7 @@ pub struct MemberSuccessionDocumentMapper;
 
 impl MemberSuccessionDocumentMapper {
     pub fn write(mut area: AreaDocument, succession: &MemberSuccession) -> AreaDocument {
-        let key = format!("{}{}", schema::SUCCESSOR, succession.former);
+        let key = format!("{}{}", schema::SUCCESSOR, succession.former_member_id);
         let member_id = succession.member_id.to_string();
         put(&mut area.document, &ROOT, &key, member_id);
         area
@@ -30,7 +30,10 @@ impl MemberSuccessionDocumentMapper {
             .filter_map(|key| {
                 let former = MemberId::parse(key.strip_prefix(schema::SUCCESSOR)?)?;
                 let member_id = MemberId::parse(&text(&area.document, &ROOT, &key)?)?;
-                Some(MemberSuccession { former, member_id })
+                Some(MemberSuccession {
+                    former_member_id: former,
+                    member_id,
+                })
             })
             .collect()
     }
@@ -45,7 +48,7 @@ mod tests {
 
     fn succession(former: u8, member: u8) -> MemberSuccession {
         MemberSuccession {
-            former: MemberId::from_bytes([former; 16]),
+            former_member_id: MemberId::from_bytes([former; 16]),
             member_id: MemberId::from_bytes([member; 16]),
         }
     }
