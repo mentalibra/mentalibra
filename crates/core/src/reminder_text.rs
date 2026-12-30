@@ -5,15 +5,15 @@ use std::{fmt::Display, sync::LazyLock};
 use serde::Deserialize;
 
 use crate::{
-    household::RoutineId,
+    household::{RoutineId, TaskId},
     reminder::{
         NotificationChannel, NotificationContent, ReminderBundle, ReminderItem, ReminderItemKind,
-        ReminderKey, ReminderSubject,
+        ReminderSubject,
     },
 };
 
 /// More lines do not fit into a notification.
-const MOST_LINES: usize = 5;
+pub(crate) const MOST_LINES: usize = 5;
 
 /// Most characters of a title. Another device can write a longer one.
 const MOST_CHARS: usize = 100;
@@ -44,6 +44,7 @@ struct Texts {
     private_still_open: String,
     reminder_count: String,
     routines: String,
+    break_is_over: String,
     routine_starts_in: String,
     routine_starts_in_one: String,
     routine_starts_now: String,
@@ -73,7 +74,7 @@ impl ReminderText {
         let tag = create_tag(&bundle);
         let (title, lines) = match bundle.channel {
             NotificationChannel::Reminders => texts.describe_reminders(&bundle.items),
-            NotificationChannel::Routines => (texts.describe_start(&bundle.items), Vec::new()),
+            NotificationChannel::Routines => (texts.describe_nudge(&bundle.items), Vec::new()),
             // Nothing about the app itself goes through here.
             NotificationChannel::MorningSummary | NotificationChannel::Updates => {
                 texts.describe_day(&bundle.items)
@@ -95,18 +96,29 @@ impl ReminderText {
 /// the same time do not.
 fn create_tag(bundle: &ReminderBundle) -> String {
     let at = bundle.at.unix_millis;
-    match (bundle.channel, bundle.keys.first()) {
-        (NotificationChannel::Reminders, _) => format!("reminders:{at}"),
-        (
-            NotificationChannel::Routines,
-            Some(ReminderKey {
-                begins,
-                subject: ReminderSubject::RoutineStart(routine_id),
-            }),
-        ) => {
-            let routine_id = RoutineId::from_bytes(*routine_id);
-            format!("routine:{routine_id}:{}", begins.unix_millis)
-        }
+    let first = bundle.keys.first();
+    let subject = first.map(|key| (key.subject, key.begins));
+    if let Some((
+        ReminderSubject::RoutineStart(routine_id) | ReminderSubject::BreakEnd(routine_id),
+        begins,
+    )) = subject
+    {
+        let routine_id = RoutineId::from_bytes(routine_id);
+        return format!("routine:{routine_id}:{}", begins.unix_millis);
+    }
+    match bundle.channel {
+        // When it comes may change until it is known to be shown.
+        NotificationChannel::Reminders => match first.map(|key| (key.begins, key.subject)) {
+            Some((begins, ReminderSubject::Entry(id))) => {
+                format!(
+                    "reminders:{}:{}",
+                    begins.unix_millis,
+                    TaskId::from_bytes(id)
+                )
+            }
+            Some((begins, _)) => format!("reminders:{}", begins.unix_millis),
+            None => format!("reminders:{at}"),
+        },
         _ => format!("summary:{at}"),
     }
 }
@@ -180,11 +192,12 @@ impl Texts {
     }
 
     /// Says how long there still is, not at what time: that is what counts.
-    fn describe_start(&self, items: &[ReminderItem]) -> String {
+    fn describe_nudge(&self, items: &[ReminderItem]) -> String {
         let Some(item) = items.first() else {
             return String::new();
         };
         let template = match item.minutes_left.unwrap_or_default() {
+            _ if item.kind == ReminderItemKind::BreakEnd => self.break_is_over.clone(),
             ..=0 => self.routine_starts_now.clone(),
             1 => self.routine_starts_in_one.clone(),
             minutes => fill(&self.routine_starts_in, "{minutes}", minutes),
@@ -268,7 +281,10 @@ mod tests {
     use super::*;
     use crate::{
         household::Timestamp,
-        reminder::test_data::{TODAY, clock, moment},
+        reminder::{
+            ReminderKey,
+            test_data::{TODAY, clock, moment},
+        },
     };
 
     const EVENT: ReminderItemKind = ReminderItemKind::Event;
@@ -481,6 +497,26 @@ mod tests {
     }
 
     #[test]
+    fn after_a_break_it_says_what_comes_next() {
+        let over = || item(ReminderItemKind::BreakEnd, Some("Teeth"), Some(19));
+        let say = |language| compose(NotificationChannel::Routines, vec![over()], language).0;
+        assert_eq!(say("en"), "The break is over. Next: Teeth");
+        assert_eq!(say("de"), "Die Pause ist vorbei. Weiter mit: Teeth");
+        let key = ReminderKey {
+            begins: Timestamp { unix_millis: 9 },
+            subject: ReminderSubject::BreakEnd([1; 16]),
+        };
+        let bundle = ReminderBundle {
+            at: Timestamp { unix_millis: 5 },
+            channel: NotificationChannel::Routines,
+            items: vec![over()],
+            keys: vec![key],
+        };
+        let tag = ReminderText::compose(bundle, "en").tag;
+        assert_eq!(tag, format!("routine:{}:9", "01".repeat(16)));
+    }
+
+    #[test]
     fn only_routines_that_begin_together_are_two_notifications() {
         let tag = |channel, key: Option<ReminderKey>| {
             let bundle = ReminderBundle {
@@ -500,6 +536,15 @@ mod tests {
         assert_eq!(routine(1, 9), format!("routine:{}:9", "01".repeat(16)));
         assert_ne!(routine(1, 9), routine(2, 9));
         assert_ne!(routine(1, 9), routine(1, 10));
+        // It is the same one whenever it comes.
+        let remind = |subject| {
+            let begins = Timestamp { unix_millis: 7 };
+            let key = ReminderKey { begins, subject };
+            tag(NotificationChannel::Reminders, Some(key))
+        };
+        let expected = format!("reminders:7:{}", "01".repeat(16));
+        assert_eq!(remind(ReminderSubject::Entry([1; 16])), expected);
+        assert_eq!(remind(ReminderSubject::PrivateTask), "reminders:7");
         assert_eq!(tag(NotificationChannel::Reminders, None), "reminders:5");
         assert_eq!(tag(NotificationChannel::MorningSummary, None), "summary:5");
         let content = ReminderText::compose_test("en");

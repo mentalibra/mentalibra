@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     event::CalendarEntry,
     household::{FeedId, MemberId, Timestamp},
-    routine::PlannedRoutine,
+    run::RoutineDay,
     task_occurrence::TaskOccurrence,
 };
 
@@ -55,6 +55,28 @@ pub struct DeviceReminders {
     pub shown: Vec<ReminderKey>,
     /// As of the last time the private area was open.
     pub private_times: Vec<PrivateTime>,
+    /// What waits for the end of a routine or of the quiet hours. It comes
+    /// however long ago it was planned for, if that turns out to be over.
+    /// New fields only ever come last: the order is stored.
+    pub held: Vec<HeldReminder>,
+}
+
+/// A reminder that waits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeldReminder {
+    pub key: ReminderKey,
+    /// Since when a routine holds it back. Whatever happens to the routines
+    /// after that, it does not wait longer than from then on.
+    pub since: Option<Timestamp>,
+    /// When it was to come, as far as was known last.
+    pub until: Timestamp,
+}
+
+/// From one point in time until just before another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TimeSpan {
+    pub begins: Timestamp,
+    pub ends: Timestamp,
 }
 
 /// Tells one reminder from another, no matter when it comes.
@@ -76,6 +98,8 @@ pub enum ReminderSubject {
     /// The first step of a routine. New ones only ever come last: the numbers
     /// are stored.
     RoutineStart([u8; 16]),
+    /// The end of a break in a routine.
+    BreakEnd([u8; 16]),
 }
 
 /// When something private takes place, and nothing about what it is.
@@ -99,7 +123,7 @@ pub struct ReminderSources {
     pub occurrences: Vec<TaskOccurrence>,
     pub entries: Vec<CalendarEntry>,
     /// Those I carry out.
-    pub routines: Vec<PlannedRoutine>,
+    pub routines: Vec<RoutineDay>,
     /// The feeds that remind like events of our own.
     pub reminding_feeds: BTreeSet<FeedId>,
     pub preferences: ReminderPreferences,
@@ -140,6 +164,8 @@ pub enum ReminderItemKind {
     UnassignedTask,
     /// The first step of a routine, always on its own.
     RoutineStart,
+    /// The step after a break, always on its own.
+    BreakEnd,
 }
 
 /// People can set these apart in the settings of their phone.
@@ -249,6 +275,7 @@ pub(crate) mod test_data {
                 starts_at: moment(TODAY, 6, 0),
                 last_check_at: moment(TODAY, 6, 0),
                 shown: Vec::new(),
+                held: Vec::new(),
                 private_times: Vec::new(),
             },
         }

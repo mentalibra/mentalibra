@@ -1,6 +1,7 @@
 /** The call behind the page of today and what the page makes of it. */
 import { invoke } from "@tauri-apps/api/core";
 import type { CalendarRow } from "../calendar/calendar.ts";
+import type { RunSummary } from "../routines/runs.ts";
 import {
   visibleRows,
   withCompleted,
@@ -12,6 +13,8 @@ import {
 export type TodaySummary = {
   /** Like 2026-12-24. */
   date: string;
+  /** Mine that are running or about to begin. */
+  routines: RunSummary[];
   events: CalendarRow[];
   /** Mine. */
   due_today: TaskRow[];
@@ -66,7 +69,10 @@ export function visibleToday(
     events,
     sections,
     tomorrow: tomorrow && isVisible(tomorrow) ? tomorrow : null,
-    isEmpty: events.length === 0 && sections.length === 0,
+    isEmpty:
+      today.routines.length === 0 &&
+      events.length === 0 &&
+      sections.length === 0,
   };
 }
 

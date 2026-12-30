@@ -21,4 +21,4 @@ An evening with children has a goal, such as "in bed at eight", and several step
 - Earlier versions of the app keep the routines of others in the document but neither show them nor remind of them.
 - A routine that cannot be read is shown as such and can only be deleted. Its data stays as it is.
 - Whoever goes back to an earlier version of the app loses the record of what this device has already shown, because it does not know the nudge. The record begins anew.
-- Whether a routine was carried out is not known yet. The nudge therefore also comes if somebody has begun early.
+- Whether a routine was carried out and what waits meanwhile is decided in ADR 0026.

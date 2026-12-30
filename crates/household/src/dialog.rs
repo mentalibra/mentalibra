@@ -9,6 +9,7 @@ use mentalibra_core::{
     list_draft::ListProblem,
     reminder::{NotificationAccess, ReminderPreferences, ReminderProblem},
     routine_draft::RoutineProblem,
+    run::{RunState, RunStepState},
     task_draft::AssignmentScope,
     visibility::Visibility,
 };
@@ -373,6 +374,8 @@ pub struct FeedSummary {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct TodaySummary {
     pub date: Date,
+    /// Mine that are running or about to begin.
+    pub routines: Vec<RunSummary>,
     pub events: Vec<CalendarRow>,
     /// Mine.
     pub due_today: Vec<TaskRow>,
@@ -895,6 +898,39 @@ pub struct StepRow {
 pub enum PreviewRoutineOutcome {
     Planned(Vec<StepRow>),
     Invalid(RoutineProblem),
+}
+
+/// A routine on one day. The page hands it back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunKey {
+    /// Hexadecimal.
+    pub routine_id: String,
+    /// The day of its goal where the routine belongs.
+    pub day: Date,
+}
+
+/// How far a routine is on one day.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RunSummary {
+    pub key: RunKey,
+    pub title: String,
+    pub state: RunState,
+    pub steps: Vec<RunStepRow>,
+    pub goal_time: Time,
+    /// Only if it is going to take noticeably longer.
+    pub expected_time: Option<Time>,
+    /// Only if there is noticeably more time than needed.
+    pub spare_minutes: Option<i64>,
+    /// Only if this device has another one.
+    pub other_time_zone: Option<String>,
+}
+
+/// A step and how far it is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RunStepRow {
+    pub step: StepRow,
+    pub extra_minutes: u16,
+    pub state: RunStepState,
 }
 
 /// How creating a routine ended.

@@ -15,7 +15,13 @@ use crate::{
 };
 
 /// First byte of the encoded record. Raise it when the layout changes.
-const FORMAT: u8 = 1;
+const FORMAT: u8 = 2;
+
+/// The same without what is held back, which comes last.
+const FORMAT_WITHOUT_HELD: u8 = 1;
+
+/// An empty list in that place.
+const NOTHING_HELD: u8 = 0;
 
 /// Keeps [`DeviceReminders`] encrypted with the device's master key and
 /// replaces the file whole. Clones wait for each other.
@@ -92,10 +98,13 @@ impl ReminderStore {
 
 /// `None` if it is damaged or was written by a newer app.
 fn decode(bytes: &[u8]) -> Option<DeviceReminders> {
-    let (&FORMAT, content) = bytes.split_first()? else {
-        return None;
+    let (&format, content) = bytes.split_first()?;
+    let content = match format {
+        FORMAT => content.to_vec(),
+        FORMAT_WITHOUT_HELD => [content, &[NOTHING_HELD]].concat(),
+        _ => return None,
     };
-    match postcard::take_from_bytes(content) {
+    match postcard::take_from_bytes(&content) {
         Ok((record, [])) => Some(record),
         _ => None,
     }
@@ -103,7 +112,7 @@ fn decode(bytes: &[u8]) -> Option<DeviceReminders> {
 
 #[cfg(test)]
 mod tests {
-    use mentalibra_core::reminder::{PrivateTime, ReminderKey, ReminderSubject};
+    use mentalibra_core::reminder::{HeldReminder, PrivateTime, ReminderKey, ReminderSubject};
     use tempfile::{TempDir, tempdir};
 
     use super::*;
@@ -129,6 +138,14 @@ mod tests {
             ends: Some(at(60)),
             is_event: true,
         }];
+        record.held = vec![HeldReminder {
+            key: ReminderKey {
+                begins: at(70),
+                subject: ReminderSubject::PrivateTask,
+            },
+            since: Some(at(75)),
+            until: at(80),
+        }];
         record
     }
 
@@ -153,6 +170,24 @@ mod tests {
         store.change(at(2), |record| record).unwrap();
         let expected = full(ReminderHistory::begin(at(2)));
         assert_eq!(store.load(at(9)).unwrap(), expected);
+    }
+
+    /// An update of the app must not forget what was shown.
+    #[test]
+    fn a_record_of_an_earlier_app_is_still_read() {
+        let mut record = full(ReminderHistory::begin(at(4)));
+        record.held.clear();
+        let earlier = (
+            record.is_silent,
+            record.starts_at,
+            record.last_check_at,
+            &record.shown,
+            &record.private_times,
+        );
+        let bytes = postcard::to_extend(&earlier, vec![1]).unwrap();
+        assert_eq!(decode(&bytes), Some(record));
+        assert_eq!(decode(&[&bytes[..], &[0]].concat()), None);
+        assert_eq!(decode(&[&[3], &bytes[1..]].concat()), None);
     }
 
     #[test]

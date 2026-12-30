@@ -34,6 +34,7 @@ mod private;
 mod recovery;
 mod reminder_system;
 mod routines;
+mod runs;
 mod scan_spike;
 mod settings;
 mod setup;
@@ -196,6 +197,12 @@ pub fn run() {
             routines::edit_routine,
             routines::delete_routine,
             routines::restore_routine,
+            runs::show_run,
+            runs::start_step,
+            runs::undo_step,
+            runs::extend_step,
+            runs::finish_run,
+            runs::skip_run,
             calendar::create_event,
             calendar::delete_event,
             calendar::delete_event_day,
