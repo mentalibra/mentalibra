@@ -311,7 +311,7 @@
     font-weight: 400;
     color: inherit;
     background: var(--ground);
-    border: 1px solid #7c878b;
+    border: 1px solid var(--field-line);
     border-radius: var(--radius);
   }
 

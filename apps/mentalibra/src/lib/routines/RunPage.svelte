@@ -97,20 +97,19 @@
 
 <svelte:document {onvisibilitychange} />
 
-<PageFrame title={begin.title}>
+<PageFrame title={begin.title} lead={run ? goalText(locale, run) : undefined}>
   {#if problem}
     <p role="alert">{t(locale, problem)}</p>
   {/if}
   {#if run}
     {@const shown = run}
-    <p class="goal" aria-live="polite">{goalText(locale, shown)}</p>
     {#if shown.other_time_zone}
       {@const zone = shown.other_time_zone}
       <p class="hint">
         {t(locale, "routineTimeZone").replace("{zone}", () => zone)}
       </p>
     {/if}
-    <ol>
+    <ol class="card">
       {#each shown.steps as row (row.step.step_id)}
         {@const { step, extra_minutes: extra, state } = row}
         <li
@@ -197,11 +196,6 @@
 </PageFrame>
 
 <style>
-  .goal {
-    font-size: 1.4rem;
-    font-weight: 600;
-  }
-
   .hint {
     font-size: 0.9em;
     opacity: 0.85;
@@ -244,9 +238,9 @@
 
   .current {
     font-weight: 600;
-    background: var(--raised);
-    border-left: 4px solid var(--accent);
-    padding-left: calc(0.75rem - 4px);
+    background: var(--soft);
+    border: 0;
+    border-radius: var(--radius);
   }
 
   .next {

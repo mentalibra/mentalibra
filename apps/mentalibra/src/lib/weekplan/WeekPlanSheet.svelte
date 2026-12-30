@@ -39,7 +39,11 @@
 <!-- As wide as what is around it, with everything in proportion: on paper one
      unit is a millimetre. -->
 <div class="room">
-  <div class="sheet" style:--box={size.boxHeight}>
+  <div
+    class="sheet"
+    class:children={look === "Children"}
+    style:--box={size.boxHeight}
+  >
     <header>
       <strong>{title}</strong>
       {#if range}<span>{range}</span>{/if}
@@ -49,10 +53,25 @@
         <div class="weekday">{name}</div>
       {/each}
       {#each dayParts as part (part)}
-        <div class="part">{t(locale, partNames[part])}</div>
+        <div class="part {part}">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            {#if part === "evening"}
+              <path d="M19 14.5A8 8 0 0 1 9.5 5a8 8 0 1 0 9.5 9.5z" />
+            {:else if part === "morning"}
+              <path
+                d="M5 17a7 7 0 0 1 14 0zM2 20h20M12 3v4M4 8l2 2M20 8l-2 2"
+              />
+            {:else}
+              <path
+                d="M12 7a5 5 0 1 0 0 10a5 5 0 0 0 0-10M12 1v3M12 20v3M1 12h3M20 12h3M4 4l2 2M18 18l2 2M4 20l2-2M18 6l2-2"
+              />
+            {/if}
+          </svg>
+          {t(locale, partNames[part])}
+        </div>
         {#each days as day, index (index)}
           {@const { shown, more } = fitRows(day[part], size.slots[part])}
-          <div class="cell" style:--slots={size.slots[part]}>
+          <div class="cell {part}" style:--slots={size.slots[part]}>
             {#each shown as row, place (place)}
               {@const picture = pictureOf(row.symbol)}
               {@const details = detailsText(locale, row, { times, names })}
@@ -198,6 +217,80 @@
     overflow-wrap: anywhere;
     font-weight: 600;
     hyphens: auto;
+  }
+
+  .part svg {
+    display: none;
+  }
+
+  /* On the wall of a child's room: colours tell the parts of a day apart, also
+     for those who cannot read yet. Everything can still be read in grey. */
+  .children {
+    color: #33213f;
+    print-color-adjust: exact;
+  }
+
+  .children .week {
+    border: 0;
+  }
+
+  .children .weekday {
+    font-size: calc(4.4 * var(--mm));
+  }
+
+  .children .part {
+    display: flex;
+    align-items: center;
+    gap: calc(1.5 * var(--mm));
+    padding: calc(0.6 * var(--mm)) calc(3 * var(--mm));
+    border: 0;
+    border-radius: calc(4 * var(--mm)) calc(4 * var(--mm)) 0 0;
+    font-size: calc(3.4 * var(--mm));
+  }
+
+  .children .part svg {
+    display: block;
+    height: calc(4.4 * var(--mm));
+    fill: #fff;
+    stroke: currentColor;
+    stroke-width: 1.8;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  .children .cell:not(:nth-child(8n)) {
+    border-inline-end: calc(0.5 * var(--mm)) solid #fff;
+  }
+
+  .children .box img {
+    box-sizing: border-box;
+    padding: calc(1 * var(--mm));
+    border-radius: 50%;
+    background: #fff;
+  }
+
+  .children .part.morning {
+    background: #ffc94f;
+  }
+
+  .children .cell.morning {
+    background: #fff2cc;
+  }
+
+  .children .part.afternoon {
+    background: #ff9a7d;
+  }
+
+  .children .cell.afternoon {
+    background: #ffe5da;
+  }
+
+  .children .part.evening {
+    background: #b9a5f5;
+  }
+
+  .children .cell.evening {
+    background: #ebe4fc;
   }
 
   /* Only for this page: the recovery sheet is upright. */

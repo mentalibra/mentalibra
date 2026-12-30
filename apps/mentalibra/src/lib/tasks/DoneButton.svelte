@@ -27,14 +27,22 @@
     width: var(--touch-size);
     margin: 0 0 0 -0.8rem;
     padding: 0;
-    color: inherit;
+    color: var(--accent);
     background: transparent;
+  }
+
+  [aria-checked="true"] circle {
+    fill: var(--accent);
+  }
+
+  [aria-checked="true"] path {
+    stroke: var(--on-accent);
   }
 
   svg {
     display: block;
-    width: 1.4rem;
-    height: 1.4rem;
+    width: 1.6rem;
+    height: 1.6rem;
     margin: auto;
     fill: none;
     stroke: currentColor;

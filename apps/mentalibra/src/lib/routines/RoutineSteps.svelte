@@ -37,7 +37,7 @@
 
 <fieldset>
   <legend>{t(locale, "routineSteps")}</legend>
-  <ol>
+  <ol class="card">
     {#each steps as step, index (step.key)}
       <li>
         <div class="title">
@@ -164,7 +164,7 @@
     font: inherit;
     color: inherit;
     background: transparent;
-    border: 1px solid #7c878b;
+    border: 1px solid var(--field-line);
     border-radius: var(--radius);
     padding: 0.5rem;
   }
