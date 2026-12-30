@@ -233,9 +233,9 @@ mod tests {
         let (mut family, _) = fixture.home.open_areas();
         let bytes = family.document.document.save_nocompress();
         let id = fixture.feed_id.to_string();
-        for secret in ["Session", "Therapy", "example.org", id.as_str(), "busy:"] {
-            let mut parts = bytes.windows(secret.len());
-            assert!(!parts.any(|part| part == secret.as_bytes()), "{secret}");
+        for word in ["Session", "Therapy", "example.org", id.as_str(), "busy:"] {
+            let mut parts = bytes.windows(word.len());
+            assert!(!parts.any(|part| part == word.as_bytes()), "{word}");
         }
     }
 
