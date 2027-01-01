@@ -693,12 +693,14 @@ mod tests {
         let (_device, _session, interactors) = founded();
         let task_id = TaskId::from_bytes([7; 16]);
         let me = interactors.persons.find_own();
+        // What was done long ago is not in the list any more.
+        let today = ClockProvider::read_local_time().today;
         let said = |device: u8, answer, next_steps| Completion {
             number: 1,
             device_id: DeviceId::from_bytes([device; 16]),
             due: None,
             at: Timestamp { unix_millis: 5 },
-            on: date(2026, 12, 1),
+            on: today,
             completed_by: me,
             answer: Some(answer),
             next_steps,
