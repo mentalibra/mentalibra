@@ -10,6 +10,7 @@ use crate::{
     next_step_rules::NextStepRules,
     question::{Answer, Question},
     size::SizeKind,
+    size_rules::SizeRules,
 };
 
 /// Writes each as one JSON text: the question of one device and the steps of
@@ -84,6 +85,7 @@ impl QuestionCodec {
         })
     }
 
+    /// `None` if it is broken or more than the rules allow.
     pub fn decode_answer(text: &str) -> Option<Answer> {
         Some(match from_json(text)? {
             StoredAnswer::Yes => Answer::Yes,
@@ -93,11 +95,16 @@ impl QuestionCodec {
                 person,
                 kind,
                 value,
-            } => Answer::NewSize {
-                person_id: MemberId::parse(&person)?,
-                kind: decode_kind(kind),
-                value,
-            },
+            } => {
+                let kind = decode_kind(kind);
+                SizeRules::check_kind(&kind).ok()?;
+                SizeRules::check_value(&value).ok()?;
+                Answer::NewSize {
+                    person_id: MemberId::parse(&person)?,
+                    kind,
+                    value,
+                }
+            }
         })
     }
 
@@ -264,6 +271,17 @@ mod tests {
         assert_eq!(QuestionCodec::decode(&longest), Some(shoes_fit()));
         for text in ["", r#""perhaps""#, r#"{"new_size":{"value":"31"}}"#] {
             assert_eq!(QuestionCodec::decode_answer(text), None, "{text}");
+        }
+        let person_id = draft().person_id;
+        let value = "31".to_owned();
+        let nameless = Answer::NewSize {
+            person_id,
+            kind: SizeKind::Other(String::new()),
+            value,
+        };
+        for answer in [new_size(" "), new_size(&"3".repeat(1000)), nameless] {
+            let text = QuestionCodec::encode_answer(&answer);
+            assert_eq!(QuestionCodec::decode_answer(&text), None);
         }
         let odd = QuestionCodec::encode_answer(&new_size("31")).replace(&person, "odd");
         assert_eq!(QuestionCodec::decode_answer(&odd), None);

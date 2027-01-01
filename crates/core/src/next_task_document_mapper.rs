@@ -125,16 +125,19 @@ fn read_changes(document: &AutoCommit, mut task: Task, visibility: Visibility) -
         let offer_key = format!("{prefix}{}", schema::OFFER);
         task.offers = offers_in(document, &ROOT, &offer_key);
     }
+    let is_odd = |field: &str| fields.contains_key(field) && text(field).is_none();
     let due = text(schema::DUE).map(NextTaskCodec::decode_due);
-    let has_unreadable_due = due == Some(None);
+    let has_unreadable_due = due == Some(None) || is_odd(schema::DUE);
     if let Some(due) = due {
         task.due = due.flatten();
+    } else if has_unreadable_due {
+        task.due = None;
     }
     if let Some(steps) = text(schema::NEXT_STEPS) {
         task.next_steps = NextStepCodec::decode(steps).unwrap_or_default();
     }
     let question = text(schema::QUESTION).map(NextTaskCodec::decode_question);
-    let has_unreadable_question = question == Some(None);
+    let has_unreadable_question = question == Some(None) || is_odd(schema::QUESTION);
     if let Some(question) = question {
         task.question = question.flatten();
     }
@@ -648,6 +651,12 @@ mod tests {
         assert!(found.has_unreadable_due && found.has_unreadable_question);
         assert_eq!((found.task.due, found.task.assignee), (None, None));
         assert_eq!(found.task.next_steps, []);
+        // Something that is no text at all is not the same as nothing.
+        put(&mut area.document, &ROOT, &format!("{prefix}due"), 7);
+        put(&mut area.document, &ROOT, &key, 7);
+        let found = find(&area, "Extend the ad");
+        assert!(found.has_unreadable_due && found.has_unreadable_question);
+        assert_eq!(found.task.due, None);
     }
 
     #[test]
