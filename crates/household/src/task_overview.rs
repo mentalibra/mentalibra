@@ -197,7 +197,7 @@ fn create_row(occurrence: &TaskOccurrence, names: &Names<'_>, local_time: &Local
         draft: occurrence.into(),
         is_substituted: occurrence.is_substituted,
         is_recurring: is_recurring(occurrence),
-        follows_task: task.origin.is_some(),
+        follows_task: task.origin.is_some() || task.gift_for.is_some(),
         assignee_name: assignee
             .filter(|person| person.is_member)
             .map(|person| person.name.clone()),
@@ -339,8 +339,9 @@ mod tests {
 
     use jiff::civil::{date, time};
     use mentalibra_core::{
-        household::{DeviceId, OfferId, TaskId, Timestamp},
+        household::{DeviceId, EventId, OfferId, TaskId, Timestamp},
         membership::Membership,
+        next_step::TaskOrigin,
         question::Answer,
         responsibility::Refusal,
         task::{Completion, Recurrence, Rhythm, Task, TaskDue},
@@ -374,6 +375,7 @@ mod tests {
                 has_unreadable_question: false,
                 is_ended: false,
                 task: Task {
+                    gift_for: None,
                     question: None,
                     last_date: None,
                     next_steps: Vec::new(),
@@ -477,6 +479,21 @@ mod tests {
             let rows = build(filter, tasks(), TODAY);
             assert_eq!(titles(&rows), expected, "{filter:?}");
         }
+    }
+
+    #[test]
+    fn what_comes_after_something_else_says_so() {
+        let mut next = task("a", Visibility::Shared, None);
+        next.entry.task.origin = Some(TaskOrigin {
+            task_id: TaskId::from_bytes([9; 16]),
+            number: 1,
+        });
+        let mut gift = task("b", Visibility::Shared, None);
+        gift.entry.task.gift_for = Some(EventId::from_bytes([9; 16]));
+        let usual = task("c", Visibility::Shared, None);
+        let rows = build(TaskFilter::All, vec![next, gift, usual], TODAY);
+        let follows: Vec<_> = rows.iter().map(|row| row.follows_task).collect();
+        assert_eq!(follows, [true, true, false]);
     }
 
     #[test]
@@ -650,6 +667,7 @@ mod tests {
             rows.iter().map(|row| row.number).collect()
         };
         let mut due = TaskDue {
+            lead_days: 0,
             number: 1,
             date: old,
             rhythm_date: old,
@@ -891,6 +909,7 @@ mod tests {
         let recurring = |assignee| {
             let mut occurrence = task("bins", Visibility::Shared, assignee);
             occurrence.entry.task.due = Some(TaskDue {
+                lead_days: 0,
                 number: 1,
                 date: TODAY,
                 rhythm_date: TODAY,

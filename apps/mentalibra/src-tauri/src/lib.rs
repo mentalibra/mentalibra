@@ -23,6 +23,7 @@ mod background_updates;
 mod background_wake;
 mod backup;
 mod backup_folder_system;
+mod birthdays;
 mod calendar;
 mod device_system;
 mod feeds;
@@ -205,6 +206,9 @@ pub fn run() {
             lists::uncheck_list_item,
             lists::remove_list_item,
             lists::turn_item_into_task,
+            lists::reset_list,
+            lists::undo_list_reset,
+            lists::copy_list,
             responsibilities::show_responsibilities,
             responsibilities::show_responsibility,
             responsibilities::create_responsibility,
@@ -222,6 +226,8 @@ pub fn run() {
             routines::delete_routine,
             routines::restore_routine,
             routines::decline_suggestion,
+            birthdays::show_birthday_candidates,
+            birthdays::add_birthdays,
             sizes::show_sizes,
             sizes::save_size,
             sizes::remove_size,

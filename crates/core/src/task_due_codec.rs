@@ -31,6 +31,9 @@ impl TaskDueCodec {
             fields.push((schema::RHYTHM, rhythm.to_owned()));
             fields.extend(weekdays.map(|weekdays| (schema::WEEKDAYS, weekdays)));
         }
+        if due.lead_days > 0 {
+            fields.push((schema::LEAD_DAYS, due.lead_days.to_string()));
+        }
         fields
     }
 
@@ -65,6 +68,10 @@ impl TaskDueCodec {
             rhythm_date: field(schema::RHYTHM_DATE)?.parse().ok()?,
             time,
             recurrence,
+            lead_days: match field(schema::LEAD_DAYS) {
+                Some(days) => days.parse().ok()?,
+                None => 0,
+            },
         };
         // Whatever this app would not write itself comes from a newer one.
         (Self::encode(&due).len() == fields.len()).then_some(due)

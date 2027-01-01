@@ -147,6 +147,7 @@ mod tests {
             question: None,
             next_steps: Vec::new(),
             origin: None,
+            gift_for: None,
             created_at: Timestamp { unix_millis: 1 },
             trashed_at: None,
         };

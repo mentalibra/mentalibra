@@ -82,6 +82,10 @@ id_type!(
     ItemId
 );
 id_type!(
+    /// Identifies one time at which a list was reset.
+    ResetId
+);
+id_type!(
     /// Identifies a routine.
     RoutineId
 );

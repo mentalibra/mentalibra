@@ -9,6 +9,7 @@ use mentalibra_core::job::{BackgroundSummary, JobTrigger};
 use mentalibra_household::{
     area_access_interactors::AreaAccessInteractors,
     backup_interactors::BackupInteractors,
+    birthday_interactors::BirthdayInteractors,
     calendar_interactors::CalendarInteractors,
     dialog::SyncNoticeSummary,
     feed_interactors::FeedInteractors,
@@ -58,6 +59,7 @@ pub struct Interactors {
     pub lists: ListInteractors,
     pub responsibilities: ResponsibilityInteractors,
     pub routines: RoutineInteractors,
+    pub birthdays: BirthdayInteractors,
     pub sizes: SizeInteractors,
     pub week_plan: WeekPlanInteractors,
     pub runs: RunInteractors,
@@ -149,6 +151,12 @@ impl Interactors {
                 household.notices.clone(),
             ),
             routines: RoutineInteractors::new(
+                &folder,
+                household.session.clone(),
+                household.sync_queue.clone(),
+                household.notices.clone(),
+            ),
+            birthdays: BirthdayInteractors::new(
                 &folder,
                 household.session.clone(),
                 household.sync_queue.clone(),

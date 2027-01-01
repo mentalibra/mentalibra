@@ -32,12 +32,12 @@
 //!              offer (JSON), number, trashed_at. detached (JSON): all it
 //!              began with, once the task before is gone from this area
 //!   due        { number, date, rhythm_date, time, time_zone, start, every,
-//!                rhythm, weekdays }
+//!                rhythm, weekdays, lead_days }
 //!   due and substitute are always replaced as a whole
 //!   list:<id>  { name, kind, created_at, trashed_at }
 //!   list_item:<id>
 //!              { list_id, text, store, urgency, done { at, by }, moved_at,
-//!                created_at }
+//!                reset_id, created_at }
 //!                In the same area as its list. The task it was turned into
 //!                has the same identifier
 //!   event:<id>:<field>
@@ -53,6 +53,9 @@
 //!              From another calendar: server_version (JSON), what that one
 //!              says, always replaced as a whole. It takes the place of
 //!              title, place, time and excluded:<day>
+//!              Of a birthday: source (JSON), the title, day and gift it was
+//!              added with. It stands in for title and time while they are
+//!              missing
 //!   feed:<id>:<field>
 //!              name, url, person:<id>, is_reminding, was_empty. Of a removed
 //!              one only removed_at is left, for good
@@ -76,6 +79,8 @@
 //!                Needs version 1
 //!   size:<id>  { member_id, kind, label, value, on, created_at }
 //!                Never changed, only removed
+//!   birthday:<event id>:is_known
+//!              says that the event has a source
 //!   event_symbol:<event id>
 //!              the name of the picture of a shared event
 //!   run:<routine id>:<day>:<field>
@@ -197,6 +202,7 @@ pub(crate) const STORE: &str = "store";
 pub(crate) const URGENCY: &str = "urgency";
 pub(crate) const DONE: &str = "done";
 pub(crate) const MOVED_AT: &str = "moved_at";
+pub(crate) const RESET_ID: &str = "reset_id";
 
 pub(crate) const PLACE: &str = "place";
 pub(crate) const BUSY_ID: &str = "busy_id";
@@ -246,6 +252,10 @@ pub(crate) const APPLIED_VERSION: &str = "applied_version";
 
 /// Starts the keys of all events.
 pub(crate) const EVENT: &str = "event:";
+/// What a birthday begins with, inside its event.
+pub(crate) const SOURCE: &str = "source";
+/// Starts the keys that say which events are birthdays.
+pub(crate) const BIRTHDAY: &str = "birthday:";
 /// Starts the keys of all busy blocks.
 pub(crate) const BUSY: &str = "busy:";
 /// Starts the keys of all feeds.
@@ -281,6 +291,8 @@ pub(crate) const NEXT_TASK: &str = "next_task:";
 pub(crate) const ASSIGNMENT: &str = "assignment";
 pub(crate) const COMPLETION: &str = "completion:";
 pub(crate) const DETACHED: &str = "detached";
+/// How many days before the date of the rhythm.
+pub(crate) const LEAD_DAYS: &str = "lead_days";
 pub(crate) const NOTES: &str = "notes";
 /// Starts the key of the answer to an offer, inside its responsibility.
 pub(crate) const REFUSAL: &str = "refusal:";
@@ -370,6 +382,11 @@ pub(crate) fn list_item_key(item_id: ItemId) -> String {
 /// Starts the keys of everything about the event, at the root of its area.
 pub(crate) fn event_prefix(event_id: EventId) -> String {
     format!("{EVENT}{event_id}:")
+}
+
+/// Where it says that the event is a birthday, at the root of the family area.
+pub(crate) fn birthday_prefix(event_id: EventId) -> String {
+    format!("{BIRTHDAY}{event_id}:")
 }
 
 /// Starts the keys of everything about the block, at the root of the family

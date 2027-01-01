@@ -273,6 +273,7 @@ mod tests {
             urgency,
             done: None,
             moved_at: None,
+            reset_id: None,
             created_at: Timestamp {
                 unix_millis: i64::from(number),
             },

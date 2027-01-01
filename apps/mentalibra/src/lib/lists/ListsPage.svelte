@@ -118,13 +118,16 @@
 {#if opened === "shopping"}
   <ShoppingPage {household} onclose={close} />
 {:else if opened}
-  <ListPage
-    list={opened}
-    {household}
-    onclose={close}
-    ondelete={remove}
-    {onopentask}
-  />
+  {#key opened.list_id}
+    <ListPage
+      list={opened}
+      {household}
+      onclose={close}
+      onopen={(list) => (opened = list)}
+      ondelete={remove}
+      {onopentask}
+    />
+  {/key}
 {:else}
   <PageFrame title={t(locale, title)}>
     {#if failed}

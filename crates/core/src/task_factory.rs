@@ -64,6 +64,7 @@ impl TaskFactory {
         };
         Ok(TaskEntry {
             task: Task {
+                gift_for: None,
                 task_id,
                 title: draft.title,
                 assignee,
@@ -157,6 +158,7 @@ mod tests {
                     has_unreadable_question: false,
                     is_ended: false,
                     task: Task {
+                        gift_for: None,
                         question: None,
                         last_date: None,
                         next_steps: Vec::new(),

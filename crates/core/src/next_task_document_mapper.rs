@@ -6,16 +6,18 @@ use automerge::{AutoCommit, ROOT, ScalarValue};
 
 use crate::{
     area_schema as schema,
+    birthday_document_mapper::BirthdayDocumentMapper,
     completion_codec::CompletionCodec,
     document_fields::put,
     entry_fields::EntryFields,
+    gift_task_factory::GiftTaskFactory,
     household::{AreaDocument, TaskId, Timestamp},
     next_step::StepAfterCompletion,
     next_step_codec::NextStepCodec,
     next_steps::NextSteps,
     next_task_codec::NextTaskCodec,
     next_task_factory::NextTaskFactory,
-    task::Task,
+    task::{Task, TaskDue},
     task_document_mapper::{TaskDocumentMapper, offers_in, write_offers},
     task_draft::TaskEntry,
     task_entries::TaskEntries,
@@ -40,6 +42,11 @@ impl NextTaskDocumentMapper {
         mut entries: Vec<TaskEntry>,
     ) -> Vec<TaskEntry> {
         let document = &area.document;
+        if visibility == Visibility::Shared {
+            let birthdays = BirthdayDocumentMapper::list(area).into_iter();
+            let gifts = birthdays.filter_map(|(it, event)| GiftTaskFactory::create(&it, &event));
+            entries.extend(gifts.map(|task| read_changes(document, task, visibility)));
+        }
         let known = entries.iter().map(|entry| entry.task.task_id);
         let mut known: BTreeSet<TaskId> = known.collect();
         let mut steps = VecDeque::from(list_detached(document));
@@ -128,6 +135,7 @@ fn read_changes(document: &AutoCommit, mut task: Task, visibility: Visibility) -
     let is_odd = |field: &str| fields.contains_key(field) && text(field).is_none();
     let due = text(schema::DUE).map(NextTaskCodec::decode_due);
     let has_unreadable_due = due == Some(None) || is_odd(schema::DUE);
+    let due = due.filter(|due| !is_outdated(due.as_ref(), &task));
     if let Some(due) = due {
         task.due = due.flatten();
     } else if has_unreadable_due {
@@ -160,6 +168,15 @@ fn read_changes(document: &AutoCommit, mut task: Task, visibility: Visibility) -
         has_unreadable_due,
         has_unreadable_question,
     }
+}
+
+/// Somebody moved this gift, and then the birthday was moved as well.
+fn is_outdated(due: Option<&Option<TaskDue>>, task: &Task) -> bool {
+    let follows_birthday = |due: &&TaskDue| due.lead_days > 0;
+    let changed = due.and_then(Option::as_ref).filter(follows_birthday);
+    changed.zip(task.due.as_ref()).is_some_and(|(due, new)| {
+        (due.lead_days, &due.recurrence) != (new.lead_days, &new.recurrence)
+    })
 }
 
 /// What to write so that `stored` becomes `task`.

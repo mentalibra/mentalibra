@@ -38,6 +38,8 @@ pub enum ListProblem {
     TextMissing,
     /// The name, the text or the store.
     TextTooLong,
+    /// The list is too long to copy.
+    TooManyItems,
 }
 
 /// A list with its entries and the kind of area it is kept in.
@@ -81,6 +83,7 @@ pub(crate) mod test_data {
             urgency: None,
             done: None,
             moved_at: None,
+            reset_id: None,
             created_at: Timestamp { unix_millis: 8 },
         }
     }

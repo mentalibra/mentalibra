@@ -78,9 +78,12 @@ fn find_following(due: &TaskDue, last: &Completion, last_day: Date) -> Option<Cu
     let due_date = last.due.unwrap_or(last.on);
     let due_date = due_date.max(due.date).max(due.rhythm_date);
     let recurrence = due.recurrence.as_ref()?;
+    let lead_days = i64::from(due.lead_days);
+    let [due_date, last_day] = [due_date, last_day].map(|date| add_days(date, lead_days));
+    let date = RecurrenceSchedule::find_next(recurrence, due_date?, last_day?).ok()?;
     Some(CurrentDue {
         number: last.number.checked_add(1)?,
-        date: RecurrenceSchedule::find_next(recurrence, due_date, last_day).ok()?,
+        date: add_days(date, -lead_days)?,
         is_done: false,
     })
 }

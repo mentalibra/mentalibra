@@ -2,11 +2,14 @@
 
 use crate::{
     list::ListItem,
-    list_draft::{ListDraft, ListItemDraft, ListItemEdit, ListProblem},
+    list_draft::{ListDraft, ListEntry, ListItemDraft, ListItemEdit, ListProblem},
 };
 
 /// Most characters of a name, a text and a store.
 const MAX_CHARS: usize = 200;
+
+/// Most entries of a list that is copied.
+const MAX_COPIED: usize = 1000;
 
 /// Decides what may be saved as a list or an entry of it.
 #[derive(Debug)]
@@ -23,6 +26,14 @@ impl ListRules {
             return Err(ListProblem::NameMissing);
         }
         check_length(name)
+    }
+
+    /// Another device can make a list of any length. One is enough.
+    pub fn check_copy(original: &ListEntry) -> Result<(), ListProblem> {
+        if original.items.len() > MAX_COPIED {
+            return Err(ListProblem::TooManyItems);
+        }
+        Ok(())
     }
 
     pub fn check_item(draft: &ListItemDraft) -> Result<(), ListProblem> {
@@ -58,7 +69,7 @@ mod tests {
     use crate::{
         household::{MemberId, Timestamp},
         list::{ItemDone, ListKind},
-        list_draft::test_data::{draft, item},
+        list_draft::test_data::{draft, item, list},
         visibility::Visibility,
     };
 
@@ -78,6 +89,19 @@ mod tests {
             };
             assert_eq!(ListRules::check(&draft), expected);
         }
+    }
+
+    #[test]
+    fn only_a_list_of_usual_length_is_copied() {
+        let check = |count| {
+            ListRules::check_copy(&ListEntry {
+                list: list(1),
+                items: vec![item(1, 1); count],
+                visibility: Visibility::Shared,
+            })
+        };
+        assert_eq!(check(1000), Ok(()));
+        assert_eq!(check(1001), Err(ListProblem::TooManyItems));
     }
 
     #[test]

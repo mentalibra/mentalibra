@@ -4,6 +4,7 @@ use std::num::NonZeroU16;
 
 use jiff::civil::{Date, Time};
 use mentalibra_core::{
+    birthday::{BirthdayProblem, GiftPlan, YearlyDate},
     event::{BusyLabel, BusyReason, EventTime},
     event_draft::EventVisibility,
     household::{CodeLine, Timestamp},
@@ -734,6 +735,44 @@ pub enum CreateListOutcome {
     Invalid(ListProblem),
     /// The page asks for the app PIN and tries again.
     PrivateAreaLocked,
+}
+
+/// What resetting a list has changed. The page hands it back to undo it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListReset {
+    /// Hexadecimal.
+    pub reset_id: String,
+    pub items: Vec<ResetItem>,
+}
+
+/// How an entry was checked off before.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResetItem {
+    /// Hexadecimal.
+    pub item_id: String,
+    pub done_at: Timestamp,
+    /// Hexadecimal.
+    pub done_by: String,
+}
+
+/// How resetting a list ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", content = "value")]
+pub enum ResetListOutcome {
+    Reset(ListReset),
+    /// It is gone, in the trash, or private and locked by now.
+    Missing,
+}
+
+/// How copying a list ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", content = "value")]
+pub enum CopyListOutcome {
+    /// The new list.
+    Saved(ListKey),
+    Invalid(ListProblem),
+    /// It is gone, in the trash, or private and locked by now.
+    Missing,
 }
 
 /// Which entries of all shopping lists the page shows.
@@ -1545,6 +1584,37 @@ pub struct PersonSizes {
     pub person_id: String,
     pub name: String,
     pub rows: Vec<SizeRow>,
+}
+
+/// Somebody whose birthday the household knows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BirthdayRow {
+    /// Hexadecimal.
+    pub person_id: String,
+    pub name: String,
+    pub birth_date: Date,
+    /// It is in the calendar already.
+    pub is_added: bool,
+}
+
+/// A birthday as the page sends it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct BirthdayInput {
+    /// Hexadecimal. Missing if somebody typed it.
+    pub person_id: Option<String>,
+    pub name: String,
+    pub birthday: YearlyDate,
+    /// What the event is called.
+    pub title: String,
+    pub gift: Option<GiftPlan>,
+}
+
+/// How adding birthdays ended. Either all are in the calendar or none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", content = "value")]
+pub enum AddBirthdaysOutcome {
+    Saved,
+    Invalid(BirthdayProblem),
 }
 
 /// What the page of the sizes shows.

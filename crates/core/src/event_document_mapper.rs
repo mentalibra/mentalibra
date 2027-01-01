@@ -1,6 +1,6 @@
 //! Translates between events and the document of the area they are kept in.
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, num::NonZeroU16};
 
 use automerge::{ROOT, ScalarValue};
 use jiff::civil::Date;
@@ -8,15 +8,20 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
     area_schema as schema,
+    birthday::BirthdaySource,
     busy_reason_codec::BusyReasonCodec,
     day_marks::DayMarks,
     document_fields::values,
     edited_value::{edit, edited_in},
     entry_fields::{EntryFields, Fields},
-    event::{BusyReason, Event, EventContent, EventRecurrence, EventSource, EventTime, SeriesLink},
+    event::{
+        BusyReason, Event, EventContent, EventRecurrence, EventRule, EventSource, EventTime,
+        SeriesLink,
+    },
     event_draft::{EventEntry, EventVisibility},
     event_time_codec::{EventTimeCodec, from_json, to_json},
     household::{AreaDocument, BusyId, EventId, FeedId, MemberId, Timestamp},
+    task::{Recurrence, Rhythm},
     visibility::Visibility,
 };
 
@@ -62,7 +67,7 @@ impl EventDocumentMapper {
     /// never gets the block.
     pub fn write(mut area: AreaDocument, entry: &EventEntry) -> AreaDocument {
         let prefix = schema::event_prefix(entry.event.event_id);
-        let stored = EntryFields::read(&area.document, &prefix);
+        let stored = read_fields(&area, &prefix);
         let mut changes = find_changes(&stored, entry);
         if entry.event.source == EventSource::Mentalibra {
             let days = DayMarks::read(&area, entry.event.event_id, schema::EXCLUDED);
@@ -115,7 +120,7 @@ impl EventDocumentMapper {
         event_id: EventId,
         visibility: Visibility,
     ) -> Option<EventEntry> {
-        let fields = EntryFields::read(&area.document, &schema::event_prefix(event_id));
+        let fields = read_fields(area, &schema::event_prefix(event_id));
         let visibility = match visibility {
             Visibility::Shared => EventVisibility::Shared,
             Visibility::Private => {
@@ -131,6 +136,30 @@ impl EventDocumentMapper {
         }
         Some(entry)
     }
+}
+
+/// A birthday fills in whatever nobody has changed.
+fn read_fields(area: &AreaDocument, prefix: &str) -> Fields {
+    let mut fields = EntryFields::read(&area.document, prefix);
+    if let Some(source) = text(&fields, schema::SOURCE).and_then(from_json::<BirthdaySource>) {
+        let time = EventTime::AllDay {
+            first_day: source.first_day,
+            last_day: source.first_day,
+        };
+        let recurrence = EventRecurrence {
+            rule: EventRule::Rhythm(Recurrence {
+                start: source.first_day,
+                every: NonZeroU16::MIN,
+                rhythm: Rhythm::Years,
+            }),
+            last_date: None,
+        };
+        let time = edit(&EventTimeCodec::encode(&time, Some(&recurrence)));
+        for (field, value) in [(schema::TITLE, edit(&source.title)), (schema::TIME, time)] {
+            fields.entry(field.to_owned()).or_insert(value);
+        }
+    }
+    fields
 }
 
 /// Two own devices may have decided at the same time. Then the event is

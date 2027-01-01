@@ -1087,6 +1087,7 @@ mod tests {
             has_unreadable_question: false,
             is_ended: false,
             task: Task {
+                gift_for: None,
                 question: None,
                 last_date: None,
                 next_steps: Vec::new(),
@@ -1098,6 +1099,7 @@ mod tests {
                 assignee: None,
                 person_ids: BTreeSet::new(),
                 due: Some(TaskDue {
+                    lead_days: 0,
                     number: 1,
                     date: day,
                     rhythm_date: day,

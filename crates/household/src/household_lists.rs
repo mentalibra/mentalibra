@@ -82,14 +82,15 @@ impl HouseholdLists {
             .collect()
     }
 
-    /// Saves a new list.
+    /// Saves a new list with its entries.
     pub fn save(&self, entry: &ListEntry) -> Result<SaveListOutcome, SaveError> {
         let list = &entry.list;
         let is_saved = self.area_changes.save_new(
             |open| {
                 let area = AreaSelection::choose(AreaSelection::list(open), entry.visibility)?;
                 Some(change_document(area, |document| {
-                    ListDocumentMapper::write(document, list)
+                    let document = ListDocumentMapper::write(document, list);
+                    write_items(document, &entry.items)
                 }))
             },
             |saved| {
@@ -154,6 +155,21 @@ impl HouseholdLists {
             let lists = ListEntries::list_active(lists);
             let item = ListEntries::find_item(lists, item_id)?.item;
             Some(ListDocumentMapper::write_item(document, &change(item)))
+        })
+    }
+
+    /// Saves what `change` makes of the entries of a list, all at once. It
+    /// returns those that are different.
+    pub fn change_items(
+        &self,
+        list_id: ListId,
+        visibility: Visibility,
+        change: impl FnOnce(Vec<ListItem>) -> Vec<ListItem>,
+    ) -> Result<ChangeListOutcome, SaveError> {
+        self.change_area(visibility, |document, lists| {
+            let lists = ListEntries::list_active(lists);
+            let items = ListEntries::find(lists, list_id)?.items;
+            Some(write_items(document, &change(items)))
         })
     }
 
@@ -226,6 +242,11 @@ const fn outcome_of(is_saved: bool) -> ChangeListOutcome {
     } else {
         ChangeListOutcome::Missing
     }
+}
+
+fn write_items(document: AreaDocument, items: &[ListItem]) -> AreaDocument {
+    let items = items.iter();
+    items.fold(document, ListDocumentMapper::write_item)
 }
 
 fn change_document(

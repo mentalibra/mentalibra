@@ -26,6 +26,7 @@ impl ListItemFactory {
             urgency: draft.urgency,
             done: None,
             moved_at: None,
+            reset_id: None,
             created_at: local_time.now,
         }
     }
