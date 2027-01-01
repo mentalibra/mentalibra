@@ -12,6 +12,8 @@ use crate::{
 const FEED_EVENT_CONTEXT: &[u8] = b"mentalibra/feed-event/1";
 const SERIES_DAY_CONTEXT: &[u8] = b"mentalibra/series-day/1";
 const SERIES_DAY_BLOCK_CONTEXT: &[u8] = b"mentalibra/series-day-block/1";
+const SERIES_REST_CONTEXT: &[u8] = b"mentalibra/series-rest/1";
+const SERIES_REST_BLOCK_CONTEXT: &[u8] = b"mentalibra/series-rest-block/1";
 
 /// Works identifiers out instead of drawing them, so that every device gets
 /// the same one for the same event.
@@ -44,6 +46,16 @@ impl EventIdentifiers {
     /// about the series: they do not know its identifier.
     pub fn block_from_series(series: SeriesLink) -> BusyId {
         BusyId::from_bytes(derive_day(SERIES_DAY_BLOCK_CONTEXT, series))
+    }
+
+    /// The event that goes on for a series from a day on.
+    pub fn from_rest(series: SeriesLink) -> EventId {
+        EventId::from_bytes(derive_day(SERIES_REST_CONTEXT, series))
+    }
+
+    /// The first block of that event, as with a single day.
+    pub fn block_from_rest(series: SeriesLink) -> BusyId {
+        BusyId::from_bytes(derive_day(SERIES_REST_BLOCK_CONTEXT, series))
     }
 }
 

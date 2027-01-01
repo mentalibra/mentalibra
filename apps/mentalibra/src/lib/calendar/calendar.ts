@@ -66,8 +66,11 @@ export type EventKey = { event_id: string; is_private: boolean };
 /** One day of an event that repeats, on the clock of its time zone. */
 export type EventDayKey = { event: EventKey; day: string };
 
+/** Where an event that repeats was ended, to undo that. */
+export type SeriesRemoval = { key: EventDayKey; removed_at: number };
+
 /** In the order the page shows them. */
-export const eventScopes = ["OnlyThis", "All"] as const;
+export const eventScopes = ["OnlyThis", "FromHereOn", "All"] as const;
 
 /** What of an event that repeats a change is about. */
 export type EventScope = (typeof eventScopes)[number];
@@ -126,6 +129,7 @@ export type EventProblem =
   | "NoWeekday"
   | "EveryOutOfRange"
   | "LastDateBeforeStart"
+  | "SeriesGoesOn"
   | "TooLongToRepeat"
   | "DateOutOfRange";
 
@@ -138,6 +142,11 @@ export type CreateEventOutcome =
 
 export type EditEventOutcome =
   Exclude<CreateEventOutcome, { kind: "BlockMissing" }> | { kind: "Missing" };
+
+export type DeleteRestOutcome =
+  | { kind: "Deleted"; value: SeriesRemoval }
+  | { kind: "Missing" }
+  | { kind: "PrivateAreaLocked" };
 
 /** Missing: gone, private and locked by now, or no longer as shown. */
 export type ChangeEventOutcome = "Saved" | "Missing";
@@ -228,6 +237,24 @@ export const restoreEventDay = (key: EventDayKey) =>
   invoke<EditEventOutcome>("restore_event_day", { key });
 
 /** Rejects if the change could not be saved. */
+export const editEventRest = (
+  key: EventDayKey,
+  before: EventInput,
+  after: EventInput,
+) =>
+  invoke<EditEventOutcome>("edit_event_rest", {
+    input: { key, before, after },
+  });
+
+/** Rejects if the change could not be saved. */
+export const deleteEventRest = (key: EventDayKey) =>
+  invoke<DeleteRestOutcome>("delete_event_rest", { key });
+
+/** Rejects if the change could not be saved. */
+export const restoreEventRest = (removal: SeriesRemoval) =>
+  invoke<EditEventOutcome>("restore_event_rest", { removal });
+
+/** Rejects if the change could not be saved. */
 export const deleteEvent = (key: EventKey) =>
   invoke<ChangeEventOutcome>("delete_event", { key });
 
@@ -254,6 +281,35 @@ export const draftOfDay = ({ draft, time }: EventSummary): EventInput => ({
   time,
   rhythm: null,
 });
+
+/** What the form begins with to change this day and all that follow. */
+export const draftOfRest = ({ draft, time }: EventSummary): EventInput => ({
+  ...draft,
+  time,
+});
+
+/** What a change can be about. From the first day on, that would be all. */
+export const scopesOf = (event: EventSummary): EventScope[] =>
+  eventScopes.filter(
+    (scope) =>
+      scope !== "FromHereOn" || startOf(event.draft.time) < startOf(event.time),
+  );
+
+/** Which days that is, like "from January 12, 2027 until March 30, 2027". */
+export function scopeDays(
+  locale: Locale,
+  scope: EventScope,
+  { draft, time }: EventSummary,
+): string {
+  const dayName = (day: string) =>
+    formatDay(locale, day, { dateStyle: scope === "All" ? "medium" : "full" });
+  if (scope === "OnlyThis") return dayName(startOf(time));
+  const first = startOf(scope === "All" ? draft.time : time);
+  const last = draft.rhythm?.last_date;
+  return t(locale, last ? "scopeFromUntil" : "scopeFrom")
+    .replace("{day}", () => dayName(first))
+    .replace("{last}", () => dayName(last ?? ""));
+}
 
 /** The same day so much later as `to` is after `from`. */
 export function shiftDate(date: string, from: string, to: string): string {

@@ -5,15 +5,18 @@ use std::collections::BTreeMap;
 use mentalibra_core::{
     busy_block_document_mapper::BusyBlockDocumentMapper,
     busy_block_factory::BusyBlockFactory,
-    event::{BusyBlock, SeriesLink},
+    event::{BusyBlock, SeriesPlan},
     event_document_mapper::EventDocumentMapper,
-    event_draft::{EventEditProblem, EventEntry, EventProblem, EventVisibility},
+    event_draft::{
+        EventEditProblem, EventEntry, EventProblem, EventVisibility, SeriesChange, SeriesEntries,
+    },
     event_entries::EventEntries,
     event_placement::EventPlacement,
     event_rules::EventRules,
     event_symbol_document_mapper::EventSymbolDocumentMapper,
     household::{EventId, MemberId},
-    series_update::SeriesUpdate,
+    series_plan_document_mapper::SeriesPlanDocumentMapper,
+    series_schedule::SeriesSchedule,
     visibility::Visibility,
     week_plan::PlanSymbol,
 };
@@ -101,103 +104,104 @@ impl HouseholdEvents {
         event_id: EventId,
         area: Visibility,
         me: MemberId,
-        change: impl FnOnce(EventEntry) -> EventEntry,
+        change: impl FnOnce(SeriesEntries) -> SeriesChange,
     ) -> Result<ChangeEventOutcome, SaveError> {
-        let is_saved = self.area_changes.save_and_commit_all(|open| {
-            let areas = AreaSelection::list(open);
-            let (areas, mut steps) = OpenAreas::finish_moves(areas, EventPlacement::finish);
-            let entry = EventEntries::find(Self::list_from(&areas), event_id)?;
-            if area_of(entry.visibility) != area || !EventRules::is_own(&entry) {
-                return None;
+        let change = |entries: SeriesEntries| {
+            if EventRules::is_own(&entries.section) {
+                Ok(change(entries))
+            } else {
+                Err(EventEditProblem::OutOfDate)
             }
-            steps.extend(place(areas, area, &change(entry), me)?);
-            Some(steps)
-        })?;
-        Ok(if is_saved {
+        };
+        let outcome = self.change_series(event_id, area, me, change)?;
+        Ok(if outcome == EditEventOutcome::Saved {
             ChangeEventOutcome::Saved
         } else {
             ChangeEventOutcome::Missing
         })
     }
 
+    /// Changes an event together with what belongs to the same series, all of
+    /// it in the area the page showed, and in one step.
+    pub fn change_series(
+        &self,
+        event_id: EventId,
+        area: Visibility,
+        me: MemberId,
+        change: impl FnOnce(SeriesEntries) -> Result<SeriesChange, EventEditProblem>,
+    ) -> Result<EditEventOutcome, SaveError> {
+        self.save_change(event_id, &[area], |areas, entries| {
+            if area_of(entries.section.visibility) != area {
+                return Err(EventEditProblem::OutOfDate);
+            }
+            let changed = change(entries)?;
+            let is_here = |entry: &EventEntry| area_of(entry.visibility) == area;
+            if !changed.entries.iter().all(is_here) {
+                return Err(EventEditProblem::OutOfDate);
+            }
+            place_series(areas, area, &changed, me).ok_or(EventEditProblem::OutOfDate)
+        })
+    }
+
     /// Saves what `change` makes of an event, also if that belongs into the
-    /// other area. `visibilities` are those before and after.
-    ///
-    /// Nothing can change the event in between. All of it is saved before
-    /// anything else happens, even if the private area is locked meanwhile.
+    /// other area. `visibilities` are those before and after. An event that
+    /// changes the area leaves its series.
     pub fn edit(
         &self,
         event_id: EventId,
         visibilities: [EventVisibility; 2],
         me: MemberId,
-        change: impl FnOnce(EventEntry) -> Result<EventEntry, EventEditProblem>,
+        change: impl FnOnce(&SeriesEntries) -> Result<(EventEntry, SeriesPlan), EventEditProblem>,
     ) -> Result<EditEventOutcome, SaveError> {
-        let needs_private_area = visibilities.map(area_of).contains(&Visibility::Private);
-        let mut refused = EditEventOutcome::Missing;
-        let is_saved = self.area_changes.save_and_commit_all(|open| {
-            let areas = AreaSelection::list(open);
-            if needs_private_area && !OpenAreas::has_private(&areas) {
-                refused = EditEventOutcome::PrivateAreaLocked;
-                return None;
-            }
-            // What an earlier move left behind is not what the form showed.
-            let (areas, mut steps) = OpenAreas::finish_moves(areas, EventPlacement::finish);
-            let entry = EventEntries::find(Self::list_from(&areas), event_id)?;
-            let area = area_of(entry.visibility);
-            match change(entry) {
-                Ok(changed) => steps.extend(place(areas, area, &changed, me)?),
-                Err(EventEditProblem::OutOfDate) => return None,
-                Err(EventEditProblem::Invalid(problem)) => {
-                    refused = EditEventOutcome::Invalid(problem);
-                    return None;
-                }
-            }
-            Some(steps)
-        })?;
-        Ok(if is_saved {
-            EditEventOutcome::Saved
-        } else {
-            refused
+        self.save_change(event_id, &visibilities.map(area_of), |areas, entries| {
+            let area = area_of(entries.section.visibility);
+            let (section, plan) = change(&entries)?;
+            let steps = if area == area_of(section.visibility) {
+                let entries = vec![section];
+                place_series(areas, area, &SeriesChange { entries, plan }, me)
+            } else {
+                let is_first = plan.event_id == section.event.event_id;
+                let left = is_first.then_some(entries.further_sections);
+                let left = left.into_iter().flatten();
+                let entries = left.map(|later| SeriesSchedule::detach(&later, &plan));
+                let entries = entries.collect();
+                let section = SeriesSchedule::detach(&section, &plan);
+                let left = SeriesChange { entries, plan };
+                write_series(areas, area, &left).and_then(|areas| place(areas, area, &section, me))
+            };
+            steps.ok_or(EventEditProblem::OutOfDate)
         })
     }
 
-    /// Changes one day of a series, with the event that takes its place if
-    /// there is one. `change` lists what is to be saved, all of it in the area
-    /// the page showed, and in one step.
-    pub fn change_day(
+    /// Finds an event with its series, and saves the areas that `change`
+    /// lists.
+    ///
+    /// Nothing can change the event in between. All of it is saved before
+    /// anything else happens, even if the private area is locked meanwhile.
+    fn save_change(
         &self,
-        series: SeriesLink,
-        area: Visibility,
-        me: MemberId,
-        change: impl FnOnce(EventEntry, Option<EventEntry>) -> Result<Vec<EventEntry>, EventEditProblem>,
+        event_id: EventId,
+        needed: &[Visibility],
+        change: impl FnOnce(Vec<VisibleArea>, SeriesEntries) -> Result<Vec<KeyedArea>, EventEditProblem>,
     ) -> Result<EditEventOutcome, SaveError> {
         let mut refused = EditEventOutcome::Missing;
         let is_saved = self.area_changes.save_and_commit_all(|open| {
             let areas = AreaSelection::list(open);
-            if area == Visibility::Private && !OpenAreas::has_private(&areas) {
+            if needed.contains(&Visibility::Private) && !OpenAreas::has_private(&areas) {
                 refused = EditEventOutcome::PrivateAreaLocked;
                 return None;
             }
+            // What an earlier move left behind is not what the page showed.
             let (areas, mut steps) = OpenAreas::finish_moves(areas, EventPlacement::finish);
-            let entries = Self::list_from(&areas);
-            let replacement = SeriesUpdate::find_replacement(series);
-            let replacement = EventEntries::find(entries.clone(), replacement);
-            let changed = change(EventEntries::find(entries, series.event_id)?, replacement);
-            let changed = match changed {
-                Ok(changed) => changed,
+            let entries = find_series(&areas, event_id)?;
+            match change(areas, entries) {
+                Ok(changed) => steps.extend(changed),
                 Err(EventEditProblem::OutOfDate) => return None,
                 Err(EventEditProblem::Invalid(problem)) => {
                     refused = EditEventOutcome::Invalid(problem);
                     return None;
                 }
-            };
-            if changed
-                .iter()
-                .any(|entry| area_of(entry.visibility) != area)
-            {
-                return None;
             }
-            steps.extend(place_all(areas, area, &changed, me)?);
             Some(steps)
         })?;
         Ok(if is_saved {
@@ -255,10 +259,18 @@ impl HouseholdEvents {
         })
     }
 
-    /// Every event of these areas once.
+    /// Every event of these areas once, on the days that its series leaves it.
+    /// Only for showing: what is saved comes from [`Self::change_series`].
     pub fn list_from(areas: &[VisibleArea]) -> Vec<EventEntry> {
         let entries = areas.iter().flat_map(|VisibleArea { area, visibility }| {
-            EventDocumentMapper::list(&area.document, *visibility)
+            let entries = EventDocumentMapper::list(&area.document, *visibility);
+            let series = entries.iter().map(|entry| &entry.event);
+            let series = series.filter(|event| event.recurrence.is_some());
+            let series = series.map(SeriesSchedule::find_first);
+            // A plan counts only in its own area. Other members can write any
+            // identifier into the family area.
+            let plans = SeriesPlanDocumentMapper::read_all(&area.document, series);
+            SeriesSchedule::resolve_all(entries, &plans)
         });
         EventEntries::remove_duplicates(entries.collect())
     }
@@ -289,6 +301,35 @@ const fn area_of(visibility: EventVisibility) -> Visibility {
     }
 }
 
+/// The event as it is stored, with everything in the same area that belongs to
+/// its series.
+fn find_series(areas: &[VisibleArea], event_id: EventId) -> Option<SeriesEntries> {
+    let stored = areas.iter().flat_map(|VisibleArea { area, visibility }| {
+        EventDocumentMapper::list(&area.document, *visibility)
+    });
+    let mut entries = EventEntries::remove_duplicates(stored.collect());
+    let section = EventEntries::find(entries.clone(), event_id)?;
+    let area = area_of(section.visibility);
+    let VisibleArea { area: keyed, .. } = areas.iter().find(|open| open.visibility == area)?;
+    let first = SeriesSchedule::find_first(&section.event);
+    let plan = SeriesPlanDocumentMapper::read(&keyed.document, first);
+    entries.retain(|entry| area_of(entry.visibility) == area);
+    let is_day = |entry: &EventEntry| {
+        let link = entry.event.series;
+        link.is_some_and(|link| link.event_id == first)
+    };
+    let goes_on = |entry: &EventEntry| {
+        let link = entry.event.continues;
+        link.is_some_and(|link| link.event_id == first)
+    };
+    Some(SeriesEntries {
+        plan,
+        further_sections: entries.iter().filter(|it| goes_on(it)).cloned().collect(),
+        changed_days: entries.into_iter().filter(is_day).collect(),
+        section,
+    })
+}
+
 /// The areas to save, in this order, so that the event and its block end up
 /// where they belong. `None` while the area is closed.
 fn place(
@@ -298,11 +339,11 @@ fn place(
     me: MemberId,
 ) -> Option<Vec<KeyedArea>> {
     let to = area_of(entry.visibility);
+    let block = BusyBlockFactory::create(entry, me);
     if from == to {
-        return place_all(areas, to, std::slice::from_ref(entry), me);
+        return place_all(areas, to, &[(entry.clone(), block)]);
     }
     let areas = OpenAreas::from_list(areas)?;
-    let block = BusyBlockFactory::create(entry, me);
     let steps = match to {
         Visibility::Shared => EventPlacement::to_family(&areas.documents, entry),
         Visibility::Private => EventPlacement::to_private(&areas.documents, entry, block.as_ref()),
@@ -310,27 +351,70 @@ fn place(
     Some(areas.with_keys(steps))
 }
 
-/// The same for several events that stay in their area.
+/// The areas with the plan and these events of a series. Not their blocks.
+fn write_series(
+    mut areas: Vec<VisibleArea>,
+    area: Visibility,
+    SeriesChange { entries, plan }: &SeriesChange,
+) -> Option<Vec<VisibleArea>> {
+    let open = areas.iter_mut().find(|open| open.visibility == area)?;
+    let document = open.area.document.clone();
+    let document = SeriesPlanDocumentMapper::write(document, plan);
+    let entries = entries.iter().map(|entry| with_plan(entry, plan));
+    open.area.document = entries.fold(document, |document, entry| {
+        EventDocumentMapper::write(document, &entry)
+    });
+    Some(areas)
+}
+
+/// The first event of a series keeps the excluded days of all of them.
+fn with_plan(entry: &EventEntry, plan: &SeriesPlan) -> EventEntry {
+    let mut entry = entry.clone();
+    if entry.event.event_id == plan.event_id {
+        entry.event.excluded_days.clone_from(&plan.excluded_days);
+    }
+    entry
+}
+
+/// The areas to save so that all of the change is in this one, and each event
+/// that needs a block has one with the days that the plan leaves it.
+fn place_series(
+    mut areas: Vec<VisibleArea>,
+    area: Visibility,
+    change: &SeriesChange,
+    me: MemberId,
+) -> Option<Vec<KeyedArea>> {
+    let SeriesChange { entries, plan } = change;
+    let open = areas.iter_mut().find(|open| open.visibility == area)?;
+    open.area.document = SeriesPlanDocumentMapper::write(open.area.document.clone(), plan);
+    let with_block = |entry| {
+        let resolved = SeriesSchedule::resolve(entry, plan);
+        let block = resolved.and_then(|resolved| BusyBlockFactory::create(&resolved, me));
+        (with_plan(entry, plan), block)
+    };
+    place_all(
+        areas,
+        area,
+        &entries.iter().map(with_block).collect::<Vec<_>>(),
+    )
+}
+
+/// The same for several events that stay in their area, each with its block.
 fn place_all(
     areas: Vec<VisibleArea>,
     area: Visibility,
-    entries: &[EventEntry],
-    me: MemberId,
+    entries: &[(EventEntry, Option<BusyBlock>)],
 ) -> Option<Vec<KeyedArea>> {
     if area == Visibility::Shared {
         let KeyedArea { document, key } = AreaSelection::choose(areas, area)?;
-        let document = entries.iter().fold(document, EventDocumentMapper::write);
+        let document = entries.iter().fold(document, |document, (entry, _)| {
+            EventDocumentMapper::write(document, entry)
+        });
         return Some(vec![KeyedArea { document, key }]);
     }
     let areas = OpenAreas::from_list(areas)?;
-    let blocks = entries
-        .iter()
-        .map(|entry| BusyBlockFactory::create(entry, me));
-    let blocks: Vec<_> = blocks.collect();
-    let entries: Vec<_> = entries
-        .iter()
-        .zip(blocks.iter().map(Option::as_ref))
-        .collect();
+    let entries = entries.iter().map(|(entry, block)| (entry, block.as_ref()));
+    let entries: Vec<_> = entries.collect();
     Some(areas.with_keys(EventPlacement::keep_private(&areas.documents, &entries)))
 }
 
@@ -389,6 +473,7 @@ mod tests {
                 recurrence: None,
                 excluded_days: BTreeSet::new(),
                 series: None,
+                continues: None,
                 person_ids: BTreeSet::new(),
                 busy_id: (visibility == BusyOnly).then_some(BusyId::from_bytes([block; 16])),
                 busy_reason: BusyReason::BusyOnly,
@@ -431,8 +516,9 @@ mod tests {
             to: &EventEntry,
         ) -> Result<EditEventOutcome, SaveError> {
             let visibilities = [from, to.visibility];
-            self.events
-                .edit(EVENT, visibilities, ME, |_| Ok(to.clone()))
+            self.events.edit(EVENT, visibilities, ME, |entries| {
+                Ok((to.clone(), entries.plan.clone()))
+            })
         }
 
         fn list_block_ids(&self) -> Vec<BusyId> {
@@ -545,7 +631,10 @@ mod tests {
         );
         fixture.assert_saved(&renamed);
         let area = |area| {
-            let change = |entry| entry;
+            let change = |SeriesEntries { section, plan, .. }| SeriesChange {
+                entries: vec![section],
+                plan,
+            };
             fixture.events.change(EVENT, area, ME, change).unwrap()
         };
         assert_eq!(area(Visibility::Shared), ChangeEventOutcome::Saved);

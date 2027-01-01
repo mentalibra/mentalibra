@@ -8,7 +8,7 @@ use crate::{
         EventDraft, EventEdit, EventEditProblem, EventEntry, EventProblem, EventRhythmDraft,
         EventVisibility,
     },
-    event_schedule_factory::EventScheduleFactory,
+    event_schedule_factory::{EventScheduleFactory, start_of},
     occurrence_times::OccurrenceTimes,
     task::Rhythm,
     task_draft::EditStep,
@@ -63,8 +63,8 @@ impl EventRules {
             return outdated;
         }
         // A rhythm may begin later than it was typed.
-        let wanted = EventScheduleFactory::create(&after.time, after.rhythm.as_ref())
-            .map_err(EventEditProblem::Invalid)?;
+        let wanted =
+            EventScheduleFactory::change(&entry.event, edit).map_err(EventEditProblem::Invalid)?;
         let shown = |draft: &EventDraft| (draft.visibility, draft.busy_reason);
         let is_moved = shown(before) != shown(after);
         if is_moved && shown(current) == shown(after) {
@@ -107,6 +107,14 @@ impl EventRules {
         entry.event.trashed_at.is_none()
             && Self::can_edit(entry)
             && OccurrenceTimes::find_on(&entry.event, day).is_some()
+    }
+
+    /// Whether something else can go on from this day on: it takes place then,
+    /// and also before. From the first day on, that would be all of it.
+    pub fn has_rest(entry: &EventEntry, day: Date) -> bool {
+        Self::has_day(entry, day)
+            && !entry.event.excluded_days.contains(&day)
+            && start_of(&entry.event.time) < day
     }
 
     /// Whether it lasts whole days and comes from a feed, like holidays. That
@@ -519,5 +527,19 @@ mod tests {
             ..full_event()
         };
         assert!(!has_day(foreign, DAY));
+    }
+
+    #[test]
+    fn a_series_can_go_on_in_another_way_from_any_day_but_the_first() {
+        let has_rest = |event, day| {
+            let visibility = EventVisibility::Shared;
+            EventRules::has_rest(&EventEntry { event, visibility }, day)
+        };
+        let next = date(2027, 1, 19);
+        assert!(has_rest(full_event(), next));
+        assert!(!has_rest(full_event(), DAY));
+        let excluded = date(2027, 1, 12);
+        assert!(!has_rest(full_event(), excluded));
+        assert!(!has_rest(full_event(), date(2027, 1, 20)));
     }
 }

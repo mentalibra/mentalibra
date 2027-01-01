@@ -35,6 +35,7 @@ impl EventFactory {
                 recurrence,
                 excluded_days: BTreeSet::new(),
                 series: None,
+                continues: None,
                 person_ids: draft.person_ids,
                 busy_id: is_busy.then_some(busy_id),
                 created_at: local_time.now,
@@ -96,6 +97,7 @@ mod tests {
                 event: Event {
                     excluded_days: BTreeSet::new(),
                     series: None,
+                    continues: None,
                     busy_id: is_busy.then_some(busy_id),
                     busy_reason: BusyReason::Title,
                     ..full_event()

@@ -6,7 +6,7 @@ use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    event::{BusyReason, Event, EventTime},
+    event::{BusyReason, Event, EventTime, SeriesPlan},
     household::MemberId,
     task_draft::RhythmDraft,
 };
@@ -63,6 +63,8 @@ pub enum EventProblem {
     /// Every zero or far too many days, weeks, months or years.
     EveryOutOfRange,
     LastDateBeforeStart,
+    /// Another event goes on for the series before that last date.
+    SeriesGoesOn,
     /// It lasts too many days to come back.
     TooLongToRepeat,
     /// The date would be after the last one the calendar knows.
@@ -82,4 +84,22 @@ pub enum EventEditProblem {
     Invalid(EventProblem),
     /// The event is no longer as the form showed it.
     OutOfDate,
+}
+
+/// An event as it is stored, and what belongs to the same series.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeriesEntries {
+    pub section: EventEntry,
+    pub plan: SeriesPlan,
+    /// All that go on for the first one from some day on, also this one.
+    pub further_sections: Vec<EventEntry>,
+    /// Every event that takes the place of a day, whichever section that is in.
+    pub changed_days: Vec<EventEntry>,
+}
+
+/// What is to be saved in one step.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeriesChange {
+    pub entries: Vec<EventEntry>,
+    pub plan: SeriesPlan,
 }

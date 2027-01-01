@@ -1,35 +1,39 @@
 <script lang="ts">
   import { pickLocale, t, type MessageKey } from "#lib/i18n.ts";
-  import { eventScopes, formatDay, type EventScope } from "./calendar.ts";
+  import {
+    scopeDays,
+    scopesOf,
+    type EventScope,
+    type EventSummary,
+  } from "./calendar.ts";
 
   type Props = {
     /** What the choice is for. */
     question: MessageKey;
-    /** The day that was tapped. */
-    day: string;
+    /** On the day that was tapped. */
+    event: EventSummary;
     value: EventScope;
   };
 
-  let { question, day, value = $bindable() }: Props = $props();
+  let { question, event, value = $bindable() }: Props = $props();
 
   const locale = pickLocale(navigator.language);
   const name = $props.id();
-  const labels: Record<EventScope, [name: MessageKey, hint: MessageKey]> = {
-    OnlyThis: ["scopeOnlyThis", "scopeOnlyThisHint"],
-    All: ["scopeAll", "scopeAllHint"],
+  const labels: Record<EventScope, MessageKey> = {
+    OnlyThis: "scopeOnlyThis",
+    FromHereOn: "scopeFromHereOn",
+    All: "scopeAll",
   };
-  const dayName = $derived(formatDay(locale, day, { dateStyle: "full" }));
 </script>
 
 <fieldset>
   <legend>{t(locale, question)}</legend>
-  {#each eventScopes as scope (scope)}
-    {@const [label, hint] = labels[scope]}
+  {#each scopesOf(event) as scope (scope)}
     <label>
       <input type="radio" {name} value={scope} bind:group={value} />
       <span>
-        {t(locale, label)}
-        <small>{t(locale, hint).replace("{day}", () => dayName)}</small>
+        {t(locale, labels[scope])}
+        <small>{scopeDays(locale, scope, event)}</small>
       </span>
     </label>
   {/each}

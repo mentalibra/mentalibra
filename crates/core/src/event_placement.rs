@@ -7,13 +7,17 @@ use automerge::{ROOT, ReadDoc, transaction::Transactable};
 use crate::{
     area_schema as schema,
     busy_block_document_mapper::BusyBlockDocumentMapper,
+    busy_block_factory::BusyBlockFactory,
+    busy_block_update::BusyBlockUpdate,
     document_fields::{commit, values},
     entry_fields::EntryFields,
-    event::BusyBlock,
+    event::{BusyBlock, Event},
     event_document_mapper::EventDocumentMapper,
     event_draft::EventEntry,
     event_symbol_document_mapper::EventSymbolDocumentMapper,
     household::{AreaDocument, BusyId, EventId},
+    series_plan_document_mapper::SeriesPlanDocumentMapper,
+    series_schedule::SeriesSchedule,
     task_move::MovedAreas,
     visibility::Visibility,
 };
@@ -64,6 +68,8 @@ impl EventPlacement {
         let mut fields = EntryFields::read(&family.document, &prefix);
         // In the family area these could come from anybody.
         fields.retain(|field, _| !is_only_private(field));
+        // It has left the others that go on for the series.
+        fields.retain(|field, _| !field.starts_with(schema::SPLIT));
         fields.insert(
             schema::MOVED_FROM.into(),
             join(&find_origins(&family, event_id)).into(),
@@ -98,6 +104,7 @@ impl EventPlacement {
         // blocks belong to it.
         let mut entry = entry.clone();
         entry.event.series = None;
+        entry.event.continues = None;
         let family = EventDocumentMapper::write(family, &entry);
         let mark = join(&find_origins(&family, event_id));
         let mark = [(schema::MOVED_TO.into(), Some(mark.into()))];
@@ -185,15 +192,39 @@ fn finish_event(areas: MovedAreas, event_id: EventId) -> MovedAreas {
             EntryFields::remove(&mut family.document, &prefix);
         }
     }
-    let wanted = current
-        .filter(|entry| entry.event.trashed_at.is_none())
-        .and_then(|entry| entry.event.busy_id);
+    let current = current.filter(|entry| entry.event.trashed_at.is_none());
+    let plan = current.as_ref().map(|entry| {
+        SeriesPlanDocumentMapper::read(&private, SeriesSchedule::find_first(&entry.event))
+    });
+    let current = current
+        .zip(plan.as_ref())
+        .and_then(|(entry, plan)| SeriesSchedule::resolve(&entry, plan));
+    let wanted = current.as_ref().and_then(|entry| entry.event.busy_id);
     for busy_id in named_blocks {
         if Some(busy_id) != wanted {
             family = BusyBlockDocumentMapper::remove(family, busy_id);
         }
     }
+    // Whoever split a series and whoever left out a day of it at the same time
+    // did not know of the block of the other one.
+    let split = current.filter(|_| plan.is_some_and(|plan| !plan.split_days.is_empty()));
+    if let Some(entry) = split {
+        family = narrow_block(family, &entry.event);
+    }
     MovedAreas { family, private }
+}
+
+fn narrow_block(family: AreaDocument, event: &Event) -> AreaDocument {
+    let block = event
+        .busy_id
+        .and_then(|busy_id| BusyBlockDocumentMapper::find(&family, busy_id));
+    match block {
+        Some(block) => {
+            let block = BusyBlockUpdate::narrow(block, &BusyBlockFactory::create_time(event));
+            BusyBlockDocumentMapper::write(family, &block)
+        }
+        None => family,
+    }
 }
 
 fn write_block(family: AreaDocument, block: Option<&BusyBlock>) -> AreaDocument {
@@ -333,14 +364,16 @@ fn has_changed(before: &AreaDocument, after: &AreaDocument) -> bool {
 #[cfg(test)]
 mod tests {
     use automerge::{AutoCommit, ScalarValue};
-    use jiff::civil::date;
+    use jiff::civil::{Date, date};
 
     use super::*;
     use crate::{
-        busy_block_factory::BusyBlockFactory,
-        event::{Event, test_data::*},
-        event_draft::EventVisibility,
+        event::{DateRange, SingleBusyTime, test_data::*},
+        event_draft::{EventVisibility, SeriesChange, SeriesEntries},
+        event_rules::EventRules,
+        event_schedule_factory::start_of,
         household::{AreaId, MemberId, Timestamp},
+        occurrence_times::OccurrenceTimes,
         series_update::SeriesUpdate,
         week_plan::PlanSymbol,
     };
@@ -359,6 +392,7 @@ mod tests {
             event: Event {
                 busy_id: (visibility == BusyOnly).then_some(block_id(block)),
                 series: None,
+                continues: None,
                 ..full_event()
             },
             visibility,
@@ -919,16 +953,19 @@ mod tests {
         assert_placed(&finish(&one), &entry(Shared, 0));
     }
 
-    const NEXT: jiff::civil::Date = jiff::civil::date(2027, 1, 19);
+    const NEXT: Date = jiff::civil::date(2027, 1, 19);
+
+    fn without(series: &EventEntry, day: Date) -> EventEntry {
+        let mut series = series.clone();
+        series.event.excluded_days.insert(day);
+        series
+    }
 
     /// This device puts an event with this title in place of a day.
     fn change_day(areas: &MovedAreas, series: &EventEntry, title: &str) -> MovedAreas {
         let now = Timestamp { unix_millis: 99 };
         let copy = SeriesUpdate::copy_day(series, NEXT, now).unwrap();
-        let entries = [
-            titled(title, copy),
-            SeriesUpdate::exclude(series.clone(), NEXT),
-        ];
+        let entries = [titled(title, copy), without(series, NEXT)];
         let blocks = entries.clone().map(|e| BusyBlockFactory::create(&e, ME));
         let [day, rest] = [0, 1].map(|index| (&entries[index], blocks[index].as_ref()));
         after(areas, EventPlacement::keep_private(areas, &[day, rest]))
@@ -955,7 +992,7 @@ mod tests {
         let mut one = areas(&series);
         let mut other = fork(&mut one);
         one = change_day(&one, &series, "Karate");
-        other = place(&other, &SeriesUpdate::exclude(series.clone(), NEXT));
+        other = place(&other, &without(&series, NEXT));
         sync(&mut one, &mut other);
         let events = hidden(&finish(&one));
         let of_series = |entry: &&EventEntry| entry.event.event_id == series.event.event_id;
@@ -977,5 +1014,261 @@ mod tests {
         let prefix = schema::event_prefix(private.event.event_id);
         let fields = EntryFields::read(&areas.family.document, &prefix);
         assert!(!fields.contains_key(schema::SERIES));
+    }
+
+    /// A private series that the others see as busy, on one own device.
+    struct Device {
+        areas: MovedAreas,
+        name: &'static str,
+    }
+
+    /// What somebody does with the day that many weeks after the first one.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Action {
+        Cancel(i32),
+        BringBack(i32),
+        Change(i32),
+        ChangeRest(i32),
+        End(i32),
+        Rename(i32),
+    }
+
+    const WEEKS: i32 = 12;
+
+    fn day_of(week: i32) -> Date {
+        DAY.checked_add(jiff::Span::new().weeks(week)).unwrap()
+    }
+
+    fn list_days(events: Vec<EventEntry>) -> Vec<(Date, String)> {
+        let days = DateRange {
+            first_day: DAY,
+            last_day: day_of(WEEKS),
+        };
+        let occurrences = OccurrenceTimes::list_events(events, days).into_iter();
+        let mut days: Vec<_> = occurrences
+            .filter(|occurrence| occurrence.entry.event.trashed_at.is_none())
+            .map(|it| (start_of(&it.time), it.entry.event.title))
+            .collect();
+        days.sort();
+        days
+    }
+
+    impl Device {
+        fn resolved(&self) -> Vec<EventEntry> {
+            let entries = hidden(&self.areas);
+            let series = entries.iter().map(|entry| &entry.event);
+            let series = series.map(SeriesSchedule::find_first);
+            let plans = SeriesPlanDocumentMapper::read_all(&self.areas.private, series);
+            SeriesSchedule::resolve_all(entries, &plans)
+        }
+
+        fn list_days(&self) -> Vec<(Date, String)> {
+            list_days(self.resolved())
+        }
+
+        /// The days on which the family sees me busy.
+        fn list_busy_days(&self) -> Vec<Date> {
+            let blocks = BusyBlockDocumentMapper::list(&self.areas.family);
+            let days = DateRange {
+                first_day: DAY,
+                last_day: day_of(WEEKS),
+            };
+            let occurrences = OccurrenceTimes::list_busy_blocks(blocks, days).into_iter();
+            let mut days: Vec<_> = occurrences
+                .map(|occurrence| match occurrence.time {
+                    SingleBusyTime::Event(time) => start_of(&time),
+                    // Changed days are single ones, in the afternoon.
+                    SingleBusyTime::Span { from, .. } => {
+                        let berlin = jiff::tz::TimeZone::get("Europe/Berlin").unwrap();
+                        let at = jiff::Timestamp::from_millisecond(from.unix_millis).unwrap();
+                        berlin.to_datetime(at).date()
+                    }
+                })
+                .collect();
+            days.sort();
+            days
+        }
+
+        fn find_entries(&self, day: Date) -> Option<SeriesEntries> {
+            let resolved = self.resolved();
+            let shown = resolved.iter().find(|entry| {
+                entry.event.recurrence.is_some()
+                    && entry.event.trashed_at.is_none()
+                    && !list_days(vec![(*entry).clone()])
+                        .iter()
+                        .all(|(it, _)| *it != day)
+            })?;
+            let stored = hidden(&self.areas);
+            let first = SeriesSchedule::find_first(&shown.event);
+            let is_day = |entry: &&EventEntry| entry.event.series.is_some();
+            let goes_on = |entry: &&EventEntry| entry.event.continues.is_some();
+            let id = shown.event.event_id;
+            let section = stored.iter().find(|entry| entry.event.event_id == id);
+            Some(SeriesEntries {
+                section: section.unwrap().clone(),
+                plan: SeriesPlanDocumentMapper::read(&self.areas.private, first),
+                further_sections: stored.iter().filter(goes_on).cloned().collect(),
+                changed_days: stored.iter().filter(is_day).cloned().collect(),
+            })
+        }
+
+        fn save(&mut self, SeriesChange { entries, plan }: SeriesChange) {
+            let mut areas = self.areas.clone();
+            areas.private = SeriesPlanDocumentMapper::write(areas.private, &plan);
+            let entries: Vec<_> = entries
+                .into_iter()
+                .map(|mut entry| {
+                    let resolved = SeriesSchedule::resolve(&entry, &plan);
+                    let block = resolved.and_then(|it| BusyBlockFactory::create(&it, ME));
+                    if entry.event.event_id == plan.event_id {
+                        entry.event.excluded_days.clone_from(&plan.excluded_days);
+                    }
+                    (entry, block)
+                })
+                .collect();
+            let entries: Vec<_> = entries.iter().map(|(e, b)| (e, b.as_ref())).collect();
+            self.areas = after(&areas, EventPlacement::keep_private(&areas, &entries));
+        }
+
+        /// Whether there was something to do.
+        fn run(&mut self, action: Action) -> bool {
+            let now = Timestamp { unix_millis: 99 };
+            let (Action::Cancel(week)
+            | Action::BringBack(week)
+            | Action::Change(week)
+            | Action::ChangeRest(week)
+            | Action::End(week)
+            | Action::Rename(week)) = action;
+            let day = day_of(week);
+            let shown = if matches!(action, Action::BringBack(_)) {
+                DAY
+            } else {
+                day
+            };
+            let Some(entries) = self.find_entries(shown) else {
+                return false;
+            };
+            let resolved = SeriesSchedule::resolve(&entries.section, &entries.plan).unwrap();
+            let with = |entries, plan| SeriesChange { entries, plan };
+            let SeriesEntries { section, plan, .. } = entries.clone();
+            let change = match action {
+                Action::Cancel(_) => with(vec![section], SeriesUpdate::exclude(plan, day)),
+                Action::BringBack(_) => {
+                    let is_changed = |entry: &EventEntry| entry.event.series.unwrap().day == day;
+                    if !plan.excluded_days.contains(&day)
+                        || entries.changed_days.iter().any(is_changed)
+                    {
+                        return false;
+                    }
+                    with(vec![section], SeriesUpdate::include(plan, day))
+                }
+                Action::Change(_) => {
+                    let copy = SeriesUpdate::copy_day(&resolved, day, now).unwrap();
+                    let copy = titled(&format!("day by {}", self.name), copy);
+                    with(vec![copy, section], SeriesUpdate::exclude(plan, day))
+                }
+                Action::ChangeRest(_) | Action::End(_) if !EventRules::has_rest(&resolved, day) => {
+                    return false;
+                }
+                Action::ChangeRest(_) => {
+                    let (rest, plan) = SeriesUpdate::split(&section, plan, day, now).unwrap();
+                    let rest = titled(&format!("rest by {}", self.name), rest);
+                    with(vec![rest, section], plan)
+                }
+                Action::End(_) => {
+                    let local_time = crate::local_time::LocalTime {
+                        now,
+                        today: DAY,
+                        time_zone: "Europe/Berlin".into(),
+                    };
+                    SeriesUpdate::end(entries, day, &local_time)
+                }
+                Action::Rename(_) => {
+                    let title = format!("whole by {}", self.name);
+                    with(vec![titled(&title, section)], plan)
+                }
+            };
+            self.save(change);
+            true
+        }
+    }
+
+    fn draw(state: &mut u64) -> Action {
+        let mut next = |below: u64| {
+            *state ^= *state << 13;
+            *state ^= *state >> 7;
+            *state ^= *state << 17;
+            i32::try_from(*state % below).unwrap()
+        };
+        let week = next(WEEKS.unsigned_abs().into());
+        match next(6) {
+            0 => Action::Cancel(week),
+            1 => Action::BringBack(week),
+            2 => Action::Change(week),
+            3 => Action::ChangeRest(week),
+            4 => Action::End(week),
+            _ => Action::Rename(week),
+        }
+    }
+
+    /// Whatever two own devices do before they meet: no day is there twice,
+    /// none comes back, and the family sees the same days as busy.
+    #[test]
+    fn two_own_devices_can_change_the_same_series_at_the_same_time() {
+        let event = Event {
+            series: None,
+            excluded_days: BTreeSet::new(),
+            recurrence: Some(every_tuesday(None)),
+            ..full_event()
+        };
+        let series = EventEntry {
+            event,
+            visibility: BusyOnly,
+        };
+        let mut state = 0x9e37_79b9;
+        let mut splits = 0;
+        for _ in 0..150 {
+            let mut one = Device {
+                areas: areas(&series),
+                name: "one",
+            };
+            let before = draw(&mut state);
+            one.run(before);
+            let mut other = Device {
+                areas: fork(&mut one.areas),
+                name: "other",
+            };
+            let drawn = [(); 4].map(|()| draw(&mut state));
+            let done = |device: &mut Device, actions: &[Action]| {
+                let actions = actions.iter().copied();
+                actions.filter(|it| device.run(*it)).collect::<Vec<_>>()
+            };
+            let (first, second) = (done(&mut one, &drawn[..2]), done(&mut other, &drawn[2..]));
+            sync(&mut one.areas, &mut other.areas);
+            one.areas = finish(&one.areas);
+            other.areas = finish(&other.areas);
+            let story = format!("{before:?}, then {first:?} and {second:?}");
+            let days = one.list_days();
+            assert_eq!(days, other.list_days(), "{story}");
+            let dates: Vec<_> = days.iter().map(|(day, _)| *day).collect();
+            let once: BTreeSet<_> = dates.iter().copied().collect();
+            assert_eq!(once.len(), dates.len(), "{story}: {days:?}");
+            assert_eq!(one.list_busy_days(), dates, "{story}");
+            assert_eq!(other.list_busy_days(), dates, "{story}");
+            let all: Vec<_> = first.iter().chain(&second).copied().collect();
+            splits += usize::from(all.iter().any(|it| matches!(it, Action::ChangeRest(_))));
+            for week in 0..WEEKS {
+                let has = |action| all.contains(&action);
+                let title = days.iter().find(|(day, _)| *day == day_of(week));
+                let is_changed = title.is_some_and(|(_, title)| title.starts_with("day by"));
+                if has(Action::Change(week)) && !all.iter().any(|it| matches!(it, Action::End(_))) {
+                    assert!(is_changed, "{story}: {days:?}");
+                }
+                if has(Action::Cancel(week)) && !has(Action::BringBack(week)) {
+                    assert!(title.is_none() || is_changed, "{story}: {days:?}");
+                }
+            }
+        }
+        assert!(splits > 30);
     }
 }

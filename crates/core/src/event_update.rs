@@ -30,8 +30,7 @@ impl EventUpdate {
             event.place.clone_from(&after.place);
         }
         if (&before.time, &before.rhythm) != (&after.time, &after.rhythm) {
-            (event.time, event.recurrence) =
-                EventScheduleFactory::create(&after.time, after.rhythm.as_ref())?;
+            (event.time, event.recurrence) = EventScheduleFactory::change(&event, edit)?;
         }
         event
             .person_ids
