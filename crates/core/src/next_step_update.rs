@@ -48,7 +48,7 @@ impl NextStepUpdate {
     }
 
     /// The same for the steps after each answer. Those of another kind of
-    /// question are all new.
+    /// question are all new, and so are those about another size.
     pub fn renew_question(
         before: Option<&Question>,
         after: Question,
@@ -70,8 +70,13 @@ impl NextStepUpdate {
                 kind,
                 on_new,
             } => {
+                // The identifier of the task does not tell whose size it was.
                 let former = match before {
-                    Some(Question::Size { on_new, .. }) => &on_new[..],
+                    Some(Question::Size {
+                        person_id: asked,
+                        kind: asked_kind,
+                        on_new,
+                    }) if (asked, asked_kind) == (&person_id, &kind) => &on_new[..],
                     _ => &[][..],
                 };
                 Question::Size {
@@ -96,8 +101,9 @@ fn find_template(steps: &[NextStep], step_id: NextStepId) -> Option<&TaskTemplat
 mod tests {
     use super::*;
     use crate::{
+        household::MemberId,
         next_step::test_data::{after_listing, template},
-        size::test_data::draft,
+        size::{SizeKind, test_data::draft},
     };
 
     /// Counts up from 100.
@@ -211,6 +217,18 @@ mod tests {
         let expected = size(vec![step(100, "A")]);
         assert_eq!(renew(Some(&before), sizes.clone()), expected);
         assert_eq!(renew(None, sizes.clone()), expected);
+        // So are those about somebody else or another size.
+        for (person_id, kind) in [
+            (MemberId::from_bytes([9; 16]), draft().kind),
+            (draft().person_id, SizeKind::Other("Helmet".to_owned())),
+        ] {
+            let other = |number| Question::Size {
+                person_id,
+                kind: kind.clone(),
+                on_new: vec![step(number, "A")],
+            };
+            assert_eq!(renew(Some(&sizes), other(1)), other(100));
+        }
         let expected = yes_no(vec![step(100, "A")], vec![step(101, "B")]);
         assert_eq!(renew(Some(&sizes), before), expected);
     }
