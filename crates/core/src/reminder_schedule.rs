@@ -160,7 +160,8 @@ impl<'a> Schedule<'a> {
             let subject = planned.key.subject;
             let is_entry = matches!(subject, ReminderSubject::Entry(_));
             let is_unnamed = is_entry && !named.contains(&subject);
-            summary.is_some() && is_unnamed && self.is_in_summary(planned) && !self.is_due(planned)
+            let is_in_summary = self.is_in_summary(planned, &named);
+            summary.is_some() && is_unnamed && is_in_summary && !self.is_due(planned)
         };
         let coming = self.planned.iter();
         let coming = coming.filter(|planned| self.comes_now(planned));
@@ -168,7 +169,7 @@ impl<'a> Schedule<'a> {
         coming.sort_by_key(|planned| (planned.key.begins, planned.at));
         let (summed_up, others): (Vec<_>, Vec<_>) = coming
             .into_iter()
-            .partition(|planned| summary.is_some() && self.is_in_summary(planned));
+            .partition(|planned| summary.is_some() && self.is_in_summary(planned, &named));
         let reminders = others.iter().map(|planned| planned.at).min();
         let reminders = reminders.map(|at| ReminderBundle {
             at,
@@ -192,13 +193,19 @@ impl<'a> Schedule<'a> {
         summary.into_iter().chain(reminders).collect()
     }
 
-    /// Whether the summary of today names it.
-    fn is_in_summary(&self, planned: &PlannedReminder) -> bool {
+    /// Whether the summary of today takes care of it. `named` is what it says by
+    /// name.
+    fn is_in_summary(&self, planned: &PlannedReminder, named: &[ReminderSubject]) -> bool {
         let day = self.find_day(planned);
         let today = self.local_time.today;
         match planned.key.subject {
             // One from yesterday that still goes on is left out.
             ReminderSubject::PrivateEvent => day == today,
+            // Somebody waits for an answer. A number does not say that.
+            ReminderSubject::Offer(_) => named.contains(&planned.key.subject),
+            ReminderSubject::Unanswered(id) => named.contains(&ReminderSubject::Offer(id)),
+            ReminderSubject::StillOpen(id) => named.contains(&ReminderSubject::Entry(id)),
+            ReminderSubject::OfferRelief(_) => false,
             _ => day <= today,
         }
     }
@@ -278,10 +285,18 @@ impl<'a> Schedule<'a> {
         let begins = self.convert(planned.key.begins);
         let is_task = planned.kind == ReminderItemKind::Task;
         let is_late = is_task && !is_recent(planned.key.begins, self.local_time);
+        // It counts that it is open, not since when.
+        let is_question = matches!(
+            planned.key.subject,
+            ReminderSubject::Offer(_)
+                | ReminderSubject::Unanswered(_)
+                | ReminderSubject::StillOpen(_)
+                | ReminderSubject::OfferRelief(_)
+        );
         ReminderItem {
             kind: planned.kind,
             title: planned.title.clone(),
-            time: (!is_late).then_some(begins.time()),
+            time: (!is_late && !is_question).then_some(begins.time()),
             is_tomorrow: begins.date() > self.local_time.today,
             minutes_left: (planned.kind == ReminderItemKind::RoutineStart)
                 .then(|| self.count_minutes(planned.key.begins)),
@@ -355,8 +370,9 @@ mod tests {
 
     use super::*;
     use crate::{
-        household::{RoutineId, StepId, TaskId},
-        reminder::test_data::*,
+        follow_up::{FollowUp, FollowUpKind},
+        household::{MemberId, OfferId, RoutineId, StepId, TaskId},
+        reminder::{OpenOffer, test_data::*},
         routine::{PlannedRoutine, PlannedStep, Routine, test_data::evening},
         run::{RoutineDay, RoutineRun, test_data::planned},
         run_plan_factory::RunPlanFactory,
@@ -1027,6 +1043,223 @@ mod tests {
         assert_eq!(next(&sources, &now), Some(moment(TODAY, 22, 45)));
         let missed = local(TODAY, 22, 50);
         assert_eq!(next(&sources, &missed), Some(missed.now));
+    }
+
+    /// Asked by somebody at that time, as far as this device knows.
+    fn with_offer(
+        sources: ReminderSources,
+        title: &str,
+        is_urgent: bool,
+        seen_at: Timestamp,
+    ) -> ReminderSources {
+        let number = u8::try_from(title.len()).unwrap();
+        let offer = OpenOffer {
+            offer_id: OfferId::from_bytes([number; 16]),
+            task_id: None,
+            title: title.into(),
+            is_request: false,
+            is_urgent,
+            due: None,
+            follow_up_days: 3,
+        };
+        let mut offers = sources.offers.clone();
+        offers.push(offer);
+        ReminderSources {
+            device: ReminderHistory::see_offers(sources.device, &offers, seen_at),
+            offers,
+            ..sources
+        }
+    }
+
+    /// The summary of today was there already.
+    fn after_seven() -> ReminderSources {
+        let mut sources = usual();
+        remember(&mut sources, &local(TODAY, 7, 0));
+        sources
+    }
+
+    #[test]
+    fn an_urgent_question_comes_at_once_and_only_once() {
+        let mut sources = with_offer(nothing(), "Fetch", true, moment(TODAY, 12, 0));
+        let now = local(TODAY, 12, 0);
+        assert_eq!(next(&sources, &now), Some(now.now));
+        let bundles = ReminderSchedule::list_due(&sources, &now);
+        let expected = ReminderItem {
+            kind: ReminderItemKind::Offer,
+            title: Some("Fetch".into()),
+            time: None,
+            is_tomorrow: false,
+            minutes_left: None,
+        };
+        assert_eq!(bundles[0].items, [expected]);
+        remember(&mut sources, &now);
+        for day in [TODAY, TODAY.tomorrow().unwrap()] {
+            assert!(due(&sources, &local(day, 13, 0)).is_empty());
+        }
+        assert_eq!(sources.device.shown, [], "it is kept with the offer");
+    }
+
+    #[test]
+    fn a_question_without_an_answer_comes_once_more() {
+        let mut sources = with_offer(nothing(), "Fetch", false, moment(TODAY, 12, 0));
+        let in_days = |days: i64| TODAY.checked_add(days.days()).unwrap();
+        let again = local(in_days(3), 12, 0);
+        assert_eq!(next(&sources, &local(TODAY, 12, 0)), Some(again.now));
+        assert!(due(&sources, &local(in_days(3), 11, 0)).is_empty());
+        let bundles = ReminderSchedule::list_due(&sources, &again);
+        let expected = ReminderItem {
+            kind: ReminderItemKind::Unanswered,
+            title: Some("Fetch".into()),
+            time: None,
+            is_tomorrow: false,
+            minutes_left: None,
+        };
+        assert_eq!(bundles[0].items, [expected]);
+        // This device was off, and it still comes.
+        assert_eq!(
+            due(&sources, &local(in_days(9), 9, 0)),
+            reminders(&["Fetch"])
+        );
+        remember(&mut sources, &again);
+        for days in 3..20 {
+            assert!(due(&sources, &local(in_days(days), 13, 0)).is_empty());
+        }
+    }
+
+    fn follow_up(kind: FollowUpKind, at: Timestamp) -> FollowUp {
+        FollowUp {
+            task_id: task("Boots", TODAY, None).entry.task.task_id,
+            number: 1,
+            title: "Boots".into(),
+            kind,
+            at,
+        }
+    }
+
+    #[test]
+    fn what_is_still_open_comes_without_a_time_and_not_at_night() {
+        let member_id = MemberId::from_bytes([2; 16]);
+        for (kind, item_kind) in [
+            (FollowUpKind::RemindAgain, Some(ReminderItemKind::Task)),
+            (
+                FollowUpKind::OfferRelief,
+                Some(ReminderItemKind::OfferRelief),
+            ),
+            // Only the other one hears of it.
+            (FollowUpKind::AskRelief(member_id), None),
+        ] {
+            let mut sources = ReminderSources {
+                follow_ups: vec![follow_up(kind, moment(TODAY, 21, 30))],
+                ..after_seven()
+            };
+            assert!(due(&sources, &local(TODAY, 21, 30)).is_empty());
+            let morning = local(TODAY.tomorrow().unwrap(), 7, 0);
+            // The summary has nothing to say.
+            let bundles = ReminderSchedule::list_due(&sources, &morning).into_iter();
+            let items = bundles.flat_map(|bundle| bundle.items);
+            let expected = item_kind.map(|kind| ReminderItem {
+                kind,
+                title: Some("Boots".into()),
+                time: None,
+                is_tomorrow: false,
+                minutes_left: None,
+            });
+            assert_eq!(items.collect::<Vec<_>>(), Vec::from_iter(expected));
+            remember(&mut sources, &morning);
+            assert!(due(&sources, &morning).is_empty());
+        }
+    }
+
+    #[test]
+    fn the_summary_says_it_unless_it_asks_something_else() {
+        let member = with_offer(usual(), "Fetch", false, moment(TODAY, 6, 0));
+        let mut asked = ReminderSources {
+            occurrences: vec![task("Boots", TODAY, None)],
+            ..member
+        };
+        let seven = local(TODAY, 7, 0);
+        let first = follow_up(FollowUpKind::RemindAgain, seven.now);
+        asked.follow_ups = vec![first];
+        assert_eq!(due(&asked, &seven), summary(&["Fetch", "Boots"]));
+        asked.follow_ups = vec![follow_up(FollowUpKind::OfferRelief, seven.now)];
+        let both = [summary(&["Fetch", "Boots"]), reminders(&["Boots"])].concat();
+        assert_eq!(due(&asked, &seven), both);
+        // The question itself is part of the summary.
+        asked.follow_ups.clear();
+        asked.device.seen_offers[0].seen_at = moment(date(2027, 1, 2), 7, 0);
+        asked.device.starts_at = moment(date(2027, 1, 2), 6, 0);
+        assert_eq!(due(&asked, &seven), summary(&["Fetch", "Boots"]));
+        // Not if there is no room for it.
+        asked.occurrences = (0..5)
+            .map(|number| task(&format!("Task {number}"), TODAY, Some(clock(8, number))))
+            .collect();
+        let named = ["Task 0", "Task 1", "Task 2", "Task 3", "Task 4", "Fetch"];
+        assert_eq!(
+            due(&asked, &seven),
+            [summary(&named), reminders(&["Fetch"])].concat()
+        );
+        asked.offers.clear();
+        asked
+            .occurrences
+            .push(task("Boots", TODAY, Some(clock(9, 0))));
+        asked.follow_ups = vec![follow_up(FollowUpKind::RemindAgain, seven.now)];
+        assert_eq!(due(&asked, &seven).len(), 2);
+    }
+
+    #[test]
+    fn a_question_that_can_wait_only_comes_in_the_morning() {
+        let sources = with_offer(after_seven(), "Fetch", false, moment(TODAY, 12, 0));
+        assert!(due(&sources, &local(TODAY, 12, 0)).is_empty());
+        let tomorrow = local(TODAY.tomorrow().unwrap(), 7, 0);
+        assert_eq!(next(&sources, &local(TODAY, 12, 0)), Some(tomorrow.now));
+        assert_eq!(due(&sources, &tomorrow), summary(&["Fetch"]));
+    }
+
+    #[test]
+    fn a_question_waits_for_the_end_of_the_quiet_hours_but_for_no_routine() {
+        let night = with_offer(after_seven(), "Fetch", true, moment(TODAY, 23, 0));
+        assert!(due(&night, &local(TODAY, 23, 0)).is_empty());
+        let tomorrow = local(TODAY.tomorrow().unwrap(), 7, 0);
+        assert_eq!(next(&night, &local(TODAY, 23, 0)), Some(tomorrow.now));
+        // Once is enough: the summary names it.
+        assert_eq!(due(&night, &tomorrow), summary(&["Fetch"]));
+
+        let evening = with_offer(after_seven(), "Fetch", true, moment(TODAY, 17, 5));
+        let running = local(TODAY, 17, 5);
+        let spans = ReminderSources {
+            routines: vec![whole_evening(running.now, |run| run)],
+            ..evening
+        };
+        assert!(due(&spans, &running).contains(&reminders(&["Fetch"])[0]));
+        // Also if the device was off when it came.
+        let later = local(TODAY, 17, 40);
+        assert!(due(&spans, &later).contains(&reminders(&["Fetch"])[0]));
+    }
+
+    #[test]
+    fn a_question_the_summary_has_no_room_for_comes_beside_it() {
+        let mut sources = usual();
+        for title in ["A", "BB", "CCC", "DDDD", "EEEEE", "FFFFFF"] {
+            sources = with_offer(sources, title, false, moment(TODAY, 6, 30));
+        }
+        let now = local(TODAY, 7, 0);
+        let sources = with_offer(sources, "Fetch it", true, moment(TODAY, 6, 30));
+        let bundles = due(&sources, &now);
+        assert_eq!(bundles[0].1.len(), 7);
+        assert_eq!(bundles[1..], reminders(&["Fetch it"]));
+    }
+
+    #[test]
+    fn after_two_days_a_question_is_no_news_any_more() {
+        let seen = moment(TODAY, 12, 0);
+        let sources = with_offer(nothing(), "Fetch", true, seen);
+        let at = |millis| LocalTime {
+            now: add(seen, millis),
+            ..local(TODAY.tomorrow().unwrap().tomorrow().unwrap(), 12, 0)
+        };
+        let two_days = 48 * 60 * MINUTE;
+        assert_eq!(due(&sources, &at(two_days - 1)).len(), 1);
+        assert!(due(&sources, &at(two_days)).is_empty());
     }
 
     #[test]

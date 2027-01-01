@@ -227,15 +227,21 @@ impl ListInteractors {
         let Some(item_id) = ItemId::parse(&key.item_id) else {
             return Ok(TurnIntoTaskOutcome::Missing);
         };
-        let me = self.persons.find_own();
-        self.lists.turn_into_task(item_id, visibility, |entry| {
-            let item = entry.item;
+        let membership = self.persons.find_membership();
+        let offer_id = SecretProvider::draw_offer_ids().offer_id;
+        let mut refused = None;
+        let outcome = self.lists.turn_into_task(item_id, visibility, |entry| {
+            let item = Some(entry.item).filter(ListRules::is_open)?;
             let task_id = task_id_of(&item);
-            ListRules::is_open(&item).then(|| {
-                let entry = TaskFactory::create(draft, due, me, task_id, &local_time);
-                (ListItemUpdate::move_to_task(item, &local_time), entry.task)
-            })
-        })
+            let created =
+                TaskFactory::create(draft, due, &membership, task_id, offer_id, &local_time);
+            let created = created.map_err(|problem| refused = Some(problem)).ok()?;
+            Some((
+                ListItemUpdate::move_to_task(item, &local_time),
+                created.task,
+            ))
+        })?;
+        Ok(refused.map_or(outcome, TurnIntoTaskOutcome::Invalid))
     }
 
     /// The page hands back what it was given. Anything else is no list.
@@ -333,6 +339,7 @@ mod tests {
 
     fn task(title: &str) -> TaskInput {
         TaskInput {
+            notes: String::new(),
             title: title.into(),
             // The entry says who may see it, not this.
             visibility: Visibility::Shared,

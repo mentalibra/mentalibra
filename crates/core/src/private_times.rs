@@ -112,6 +112,8 @@ mod tests {
 
     fn items() -> ScheduledItems {
         ScheduledItems {
+            offers: Vec::new(),
+            follow_ups: Vec::new(),
             routines: Vec::new(),
             occurrences: Vec::new(),
             entries: Vec::new(),

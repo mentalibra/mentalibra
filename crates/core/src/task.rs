@@ -4,7 +4,10 @@ use std::{collections::BTreeSet, num::NonZeroU16};
 
 use jiff::civil::{Date, Time, Weekday};
 
-use crate::household::{AssignmentId, DeviceId, MemberId, ResponsibilityId, TaskId, Timestamp};
+use crate::{
+    household::{AssignmentId, DeviceId, MemberId, ResponsibilityId, TaskId, Timestamp},
+    task_offer::TaskOffer,
+};
 
 /// Something to do. Who may see it follows from the area it is kept in.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,6 +24,11 @@ pub struct Task {
     pub assignment_id: Option<AssignmentId>,
     /// Who takes care of a single occurrence instead.
     pub substitute: Option<Substitute>,
+    /// Questions whether somebody takes over. Several only if they were written
+    /// at the same time, and then the one that counts comes first.
+    pub offers: Vec<TaskOffer>,
+    /// What is known about it already. Several can write in it at once.
+    pub notes: String,
     /// Whom the task is for: members and cared-for persons.
     pub person_ids: BTreeSet<MemberId>,
     pub due: Option<TaskDue>,

@@ -3,7 +3,9 @@
 use mentalibra_core::{
     busy_block_document_mapper::BusyBlockDocumentMapper,
     calendar_entries::CalendarEntries,
+    follow_ups::FollowUps,
     household::{AreaDocument, MemberId},
+    household_offers::HouseholdOffers,
     local_time::LocalTime,
     membership::Membership,
     routine_days::RoutineDays,
@@ -17,7 +19,8 @@ use mentalibra_core::{
 
 use crate::{
     area_selection::AreaSelection, calendar_overview::CalendarOverview,
-    household_events::HouseholdEvents, household_runs::HouseholdRuns,
+    household_events::HouseholdEvents, household_follow_ups::HouseholdFollowUps,
+    household_responsibilities::HouseholdResponsibilities, household_runs::HouseholdRuns,
     household_tasks::HouseholdTasks, session::OpenHousehold,
 };
 
@@ -33,6 +36,8 @@ impl HouseholdSchedule {
         local_time: &LocalTime,
     ) -> ScheduledItems {
         let me = membership.me;
+        // Without a background area, nothing was put off or agreed on.
+        let private = HouseholdFollowUps::list_from(&open).unwrap_or_default();
         let areas = AreaSelection::list(open);
         let family = areas
             .iter()
@@ -42,12 +47,15 @@ impl HouseholdSchedule {
             .flat_map(|visible| BusyBlockDocumentMapper::list(&visible.area.document));
         let routines =
             family.flat_map(|visible| list_routine_days(&visible.area.document, me, local_time));
+        let member_ids = &membership.member_ids;
+        let responsibilities = HouseholdResponsibilities::list_from(&areas, member_ids);
+        let tasks = HouseholdTasks::list_from(&areas, member_ids);
+        let occurrences = TaskOccurrences::list(tasks, local_time);
         ScheduledItems {
             routines: routines.collect(),
-            occurrences: TaskOccurrences::list(
-                HouseholdTasks::list_from(&areas, &membership.member_ids),
-                local_time,
-            ),
+            offers: HouseholdOffers::list_asked(&responsibilities, &occurrences, membership),
+            follow_ups: FollowUps::list(&occurrences, membership, &private, local_time),
+            occurrences,
             entries: CalendarEntries::list_between(
                 HouseholdEvents::list_from(&areas),
                 blocks.collect(),

@@ -40,8 +40,8 @@
     TitleMissing: "responsibilityTitleMissing",
     TitleTooLong: "taskTitleTooLong",
     KnowledgeTooLong: "knowledgeTooLong",
-    // The form offers neither of the two.
-    FollowUpOutOfRange: "responsibilityNotSaved",
+    FollowUpOutOfRange: "followUpDaysOutOfRange",
+    // The form does not offer that.
     MentalibraCannotDo: "responsibilityNotSaved",
   };
   // The form keeps what it began with, whatever a sync brings meanwhile.
@@ -52,6 +52,8 @@
   let remembering = $state(before.remembering);
   let doing = $state(before.doing);
   let knowledge = $state(before.knowledge);
+  /** Missing while the field is empty. */
+  let followUpDays = $state<number | null>(before.follow_up_days);
   let problem = $state<ResponsibilityProblem | null>(null);
   let failure = $state<
     | "responsibilityNotSaved"
@@ -80,6 +82,8 @@
     remembering,
     doing,
     knowledge,
+    // Out of range, so that it is not taken for an answer.
+    follow_up_days: Number.isInteger(followUpDays) ? Number(followUpDays) : 0,
   });
 
   const written = () => JSON.stringify(input);
@@ -189,7 +193,19 @@
       <blockquote>{newerKnowledge}</blockquote>
     </div>
   {/if}
-  {#if problem && !problem.startsWith("Title")}
+  <Field
+    label={t(locale, "followUpDays")}
+    problem={problem === "FollowUpOutOfRange"
+      ? t(locale, problems[problem])
+      : undefined}
+    type="number"
+    inputmode="numeric"
+    min="1"
+    max="30"
+    bind:value={followUpDays}
+  />
+  <p class="hint">{t(locale, "followUpDaysHint")}</p>
+  {#if problem && !problem.startsWith("Title") && problem !== "FollowUpOutOfRange"}
     <p role="alert" class="message" {@attach show}>
       {t(locale, problems[problem])}
     </p>

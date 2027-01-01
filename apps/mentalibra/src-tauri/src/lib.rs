@@ -100,6 +100,13 @@ pub fn run() {
         // Local notifications: AlarmManager on Android (no Google services),
         // toast notifications on Windows. Spike #3.
         .plugin(tauri_plugin_notification::init())
+        // Links from notes, in the browser. The page asks first, so a tap
+        // alone opens nothing.
+        .plugin(
+            tauri_plugin_opener::Builder::new()
+                .open_js_links_on_click(false)
+                .build(),
+        )
         .manage(ai_spike::AiState::default())
         .manage(scan_spike::ScanState::default())
         .manage(sync_spike::SpikeState::default())
@@ -203,6 +210,7 @@ pub fn run() {
             responsibilities::edit_responsibility,
             responsibilities::delete_responsibility,
             responsibilities::restore_responsibility,
+            responsibilities::agree_on_relief,
             responsibilities::hand_over_responsibility,
             responsibilities::answer_offer,
             responsibilities::withdraw_offer,
@@ -237,10 +245,13 @@ pub fn run() {
             tasks::create_task,
             tasks::delete_task,
             tasks::reopen_task,
+            tasks::answer_task_offer,
             tasks::assign_task,
             tasks::edit_task,
             tasks::restore_task,
             tasks::show_tasks,
+            tasks::postpone_task,
+            tasks::withdraw_task_offer,
             today::show_today,
             updates::check_for_updates,
             updates::install_update,

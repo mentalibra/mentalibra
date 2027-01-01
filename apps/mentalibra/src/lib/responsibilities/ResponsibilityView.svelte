@@ -13,6 +13,7 @@
     type TaskRow,
   } from "#lib/tasks/tasks.ts";
   import HandOverForm from "./HandOverForm.svelte";
+  import ReliefForm from "./ReliefForm.svelte";
   import OfferView from "./OfferView.svelte";
   import ResponsibilityForm from "./ResponsibilityForm.svelte";
   import {
@@ -149,6 +150,9 @@
       <button class="quiet" onclick={() => (opened = "handOver")}>
         {t(locale, "handOver")}
       </button>
+    {/if}
+    {#if details.relief && opened !== "handOver"}
+      <ReliefForm {responsibilityId} relief={details.relief} onchanged={load} />
     {/if}
     {#if draft.knowledge}
       <h2>{t(locale, "knowledgeTitle")}</h2>

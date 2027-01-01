@@ -533,16 +533,18 @@ mod tests {
             AreaDocument, DeviceId, DevicePublicKeys, FamilyKeyUpdate, MemberId, SignedKeyUpdate,
         },
         log_identifiers::LogIdentifiers,
+        reminder::ReminderSources,
         responsibility::{OwnerPart, PartOwner},
         responsibility_draft::ResponsibilityDraft,
         responsibility_factory::ResponsibilityFactory,
-        task_draft::{TaskDraft, TaskEntry},
+        task_draft::{AssignmentScope, TaskDraft, TaskEntry},
         task_factory::TaskFactory,
         task_occurrences::TaskOccurrences,
         visibility::Visibility,
     };
     use mentalibra_store::{
-        key_wrapper::KeyWrapper, keys::KeyedArea, message_signer::MessageSigner,
+        household_file_provider::HouseholdFileProvider, key_wrapper::KeyWrapper, keys::KeyedArea,
+        message_signer::MessageSigner, reminder_store::ReminderStore,
         secret_provider::SecretProvider,
     };
     use mentalibra_sync::sync_peer_provider::{
@@ -556,19 +558,23 @@ mod tests {
         clock_provider::ClockProvider,
         device_sync::list_entries,
         dialog::{
-            CreateResponsibilityOutcome, HandOverInput, HandOverOutcome, OfferAnswerInput,
-            OfferKind, OfferSummary, PartOwnerInput, PartOwnerName, ResponsibilityFilter,
-            ResponsibilityInput, ResponsibilityOfferKey, ResponsibilityRow,
-            ShowResponsibilityOutcome, SyncNoticeKind, TodaySummary,
+            AssignTaskOutcome, AssignmentInput, CreateResponsibilityOutcome, HandOverInput,
+            HandOverOutcome, OccurrenceKey, OfferAnswerInput, OfferKind, OfferSummary,
+            PartOwnerInput, PartOwnerName, ResponsibilityFilter, ResponsibilityInput,
+            ResponsibilityOfferKey, ResponsibilityRow, ShowResponsibilityOutcome, SyncNoticeKind,
+            TaskFilter, TaskInput, TaskOfferAnswerInput, TaskOfferKey, TaskOfferSummary,
+            TodaySummary,
         },
         family_key_update_factory::FamilyKeyUpdateFactory,
         household_devices::HouseholdDevices,
         household_invitation_rules::HouseholdInvitationPurpose,
         household_persons::HouseholdPersons,
+        household_reminders::HouseholdReminders,
         household_responsibilities::{ChangeResponsibilityOutcome, HouseholdResponsibilities},
-        household_tasks::HouseholdTasks,
+        household_tasks::{ChangeTaskOutcome, HouseholdTasks},
         key_rotation_rules::KeyRotationRules,
         log_entry_factory::LogEntryFactory,
+        private_reminders::PrivateReminders,
         responsibility_interactors::ResponsibilityInteractors,
         restored_household::RestoredHousehold,
         session::OpenHousehold,
@@ -577,6 +583,7 @@ mod tests {
             test_data::{PIN, consent_with, draft, offer},
         },
         sync_notices::SyncNotice,
+        task_interactors::{CreateTaskOutcome, TaskInteractors},
         today_interactors::TodayInteractors,
     };
 
@@ -2017,6 +2024,7 @@ mod tests {
             |home: &TestHome| HouseholdResponsibilities::new(home.session.clone(), home.changes());
         responsibilities(&robins).save(&shoes).unwrap();
         let task = TaskDraft {
+            notes: String::new(),
             title: "Buy boots".into(),
             visibility: Visibility::Shared,
             responsibility_id: None,
@@ -2025,7 +2033,15 @@ mod tests {
             due: None,
         };
         let task_id = SecretProvider::draw_task_id();
-        let task = TaskFactory::create(task, None, alex, task_id, &local_time);
+        let task = TaskFactory::create(
+            task,
+            None,
+            &persons(&phone).find_membership(),
+            task_id,
+            SecretProvider::draw_offer_ids().offer_id,
+            &local_time,
+        );
+        let task = task.unwrap();
         let tasks = HouseholdTasks::new(phone.session.clone(), phone.changes());
         tasks.save(&task).unwrap();
         let boots = |assignee| vec![("Buy boots".to_owned(), assignee)];
@@ -2046,6 +2062,148 @@ mod tests {
         // Nobody has to write anything when Robin leaves.
         phone.remove(robins.device_id());
         assert_eq!(list_assignees(&phone), boots(None));
+    }
+
+    fn open_tasks(home: &TestHome) -> TaskInteractors {
+        let session = home.session.clone();
+        let (queue, notices) = (home.queue.clone(), home.notices.clone());
+        TaskInteractors::new(home.device.folder.path(), session, queue, notices)
+    }
+
+    fn collect_reminders(home: &TestHome) -> ReminderSources {
+        let files = HouseholdFileProvider::new(home.device.folder.path());
+        let private_reminders =
+            PrivateReminders::new(ReminderStore::new(files, home.device.keystore.clone()));
+        let reminders =
+            HouseholdReminders::new(home.session.clone(), home.changes(), private_reminders);
+        let sources = reminders.collect(&ClockProvider::read_local_time());
+        sources.unwrap()
+    }
+
+    #[test]
+    fn a_task_changes_hands_once_the_other_side_agrees() {
+        let mut peers = loopback_peers(2).into_iter();
+        let phone = TestHome::founded(peers.next().unwrap());
+        let robins = phone.invite(peers.next().unwrap(), robin());
+        phone.sync.start_answering();
+        robins.sync.start_answering();
+        let (alex, robin) = (persons(&phone).find_own(), persons(&robins).find_own());
+        let (alexs_page, robins_page) = (open_tasks(&phone), open_tasks(&robins));
+        let list_questions = |home: &TestHome| {
+            let rows = show_today(home).task_offers.into_iter();
+            let offers = rows.map(|row| (row.title, row.offer.unwrap()));
+            offers.collect::<Vec<_>>()
+        };
+        let boots = |assignee| vec![("Buy boots".to_owned(), assignee)];
+        let create = |title: &str, assignee: MemberId| {
+            let input = TaskInput {
+                notes: "https://example.org/boots".into(),
+                title: title.into(),
+                visibility: Visibility::Shared,
+                responsibility_id: None,
+                assignee: Some(assignee.to_string()),
+                person_ids: Vec::new(),
+                due: None,
+            };
+            let created = alexs_page.create_task(input).unwrap();
+            assert_eq!(created, CreateTaskOutcome::Saved);
+        };
+        create("Buy boots", alex);
+        let row = alexs_page.show_tasks(TaskFilter::All).rows.remove(0);
+        assert_eq!(row.draft.notes, "https://example.org/boots");
+        let key = OccurrenceKey {
+            task_id: row.task_id,
+            number: 1,
+            is_private: false,
+        };
+        let give = || {
+            let input = AssignmentInput {
+                key: key.clone(),
+                assignee: Some(robin.to_string()),
+                scope: AssignmentScope::FromNowOn,
+                note: " Please ".into(),
+                is_urgent: true,
+            };
+            let outcome = alexs_page.assign_task(input).unwrap();
+            assert_eq!(outcome, AssignTaskOutcome::Offered);
+        };
+        let offer_key = |offer: &TaskOfferSummary| TaskOfferKey {
+            key: key.clone(),
+            offer_id: offer.offer_id.clone(),
+        };
+        let answer = |page: &TaskInteractors, offer: &TaskOfferSummary, is_accepted| {
+            let input = TaskOfferAnswerInput {
+                offer: offer_key(offer),
+                is_accepted,
+                note: " Next week ".into(),
+            };
+            page.answer_task_offer(&input).unwrap()
+        };
+        let (saved, missing) = (ChangeTaskOutcome::Saved, ChangeTaskOutcome::Missing);
+
+        // Until Robin agrees it stays with Alex.
+        give();
+        assert_eq!(list_questions(&phone), []);
+        phone.sync_until(|| !list_questions(&robins).is_empty());
+        assert_eq!(list_assignees(&robins), boots(Some(alex)));
+        let (title, asked) = list_questions(&robins).remove(0);
+        assert_eq!(
+            (title.as_str(), asked.note.as_str()),
+            ("Buy boots", "Please")
+        );
+        assert!(asked.is_urgent && asked.kind == OfferKind::OfferedToMe);
+        // Robin's device remembers when it got there, also while it is locked.
+        let sources = collect_reminders(&robins);
+        assert_eq!(sources.offers.len(), 1);
+        assert_eq!(sources.device.seen_offers.len(), 1);
+        assert_eq!(collect_reminders(&robins).device, sources.device);
+        assert_eq!(collect_reminders(&phone).offers, []);
+        assert_eq!(
+            answer(&alexs_page, &asked, true),
+            missing,
+            "not Alex's to answer"
+        );
+        let withdrawn = robins_page.withdraw_task_offer(&offer_key(&asked));
+        assert_eq!(withdrawn.unwrap(), missing, "not Robin's to take back");
+        assert_eq!(answer(&robins_page, &asked, false), saved);
+        assert_eq!(
+            answer(&robins_page, &asked, true),
+            missing,
+            "already answered"
+        );
+        assert_eq!(list_questions(&robins), []);
+        phone.sync_until(|| !list_questions(&phone).is_empty());
+        let (_, declined) = list_questions(&phone).remove(0);
+        assert_eq!(declined.refusal.as_deref(), Some("Next week"));
+        assert_eq!(list_assignees(&phone), boots(Some(alex)));
+        let withdraw = || alexs_page.withdraw_task_offer(&offer_key(&declined));
+        assert_eq!(withdraw().unwrap(), saved);
+        assert_eq!(withdraw().unwrap(), missing);
+        assert_eq!(list_questions(&phone), []);
+
+        // Then it works out.
+        give();
+        phone.sync_until(|| !list_questions(&robins).is_empty());
+        let (_, again) = list_questions(&robins).remove(0);
+        assert_eq!(
+            answer(&robins_page, &asked, true),
+            missing,
+            "not the one shown"
+        );
+        assert_eq!(answer(&robins_page, &again, true), saved);
+        phone.sync_until(|| list_assignees(&phone) == boots(Some(robin)));
+        assert_eq!(list_assignees(&robins), boots(Some(robin)));
+        assert_eq!(list_questions(&robins), []);
+        assert_eq!(alexs_page.show_tasks(TaskFilter::Mine).rows, []);
+
+        // A new one for Robin is open until then, and Robin is asked at once.
+        create("Buy socks", robin);
+        phone.sync_until(|| !list_questions(&robins).is_empty());
+        assert_eq!(list_questions(&robins)[0].0, "Buy socks");
+        let socks = |(title, assignee): &(String, Option<MemberId>)| {
+            title == "Buy socks" && assignee.is_none()
+        };
+        assert!(list_assignees(&robins).iter().any(socks));
     }
 
     /// The page of the responsibilities on this device.

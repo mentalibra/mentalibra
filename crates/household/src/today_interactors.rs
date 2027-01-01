@@ -5,18 +5,11 @@ use std::path::Path;
 use mentalibra_store::{area_store::AreaStore, household_file_provider::HouseholdFileProvider};
 
 use crate::{
-    area_changes::AreaChanges,
-    clock_provider::ClockProvider,
-    dialog::TodaySummary,
-    household_feeds::HouseholdFeeds,
-    household_persons::HouseholdPersons,
-    household_responsibilities::HouseholdResponsibilities,
-    household_schedule::HouseholdSchedule,
-    responsibility_overview::{ResponsibilityNames, ResponsibilityOverview},
-    session::Session,
-    sync_notices::SyncNotices,
-    sync_queue::SyncQueue,
-    today_overview::TodayOverview,
+    area_changes::AreaChanges, clock_provider::ClockProvider, dialog::TodaySummary,
+    household_feeds::HouseholdFeeds, household_persons::HouseholdPersons,
+    household_responsibilities::HouseholdResponsibilities, household_schedule::HouseholdSchedule,
+    member_names::MemberNames, responsibility_overview::ResponsibilityOverview, session::Session,
+    sync_notices::SyncNotices, sync_queue::SyncQueue, today_overview::TodayOverview,
 };
 
 /// Shows what is on today. Tasks are changed by their own interactors.
@@ -55,13 +48,18 @@ impl TodayInteractors {
         let open = self.session.read_open_household();
         let items = HouseholdSchedule::list(open, &membership, &local_time);
         let responsibilities = self.responsibilities.list(&membership.member_ids);
-        let names = ResponsibilityNames {
+        let names = MemberNames {
             persons: &persons,
             membership: &membership,
         };
-        let offers =
-            ResponsibilityOverview::list_offers(responsibilities, &items.occurrences, names);
-        TodayOverview::build(items, persons, &self.feeds.list(), offers, &local_time)
+        let offers = ResponsibilityOverview::list_offers(
+            responsibilities,
+            &items.occurrences,
+            names,
+            &local_time,
+        );
+        let feeds = self.feeds.list();
+        TodayOverview::build(items, names, &feeds, offers, &local_time)
     }
 }
 
@@ -89,6 +87,7 @@ mod tests {
         let before = today.show_today();
         assert!(before.persons[0].is_me);
         let input = TaskInput {
+            notes: String::new(),
             responsibility_id: None,
             title: "Shoes".into(),
             visibility: Visibility::Shared,

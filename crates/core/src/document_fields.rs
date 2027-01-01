@@ -8,6 +8,10 @@ use automerge::{
 
 use crate::household::{AreaDocument, MemberId};
 
+/// Far more than a text may have, also if two wrote in it at once. Another
+/// device can write anything.
+pub(crate) const MOST_CHARS: usize = 20_000;
+
 // Writing: only ever to maps found or created here, which Automerge accepts.
 
 pub(crate) fn put(
@@ -149,4 +153,33 @@ pub(crate) fn number(document: &AutoCommit, map: &ObjId, key: &str) -> Option<i6
 pub(crate) fn child(document: &AutoCommit, parent: &ObjId, key: &str) -> Option<ObjId> {
     let (value, id) = document.get(parent, key).ok()??;
     (value.to_objtype() == Some(ObjType::Map)).then_some(id)
+}
+
+/// As much of a text as this app can deal with.
+pub(crate) fn shorten(text: Option<String>) -> String {
+    let text = text.unwrap_or_default();
+    match text.char_indices().nth(MOST_CHARS) {
+        Some((end, _)) => text[..end].into(),
+        None => text,
+    }
+}
+
+/// The value that counts, and the others that were written at the same time.
+pub(crate) fn read_all<T: PartialEq>(
+    document: &AutoCommit,
+    entry: &ObjId,
+    key: &str,
+    decode: impl Fn(&str) -> Option<T>,
+) -> (Option<T>, Vec<T>) {
+    let counting = text(document, entry, key).and_then(|text| decode(&text));
+    let mut others = Vec::new();
+    for (value, _) in values(document, entry, key) {
+        if let Some(value) = value.as_str().and_then(&decode)
+            && Some(&value) != counting.as_ref()
+            && !others.contains(&value)
+        {
+            others.push(value);
+        }
+    }
+    (counting, others)
 }

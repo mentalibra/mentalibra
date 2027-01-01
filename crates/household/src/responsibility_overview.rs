@@ -3,36 +3,32 @@
 use std::{cmp::Reverse, iter};
 
 use mentalibra_core::{
+    follow_up::PrivateFollowUps,
     hand_over::{HandOver, HandOverStep},
     household::{MemberId, ResponsibilityId},
     local_time::LocalTime,
-    membership::Membership,
     offer_rules::OfferRules,
+    offer_wait::OfferWait,
+    relief_rules::ReliefRules,
     responsibility::{OwnerPart, PartOwner, Responsibility, ResponsibilityOffer},
     task_occurrence::TaskOccurrence,
 };
 
 use crate::{
     dialog::{
-        HandOverChoice, OfferKind, OfferSummary, PartOwnerName, PersonName, ResponsibilityDetails,
-        ResponsibilityFilter, ResponsibilityGroup, ResponsibilityGroupKind, ResponsibilityRow,
-        TaskFilter,
+        HandOverChoice, OfferKind, OfferSummary, PartOwnerName, PersonName, ReliefChoice,
+        ReliefSummary, ResponsibilityDetails, ResponsibilityFilter, ResponsibilityGroup,
+        ResponsibilityGroupKind, ResponsibilityRow, TaskFilter,
     },
     hand_over_mapping::shorten_note,
     list_draft_mapping::shorten,
+    member_names::MemberNames,
     task_overview::TaskOverview,
 };
 
 /// Groups, names and counts responsibilities.
 #[derive(Debug)]
 pub(crate) struct ResponsibilityOverview;
-
-/// Everybody, and who of them I am.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct ResponsibilityNames<'a> {
-    pub persons: &'a [PersonName],
-    pub membership: &'a Membership,
-}
 
 impl ResponsibilityOverview {
     /// What I take care of comes first, what nobody does comes last. By title
@@ -41,7 +37,8 @@ impl ResponsibilityOverview {
         filter: ResponsibilityFilter,
         mut responsibilities: Vec<Responsibility>,
         occurrences: &[TaskOccurrence],
-        names: ResponsibilityNames<'_>,
+        names: MemberNames<'_>,
+        local_time: &LocalTime,
     ) -> Vec<ResponsibilityGroup> {
         let is_trash = filter == ResponsibilityFilter::Trash;
         responsibilities.retain(|one| one.trashed_at.is_some() == is_trash);
@@ -49,7 +46,7 @@ impl ResponsibilityOverview {
         let create_group = |(kind, owns): (_, Owns)| {
             let rows = responsibilities.iter().filter(|one| owns.matches(one));
             let rows: Vec<_> = rows
-                .map(|one| create_row(one, occurrences, names))
+                .map(|one| create_row(one, occurrences, names, local_time))
                 .collect();
             (!rows.is_empty()).then_some(ResponsibilityGroup { kind, rows })
         };
@@ -58,7 +55,7 @@ impl ResponsibilityOverview {
             return create_group(trash).into_iter().collect();
         }
         let me = names.membership.me;
-        let others = list_others(names).map(|(member_id, _)| member_id);
+        let others = names.list_others().map(|(member_id, _)| member_id);
         let members = iter::once(me).chain(others).map(PartOwner::Member);
         let kinds = members.flat_map(|owner| {
             let name = name_owner(owner, names);
@@ -83,7 +80,8 @@ impl ResponsibilityOverview {
     pub fn list_offers(
         mut responsibilities: Vec<Responsibility>,
         occurrences: &[TaskOccurrence],
-        names: ResponsibilityNames<'_>,
+        names: MemberNames<'_>,
+        local_time: &LocalTime,
     ) -> Vec<ResponsibilityRow> {
         sort(&mut responsibilities);
         let needs_me = |row: &ResponsibilityRow| {
@@ -93,30 +91,33 @@ impl ResponsibilityOverview {
             })
         };
         let rows = responsibilities.iter();
-        let rows = rows.map(|one| create_row(one, occurrences, names));
+        let rows = rows.map(|one| create_row(one, occurrences, names, local_time));
         rows.filter(needs_me).collect()
     }
 
+    /// `private` is missing if this device cannot keep an agreement.
     pub fn describe(
         responsibility: &Responsibility,
         occurrences: &[TaskOccurrence],
-        names: ResponsibilityNames<'_>,
+        private: Option<&PrivateFollowUps>,
+        names: MemberNames<'_>,
         local_time: &LocalTime,
     ) -> ResponsibilityDetails {
         let tasks = list_open(responsibility.responsibility_id, occurrences);
         let tasks = tasks.cloned().collect();
         ResponsibilityDetails {
-            row: create_row(responsibility, occurrences, names),
+            row: create_row(responsibility, occurrences, names, local_time),
             draft: responsibility.into(),
-            tasks: TaskOverview::build(TaskFilter::All, tasks, names.persons, local_time),
+            tasks: TaskOverview::build(TaskFilter::All, tasks, names, local_time),
             hand_overs: list_hand_overs(responsibility, names),
+            relief: private.and_then(|private| describe_relief(responsibility, private, names)),
         }
     }
 
     /// Other members who hear of a question.
-    pub fn list_askable(names: ResponsibilityNames<'_>) -> Vec<String> {
+    pub fn list_askable(names: MemberNames<'_>) -> Vec<String> {
         let is_reachable = |id: &MemberId| names.membership.reachable_ids.contains(id);
-        let others = list_others(names).map(|(member_id, _)| member_id);
+        let others = names.list_others().map(|(member_id, _)| member_id);
         let others = others.filter(is_reachable);
         others.map(|member_id| member_id.to_string()).collect()
     }
@@ -150,31 +151,13 @@ fn sort(responsibilities: &mut [Responsibility]) {
     });
 }
 
-/// Every other member by name, in the order the pages show them.
-fn list_others(names: ResponsibilityNames<'_>) -> impl Iterator<Item = (MemberId, &str)> {
-    let members = names.persons.iter().filter_map(|person| {
-        let member_id = MemberId::parse(&person.person_id)?;
-        Some((member_id, person.name.as_str()))
-    });
-    members.filter(move |(member_id, _)| {
-        let Membership { me, member_ids, .. } = names.membership;
-        member_id != me && member_ids.contains(member_id)
-    })
-}
-
-fn find_name(member_id: MemberId, names: ResponsibilityNames<'_>) -> Option<String> {
-    let mut others = list_others(names);
-    let other = others.find(|(other_id, _)| *other_id == member_id);
-    other.map(|(_, name)| name.to_owned())
-}
-
 /// Nobody is named who does not belong to the household any more.
-fn name_owner(owner: PartOwner, names: ResponsibilityNames<'_>) -> PartOwnerName {
+fn name_owner(owner: PartOwner, names: MemberNames<'_>) -> PartOwnerName {
     match owner {
         PartOwner::Member(member_id) if member_id == names.membership.me => PartOwnerName::Me,
-        PartOwner::Member(member_id) => {
-            find_name(member_id, names).map_or(PartOwnerName::Nobody, PartOwnerName::Other)
-        }
+        PartOwner::Member(member_id) => names
+            .find_other(member_id)
+            .map_or(PartOwnerName::Nobody, PartOwnerName::Other),
         PartOwner::Mentalibra => PartOwnerName::Mentalibra,
         PartOwner::Nobody => PartOwnerName::Nobody,
     }
@@ -194,7 +177,8 @@ fn list_open(
 fn create_row(
     responsibility: &Responsibility,
     occurrences: &[TaskOccurrence],
-    names: ResponsibilityNames<'_>,
+    names: MemberNames<'_>,
+    local_time: &LocalTime,
 ) -> ResponsibilityRow {
     let is_for = |person: &&PersonName| {
         let person_id = MemberId::parse(&person.person_id);
@@ -210,14 +194,19 @@ fn create_row(
         person_names: persons.map(|person| person.name.clone()).collect(),
         open_task_count: list_open(responsibility.responsibility_id, occurrences).count(),
         has_conflict: responsibility.has_conflict,
-        offer: current.and_then(|offer| summarize(offer, names)),
+        offer: current.and_then(|offer| summarize(responsibility, offer, names, local_time)),
         has_later_offer: has_later_offer(responsibility, current, names.membership.me),
     }
 }
 
 /// `None` if it is between others, or if I already said that I would rather
 /// not.
-fn summarize(offer: &ResponsibilityOffer, names: ResponsibilityNames<'_>) -> Option<OfferSummary> {
+fn summarize(
+    responsibility: &Responsibility,
+    offer: &ResponsibilityOffer,
+    names: MemberNames<'_>,
+    local_time: &LocalTime,
+) -> Option<OfferSummary> {
     let me = names.membership.me;
     let asked = OfferRules::find_asked_member(offer);
     let (kind, other) = if offer.proposed_by == me {
@@ -230,13 +219,16 @@ fn summarize(offer: &ResponsibilityOffer, names: ResponsibilityNames<'_>) -> Opt
         (OfferKind::AskedOfMe, Some(offer.proposed_by))
     };
     let refusal = offer.declined.as_ref();
+    let days = responsibility.follow_up_days;
+    let ends = OfferWait::find_end(offer.offered_at, None, days, &local_time.time_zone);
     Some(OfferSummary {
         offer_id: offer.offer_id.to_string(),
         kind,
         parts: offer.parts.iter().copied().collect(),
-        other_name: other.and_then(|member_id| find_name(member_id, names)),
+        other_name: other.and_then(|member_id| names.find_other(member_id)),
         note: shorten_note(&offer.note),
         refusal: refusal.map(|refusal| shorten_note(&refusal.note)),
+        is_unanswered: refusal.is_none() && ends <= local_time.now,
     })
 }
 
@@ -260,14 +252,41 @@ fn has_later_offer(
     })
 }
 
-/// Everything the rules allow, so that the page offers nothing else.
-fn list_hand_overs(
+/// `None` if I do not do it, or if there is nobody else.
+fn describe_relief(
     responsibility: &Responsibility,
-    names: ResponsibilityNames<'_>,
-) -> Vec<HandOverChoice> {
+    private: &PrivateFollowUps,
+    names: MemberNames<'_>,
+) -> Option<ReliefSummary> {
+    let can_agree = |member_id: &MemberId| {
+        ReliefRules::can_agree(responsibility, Some(*member_id), names.membership)
+    };
+    let others = names.list_others();
+    let others = others.filter(|(member_id, _)| can_agree(member_id));
+    let choices: Vec<_> = others
+        .map(|(member_id, name)| ReliefChoice {
+            member_id: member_id.to_string(),
+            name: name.to_owned(),
+        })
+        .collect();
+    let mut agreements = private.agreements.iter();
+    let agreement = agreements.find(|agreement| {
+        agreement.responsibility_id == responsibility.responsibility_id
+            && agreement.doing_id == responsibility.owners.doing_id
+    });
+    let member_id = agreement.and_then(|agreement| agreement.relief_member_id);
+    let member_id = member_id.filter(can_agree);
+    (!choices.is_empty()).then(|| ReliefSummary {
+        member_id: member_id.map(|member_id| member_id.to_string()),
+        choices,
+    })
+}
+
+/// Everything the rules allow, so that the page offers nothing else.
+fn list_hand_overs(responsibility: &Responsibility, names: MemberNames<'_>) -> Vec<HandOverChoice> {
     use OwnerPart::{Doing, Remembering};
     let me = names.membership.me;
-    let others = list_others(names).map(|(member_id, _)| member_id);
+    let others = names.list_others().map(|(member_id, _)| member_id);
     let members = iter::once(me).chain(others).map(PartOwner::Member);
     let targets: Vec<_> = members
         .chain([PartOwner::Mentalibra, PartOwner::Nobody])
@@ -292,7 +311,7 @@ fn list_hand_overs(
                 parts: parts.to_vec(),
                 to: to.into(),
                 to_name: name_owner(to, names),
-                asked_name: asked.and_then(|member_id| find_name(member_id, names)),
+                asked_name: asked.and_then(|member_id| names.find_other(member_id)),
             });
         }
     }
@@ -303,6 +322,7 @@ fn list_hand_overs(
 mod tests {
     use mentalibra_core::{
         household::{AssignmentId, DoingId, OfferId, Timestamp},
+        membership::Membership,
         responsibility::{Owners, Refusal},
     };
 
@@ -342,9 +362,9 @@ mod tests {
         (names.map(person).into(), membership)
     }
 
-    fn with_names<T>(show: impl FnOnce(ResponsibilityNames<'_>) -> T) -> T {
+    fn with_names<T>(show: impl FnOnce(MemberNames<'_>) -> T) -> T {
         let (persons, membership) = everybody();
-        show(ResponsibilityNames {
+        show(MemberNames {
             persons: &persons,
             membership: &membership,
         })
@@ -397,8 +417,16 @@ mod tests {
         }
     }
 
+    const fn after(unix_millis: i64) -> LocalTime {
+        LocalTime {
+            now: Timestamp { unix_millis },
+            today: jiff::civil::date(1970, 1, 1),
+            time_zone: String::new(),
+        }
+    }
+
     fn row(responsibility: &Responsibility) -> ResponsibilityRow {
-        with_names(|names| create_row(responsibility, &[], names))
+        with_names(|names| create_row(responsibility, &[], names, &after(0)))
     }
 
     #[test]
@@ -410,8 +438,9 @@ mod tests {
             responsibility("Zoo", Member(ROBIN), Nobody),
         ];
         let active = ResponsibilityFilter::Active;
-        let groups =
-            with_names(|names| ResponsibilityOverview::build(active, responsibilities, &[], names));
+        let groups = with_names(|names| {
+            ResponsibilityOverview::build(active, responsibilities, &[], names, &after(0))
+        });
         let groups = groups.into_iter().map(|group| {
             let titles = group.rows.into_iter().map(|row| row.title);
             (group.kind, titles.collect::<Vec<_>>().join(", "))
@@ -442,7 +471,8 @@ mod tests {
             responsibility("Shoes", Mentalibra, Nobody),
         ];
         let trash = ResponsibilityFilter::Trash;
-        let groups = with_names(|names| ResponsibilityOverview::build(trash, all, &[], names));
+        let groups =
+            with_names(|names| ResponsibilityOverview::build(trash, all, &[], names, &after(0)));
         let titles = groups[0].rows.iter().map(|row| row.title.as_str());
         assert_eq!(titles.collect::<Vec<_>>(), ["Doctor", "Car"]);
         assert_eq!(groups.len(), 1);
@@ -485,9 +515,26 @@ mod tests {
                 other_name: Some("Alex".into()),
                 note: "n".repeat(500),
                 refusal: offer.declined.map(|refusal| refusal.note),
+                is_unanswered: false,
             });
             assert_eq!(row(&responsibility).offer, expected);
         }
+    }
+
+    #[test]
+    fn after_some_days_it_says_that_nobody_answered() {
+        const DAY: i64 = 24 * 60 * 60_000;
+        let is_unanswered = |offer, now| {
+            let responsibility = Responsibility {
+                offer: Some(offer),
+                ..responsibility("Car", Mentalibra, Member(ALEX))
+            };
+            let row = with_names(|names| create_row(&responsibility, &[], names, &after(now)));
+            row.offer.unwrap().is_unanswered
+        };
+        assert!(!is_unanswered(offer(1, ME, ME), 3 * DAY - 1));
+        assert!(is_unanswered(offer(1, ME, ME), 3 * DAY));
+        assert!(!is_unanswered(declined(offer(1, ME, ME)), 3 * DAY));
     }
 
     #[test]
@@ -503,7 +550,8 @@ mod tests {
             with_offer("Garden", declined(offer(4, ME, ME))),
             responsibility("Zoo", Mentalibra, Member(ALEX)),
         ];
-        let rows = with_names(|names| ResponsibilityOverview::list_offers(all, &[], names));
+        let rows =
+            with_names(|names| ResponsibilityOverview::list_offers(all, &[], names, &after(0)));
         let titles = rows.iter().map(|row| row.title.as_str());
         assert_eq!(titles.collect::<Vec<_>>(), ["Garden", "Shoes"]);
     }

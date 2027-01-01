@@ -10,9 +10,13 @@ use jiff::{
 use crate::{
     event::{CalendarEntry, CalendarSubject, EventSource},
     event_draft::EventVisibility,
+    follow_up::{FollowUp, FollowUpKind},
     household::{MemberId, Timestamp},
     local_time::LocalTime,
-    reminder::{PrivateTime, ReminderItemKind, ReminderKey, ReminderSources, ReminderSubject},
+    offer_wait::OfferWait,
+    reminder::{
+        OpenOffer, PrivateTime, ReminderItemKind, ReminderKey, ReminderSources, ReminderSubject,
+    },
     routine::PlannedRoutine,
     run::{RoutineDay, RunState, RunStep, RunStepState},
     task::DueTime,
@@ -58,6 +62,9 @@ impl PlannedReminders {
             .filter_map(|occurrence| clock.plan_task(occurrence))
             .chain(events.filter_map(|entry| clock.plan_event(entry)))
             .chain(private_times.filter_map(|time| clock.plan_private(time)))
+            .chain(list_urgent_offers(sources))
+            .chain(sources.follow_ups.iter().filter_map(plan_follow_up))
+            .chain(clock.plan_unanswered())
             .collect()
     }
 
@@ -78,6 +85,77 @@ const SHORTEST_MILLIS: i64 = 15 * 60_000;
 
 /// After a step should have begun, it soon is too late for a reminder.
 const LATEST_NUDGE: i64 = 15 * 60_000;
+
+/// After this long, an offer is no news any more.
+const LONGEST_NEWS: i64 = 48 * 60 * 60_000;
+
+/// Counted from when the offer got here, whatever the clock of the other
+/// device said. The rest waits for the morning.
+fn list_urgent_offers(sources: &ReminderSources) -> impl Iterator<Item = PlannedReminder> {
+    let offers = sources.offers.iter().filter(|offer| offer.is_urgent);
+    offers.filter_map(|offer| {
+        let offer_id = offer.offer_id.to_bytes();
+        let mut seen = sources.device.seen_offers.iter();
+        let seen_at = seen.find(|seen| seen.offer_id == offer_id)?.seen_at;
+        Some(PlannedReminder {
+            key: ReminderKey {
+                begins: Timestamp { unix_millis: 0 },
+                subject: ReminderSubject::Offer(offer_id),
+            },
+            at: seen_at,
+            kind: choose_offer_kind(offer),
+            title: Some(offer.title.clone()),
+            ends: Some(add(seen_at, LONGEST_NEWS)),
+            held_since: None,
+        })
+    })
+}
+
+/// The one who is asked to relieve me hears of it by the offer.
+fn plan_follow_up(follow_up: &FollowUp) -> Option<PlannedReminder> {
+    let task_id = follow_up.task_id.to_bytes();
+    let (subject, kind) = match follow_up.kind {
+        FollowUpKind::RemindAgain => (ReminderSubject::StillOpen(task_id), ReminderItemKind::Task),
+        FollowUpKind::OfferRelief => (
+            ReminderSubject::OfferRelief(task_id),
+            ReminderItemKind::OfferRelief,
+        ),
+        FollowUpKind::AskRelief(_) => return None,
+    };
+    Some(create_question(
+        subject,
+        kind,
+        &follow_up.title,
+        follow_up.at,
+    ))
+}
+
+/// Something that is asked at this time and stays open after that.
+fn create_question(
+    subject: ReminderSubject,
+    kind: ReminderItemKind,
+    title: &str,
+    at: Timestamp,
+) -> PlannedReminder {
+    PlannedReminder {
+        key: ReminderKey {
+            begins: at,
+            subject,
+        },
+        at,
+        kind,
+        title: Some(title.to_owned()),
+        ends: None,
+        held_since: None,
+    }
+}
+
+pub(crate) const fn choose_offer_kind(offer: &OpenOffer) -> ReminderItemKind {
+    match offer.is_request {
+        true => ReminderItemKind::Request,
+        false => ReminderItemKind::Offer,
+    }
+}
 
 /// Whoever has begun or does not want to today needs no first one.
 fn plan_nudge(day: &RoutineDay) -> Option<PlannedReminder> {
@@ -179,6 +257,22 @@ struct Clock<'a> {
 }
 
 impl Clock<'_> {
+    /// Once for each, counted from when it got here.
+    fn plan_unanswered(&self) -> impl Iterator<Item = PlannedReminder> {
+        self.sources.offers.iter().filter_map(|offer| {
+            let offer_id = offer.offer_id.to_bytes();
+            let mut seen = self.sources.device.seen_offers.iter();
+            let seen_at = seen.find(|seen| seen.offer_id == offer_id)?.seen_at;
+            let days = offer.follow_up_days;
+            Some(create_question(
+                ReminderSubject::Unanswered(offer_id),
+                ReminderItemKind::Unanswered,
+                &offer.title,
+                OfferWait::find_end(seen_at, offer.due, days, self.time_zone),
+            ))
+        })
+    }
+
     fn plan_task(&self, occurrence: &TaskOccurrence) -> Option<PlannedReminder> {
         let due = occurrence.due.filter(|_| is_open(occurrence))?;
         let begins = to_timestamp(due.date, due.time?, self.time_zone)?;

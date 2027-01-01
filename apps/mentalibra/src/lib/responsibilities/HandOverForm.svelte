@@ -1,6 +1,7 @@
 <script lang="ts">
   import Field from "#lib/household/Field.svelte";
   import { pickLocale, t, type MessageKey } from "#lib/i18n.ts";
+  import { MAX_NOTE_CHARS } from "#lib/offers/offers.ts";
   import {
     handOver,
     listParts,
@@ -19,8 +20,6 @@
   };
 
   let { row, choices, onchanged, onclose }: Props = $props();
-
-  const MAX_NOTE_CHARS = 500;
 
   const locale = pickLocale(navigator.language);
   // The form keeps what it began with, whatever a sync brings meanwhile.

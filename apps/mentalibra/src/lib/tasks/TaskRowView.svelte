@@ -2,7 +2,9 @@
   import type { Snippet } from "svelte";
   import { pickLocale, t } from "#lib/i18n.ts";
   import type { ListKey } from "#lib/lists/lists.ts";
+  import NotesView from "./NotesView.svelte";
   import { rhythmText } from "./rhythm.ts";
+  import TaskOfferView from "./TaskOfferView.svelte";
   import { dueText, type TaskRow } from "./tasks.ts";
 
   type Props = {
@@ -14,6 +16,8 @@
     /** Somebody was led here to see it. */
     isWanted?: boolean;
     onopenlist?: (list: ListKey) => void;
+    /** Shows the offer, so that it can be answered here. */
+    onoffer?: () => void;
     children?: Snippet;
   };
 
@@ -24,6 +28,7 @@
     onedit,
     isWanted = false,
     onopenlist,
+    onoffer,
     children,
   }: Props = $props();
 
@@ -42,6 +47,12 @@
       ? t(locale, "onlyThisTimeBy").replace("{name}", () => name)
       : name;
   });
+  const asked = $derived(row.offer?.other_name ?? t(locale, "somebody"));
+  const isWaiting = $derived(
+    !onoffer &&
+      row.offer?.kind === "WaitingForOther" &&
+      row.offer.refusal === null,
+  );
   const details = $derived(
     [
       doneText ?? dueText(locale, row, new Date()),
@@ -53,6 +64,11 @@
         : row.completion
           ? null
           : assigneeText,
+      isWaiting &&
+        t(
+          locale,
+          row.offer?.is_unanswered ? "offerPendingLong" : "offerPending",
+        ).replace("{name}", () => asked),
       row.person_names.length > 0 &&
         t(locale, "taskFor").replace("{names}", () =>
           row.person_names.join(", "),
@@ -89,8 +105,18 @@
         {t(locale, "taskFromListNamed").replace("{name}", () => name)}
       </button>
     {/if}
+    {#if row.draft.notes}
+      <NotesView notes={row.draft.notes} />
+    {/if}
   </div>
   {@render children?.()}
+  {#if onoffer && row.offer}
+    <div class="offer">
+      {#key row.offer.offer_id}
+        <TaskOfferView {row} offer={row.offer} onchanged={onoffer} />
+      {/key}
+    </div>
+  {/if}
 </li>
 
 <style>
@@ -99,7 +125,7 @@
     /* Large text needs the width for itself. */
     flex-wrap: wrap;
     align-items: center;
-    gap: 0.25rem 0.75rem;
+    gap: 0.25rem;
     padding: 0.75rem 0;
     border-bottom: 1px solid var(--line);
   }
@@ -108,6 +134,10 @@
     flex: 1 1 8rem;
     min-width: 0;
     overflow-wrap: anywhere;
+  }
+
+  .offer {
+    flex-basis: 100%;
   }
 
   .text {

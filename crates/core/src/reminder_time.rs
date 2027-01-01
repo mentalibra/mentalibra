@@ -45,7 +45,7 @@ impl ReminderTime<'_> {
     /// only beyond the year 9999.
     pub fn postpone(&self, mut planned: PlannedReminder) -> Option<PlannedReminder> {
         planned.at = self.leave_quiet_hours(&planned)?;
-        if let Some(span) = self.find_span(planned.at)
+        if let Some(span) = self.find_span(&planned, planned.at)
             && let since = self.find_hold_start(&planned, planned.at)
             && let Some(release) = self.find_release(&planned, span, since)
         {
@@ -61,7 +61,7 @@ impl ReminderTime<'_> {
         let now = self.local_time.now;
         let at = self.find_quiet_end(now).unwrap_or(now);
         let begun_since = |span: &&TimeSpan| planned.at < span.begins;
-        let span = self.find_span(at).filter(begun_since);
+        let span = self.find_span(planned, at).filter(begun_since);
         // Counted from its beginning, so that looking again changes nothing.
         let release = span.and_then(|span| {
             let since = self.find_hold_start(planned, span.begins);
@@ -142,8 +142,13 @@ impl ReminderTime<'_> {
         Some(self.to_moment(last_minute)?.min(begins))
     }
 
-    fn find_span(&self, at: Timestamp) -> Option<&TimeSpan> {
-        let mut spans = self.spans.iter();
+    /// Who needs help right now cannot wait for the end of a routine.
+    fn find_span(&self, planned: &PlannedReminder, at: Timestamp) -> Option<&TimeSpan> {
+        let is_offer = matches!(
+            planned.kind,
+            ReminderItemKind::Offer | ReminderItemKind::Request
+        );
+        let mut spans = self.spans.iter().filter(|_| !is_offer);
         spans.find(|span| (span.begins..span.ends).contains(&at))
     }
 

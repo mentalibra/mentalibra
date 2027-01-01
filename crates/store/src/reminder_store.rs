@@ -15,13 +15,16 @@ use crate::{
 };
 
 /// First byte of the encoded record. Raise it when the layout changes.
-const FORMAT: u8 = 2;
+const FORMAT: u8 = 3;
 
-/// The same without what is held back, which comes last.
+/// The same without the offers that were seen, which come last.
+const FORMAT_WITHOUT_OFFERS: u8 = 2;
+
+/// Also without what is held back, which comes before them.
 const FORMAT_WITHOUT_HELD: u8 = 1;
 
-/// An empty list in that place.
-const NOTHING_HELD: u8 = 0;
+/// An empty list in their place.
+const NOTHING: u8 = 0;
 
 /// Keeps [`DeviceReminders`] encrypted with the device's master key and
 /// replaces the file whole. Clones wait for each other.
@@ -101,7 +104,8 @@ fn decode(bytes: &[u8]) -> Option<DeviceReminders> {
     let (&format, content) = bytes.split_first()?;
     let content = match format {
         FORMAT => content.to_vec(),
-        FORMAT_WITHOUT_HELD => [content, &[NOTHING_HELD]].concat(),
+        FORMAT_WITHOUT_OFFERS => [content, &[NOTHING]].concat(),
+        FORMAT_WITHOUT_HELD => [content, &[NOTHING, NOTHING]].concat(),
         _ => return None,
     };
     match postcard::take_from_bytes(&content) {
@@ -112,7 +116,9 @@ fn decode(bytes: &[u8]) -> Option<DeviceReminders> {
 
 #[cfg(test)]
 mod tests {
-    use mentalibra_core::reminder::{HeldReminder, PrivateTime, ReminderKey, ReminderSubject};
+    use mentalibra_core::reminder::{
+        HeldReminder, PrivateTime, ReminderKey, ReminderSubject, SeenOffer,
+    };
     use tempfile::{TempDir, tempdir};
 
     use super::*;
@@ -146,6 +152,12 @@ mod tests {
             since: Some(at(75)),
             until: at(80),
         }];
+        record.seen_offers = vec![SeenOffer {
+            offer_id: [8; 16],
+            seen_at: at(1),
+            is_shown: true,
+            is_shown_again: true,
+        }];
         record
     }
 
@@ -176,6 +188,17 @@ mod tests {
     #[test]
     fn a_record_of_an_earlier_app_is_still_read() {
         let mut record = full(ReminderHistory::begin(at(4)));
+        record.seen_offers.clear();
+        let second = (
+            record.is_silent,
+            record.starts_at,
+            record.last_check_at,
+            &record.shown,
+            &record.private_times,
+            &record.held,
+        );
+        let bytes = postcard::to_extend(&second, vec![2]).unwrap();
+        assert_eq!(decode(&bytes), Some(record.clone()));
         record.held.clear();
         let earlier = (
             record.is_silent,
@@ -187,7 +210,7 @@ mod tests {
         let bytes = postcard::to_extend(&earlier, vec![1]).unwrap();
         assert_eq!(decode(&bytes), Some(record));
         assert_eq!(decode(&[&bytes[..], &[0]].concat()), None);
-        assert_eq!(decode(&[&[3], &bytes[1..]].concat()), None);
+        assert_eq!(decode(&[&[4], &bytes[1..]].concat()), None);
     }
 
     #[test]

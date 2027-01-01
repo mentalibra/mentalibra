@@ -41,6 +41,7 @@ tauri = { version = "2", features = [] }
 tauri-plugin-notification = "2.3"
 serde.workspace = true
 serde_json.workspace = true
+tauri-plugin-opener = "2"
 
 [target.'cfg(target_os = "android")'.dependencies]
 # The versions that Tauri and the key store use.

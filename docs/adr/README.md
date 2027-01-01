@@ -32,4 +32,6 @@ Every important decision lives in its own short file: context, decision, consequ
 | [0026](0026-accompany-a-routine-and-keep-it-quiet.md) | Accompany a routine and keep it quiet | accepted |
 | [0027](0027-week-plan-that-can-be-printed.md) | A week plan that can be printed | accepted |
 | [0028](0028-responsibilities-that-are-offered.md) | Responsibilities that are offered, not assigned | accepted |
+| [0029](0029-single-tasks-are-offered-too.md) | Single tasks are offered, too | accepted |
+| [0030](0030-asking-again-stays-private.md) | Asking again stays private | accepted |
 | [0034](0034-split-a-series-with-one-plan.md) | Split a series with one plan for all of its sections | accepted |

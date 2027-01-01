@@ -3,10 +3,12 @@
 use std::path::Path;
 
 use mentalibra_core::{
+    follow_up::ReliefAgreement,
     hand_over::{HandOver, HandOverStep},
-    household::{OfferId, ResponsibilityId},
+    household::{MemberId, OfferId, ResponsibilityId},
     membership::Membership,
     offer_rules::OfferRules,
+    relief_rules::ReliefRules,
     responsibility::{PartOwner, Refusal, Responsibility, ResponsibilityOffer},
     responsibility_draft::{ResponsibilityDraft, ResponsibilityEdit},
     responsibility_entries::ResponsibilityEntries,
@@ -24,15 +26,18 @@ use crate::{
     area_changes::AreaChanges,
     clock_provider::ClockProvider,
     dialog::{
-        CreateResponsibilityOutcome, HandOverInput, HandOverOutcome, OfferAnswerInput,
-        ResponsibilitiesSummary, ResponsibilityEditInput, ResponsibilityFilter,
-        ResponsibilityInput, ResponsibilityOfferKey, ShowResponsibilityOutcome,
+        AgreeOnReliefOutcome, CreateResponsibilityOutcome, HandOverInput, HandOverOutcome,
+        OfferAnswerInput, ReliefInput, ResponsibilitiesSummary, ResponsibilityEditInput,
+        ResponsibilityFilter, ResponsibilityInput, ResponsibilityOfferKey,
+        ShowResponsibilityOutcome,
     },
     hand_over_mapping::shorten_note,
+    household_follow_ups::HouseholdFollowUps,
     household_persons::HouseholdPersons,
     household_responsibilities::{ChangeResponsibilityOutcome, HouseholdResponsibilities},
     household_tasks::HouseholdTasks,
-    responsibility_overview::{ResponsibilityNames, ResponsibilityOverview},
+    member_names::MemberNames,
+    responsibility_overview::ResponsibilityOverview,
     session::Session,
     sync_notices::SyncNotices,
     sync_queue::SyncQueue,
@@ -41,6 +46,8 @@ use crate::{
 /// Shows, creates, changes and hands over responsibilities.
 #[derive(Debug)]
 pub struct ResponsibilityInteractors {
+    session: Session,
+    follow_ups: HouseholdFollowUps,
     persons: HouseholdPersons,
     responsibilities: HouseholdResponsibilities,
     tasks: HouseholdTasks,
@@ -59,7 +66,9 @@ impl ResponsibilityInteractors {
         Self {
             persons: HouseholdPersons::new(session.clone(), area_changes.clone()),
             responsibilities: HouseholdResponsibilities::new(session.clone(), area_changes.clone()),
-            tasks: HouseholdTasks::new(session, area_changes),
+            follow_ups: HouseholdFollowUps::new(area_changes.clone()),
+            tasks: HouseholdTasks::new(session.clone(), area_changes),
+            session,
         }
     }
 
@@ -71,7 +80,7 @@ impl ResponsibilityInteractors {
         let persons = self.persons.list_names();
         let responsibilities = self.responsibilities.list(&membership.member_ids);
         let occurrences = TaskOccurrences::list(self.tasks.list(), &local_time);
-        let names = ResponsibilityNames {
+        let names = MemberNames {
             persons: &persons,
             membership: &membership,
         };
@@ -82,8 +91,15 @@ impl ResponsibilityInteractors {
                 responsibilities.clone(),
                 &occurrences,
                 names,
+                &local_time,
             ),
-            groups: ResponsibilityOverview::build(filter, responsibilities, &occurrences, names),
+            groups: ResponsibilityOverview::build(
+                filter,
+                responsibilities,
+                &occurrences,
+                names,
+                &local_time,
+            ),
             askable_ids: ResponsibilityOverview::list_askable(names),
             persons,
         }
@@ -100,13 +116,19 @@ impl ResponsibilityInteractors {
         let Some(responsibility) = found.filter(|one| one.trashed_at.is_none()) else {
             return ShowResponsibilityOutcome::Missing;
         };
-        let names = ResponsibilityNames {
+        let names = MemberNames {
             persons: &self.persons.list_names(),
             membership: &membership,
         };
         let occurrences = TaskOccurrences::list(self.tasks.list(), &local_time);
-        let details =
-            ResponsibilityOverview::describe(&responsibility, &occurrences, names, &local_time);
+        let private = HouseholdFollowUps::list_from(&self.session.read_open_household());
+        let details = ResponsibilityOverview::describe(
+            &responsibility,
+            &occurrences,
+            private.as_ref(),
+            names,
+            &local_time,
+        );
         ShowResponsibilityOutcome::Found(Box::new(details))
     }
 
@@ -246,6 +268,37 @@ impl ResponsibilityInteractors {
         })
     }
 
+    /// Says who may be asked if I do not get round to something. Only my own
+    /// devices know, until somebody is really asked.
+    ///
+    /// # Panics
+    /// If the household is locked.
+    pub fn agree_on_relief(&self, input: &ReliefInput) -> Result<AgreeOnReliefOutcome, SaveError> {
+        let membership = self.persons.find_membership();
+        let member_id = input.member_id.as_deref();
+        let member_id = member_id.map(MemberId::parse);
+        let responsibilities = self.responsibilities.list(&membership.member_ids);
+        let found = ResponsibilityId::parse(&input.responsibility_id)
+            .and_then(|id| ResponsibilityEntries::find(responsibilities, id));
+        let (Some(responsibility), false) = (found, member_id == Some(None)) else {
+            return Ok(AgreeOnReliefOutcome::NotAllowed);
+        };
+        let member_id = member_id.flatten();
+        if !ReliefRules::can_agree(&responsibility, member_id, &membership) {
+            return Ok(AgreeOnReliefOutcome::NotAllowed);
+        }
+        let is_saved = self.follow_ups.save_agreement(&ReliefAgreement {
+            responsibility_id: responsibility.responsibility_id,
+            doing_id: responsibility.owners.doing_id,
+            relief_member_id: member_id,
+        })?;
+        Ok(if is_saved {
+            AgreeOnReliefOutcome::Saved
+        } else {
+            AgreeOnReliefOutcome::NotAvailable
+        })
+    }
+
     fn change_offer(
         &self,
         key: &ResponsibilityOfferKey,
@@ -373,6 +426,7 @@ mod tests {
 
         fn add_task(&self, title: &str, responsibility_id: &str) {
             let input = TaskInput {
+                notes: String::new(),
                 title: title.into(),
                 visibility: Visibility::Shared,
                 responsibility_id: Some(responsibility_id.into()),

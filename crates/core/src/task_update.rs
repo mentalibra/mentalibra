@@ -4,12 +4,17 @@ use jiff::civil::Date;
 
 use crate::{
     due_factory::DueFactory,
-    household::{AssignmentId, MemberId},
+    hand_over::{HandOverStep, OfferIds},
+    household::{AssignmentId, MemberId, OfferId},
     local_time::LocalTime,
+    membership::Membership,
+    responsibility::Refusal,
     task::{Completion, DueTime, Recurrence, RecurrenceProblem, Substitute, Task, TaskDue},
     task_assignees::TaskAssignees,
-    task_draft::{AssignmentScope, TaskAssignment, TaskDueDraft, TaskEdit, TaskEntry},
+    task_draft::{AssignmentScope, TaskAssignment, TaskDueDraft, TaskEdit, TaskEntry, TaskProblem},
     task_occurrence::TaskOccurrence,
+    task_offer::TaskOffer,
+    task_offer_rules::TaskOfferRules,
     time_zone_conversion::TimeZoneConversion,
     visibility::Visibility,
 };
@@ -29,14 +34,16 @@ impl TaskUpdate {
 
     /// Brings in what differs between the two drafts. Everything else stays as
     /// it is by now. A private task is always mine and belongs to no
-    /// responsibility. `assignment_id` was drawn for this edit.
+    /// responsibility. Somebody else gets it only after they agreed.
+    ///
+    /// `ids` were drawn for this edit.
     pub fn apply(
         occurrence: &TaskOccurrence,
         edit: &TaskEdit,
-        me: MemberId,
-        assignment_id: AssignmentId,
+        membership: &Membership,
+        ids: OfferIds,
         local_time: &LocalTime,
-    ) -> Result<TaskEntry, RecurrenceProblem> {
+    ) -> Result<TaskEntry, TaskProblem> {
         let TaskEdit { before, after, .. } = edit;
         let TaskEntry {
             mut task,
@@ -46,6 +53,9 @@ impl TaskUpdate {
         } = occurrence.entry.clone();
         if before.title != after.title {
             task.title.clone_from(&after.title);
+        }
+        if before.notes != after.notes {
+            task.notes.clone_from(&after.notes);
         }
         task.person_ids
             .retain(|id| !before.person_ids.contains(id) || after.person_ids.contains(id));
@@ -69,24 +79,38 @@ impl TaskUpdate {
         }
         let is_released = before.responsibility_id.is_some() && after.responsibility_id.is_none();
         let has_new_assignee = before.assignee != after.assignee || visibility != after.visibility;
-        if after.visibility == Visibility::Private {
+        if visibility == Visibility::Private || after.visibility == Visibility::Private {
             task.responsibility_id = None;
-            task.assignee = Some(me);
+            task.assignee = Some(membership.me);
             task.assignment_id = None;
             task.substitute = None;
+            task.offers.clear();
+        }
+        if after.visibility == Visibility::Private {
+            // Nobody else is asked about it.
         } else if before.responsibility_id != after.responsibility_id && !is_released {
             // Whoever does it for once still does.
             task.responsibility_id = after.responsibility_id;
             task.assignee = None;
             task.assignment_id = None;
+            task.offers.clear();
         } else if is_released || (task.responsibility_id.is_none() && has_new_assignee) {
-            // An older app may not know yet that it belonged to something.
-            // What it writes about the assignee must not count from now on.
-            let must_hide_older = is_released || is_hidden_from_older(&task);
-            task.responsibility_id = None;
-            task.assignee = after.assignee;
-            task.assignment_id = must_hide_older.then_some(assignment_id);
-            task.substitute = None;
+            if is_released {
+                // An older app may not know yet that it belonged to something.
+                // What it writes about the assignee must not count from now on.
+                task.assignee = TaskAssignees::find_regular(&occurrence.entry);
+                task.assignment_id = Some(ids.assignment_id);
+                task.responsibility_id = None;
+                task.offers.clear();
+            }
+            task = change_assignee(
+                task,
+                after.assignee,
+                occurrence.number,
+                membership,
+                ids,
+                local_time,
+            )?;
         }
         Ok(TaskEntry {
             task,
@@ -97,32 +121,60 @@ impl TaskUpdate {
         })
     }
 
-    /// For good this also ends what was agreed on for one time only.
+    /// Whoever helps out this time still does if somebody else has the task for
+    /// good from now on. Nobody can answer an offer from before any more.
     /// `drawn` is the identifier for this assignment.
-    pub fn assign(entry: TaskEntry, assignment: TaskAssignment, drawn: AssignmentId) -> Task {
+    pub fn assign(entry: TaskEntry, assignment: &TaskAssignment, drawn: AssignmentId) -> Task {
         let TaskAssignment {
             number,
             assignee,
             scope,
-        } = assignment;
+            ..
+        } = *assignment;
         let regular = TaskAssignees::find_regular(&entry);
         let task = entry.task;
-        let assignment_id = is_hidden_from_older(&task).then_some(drawn);
+        let must_draw = needs_assignment_id(&task);
+        let assignment_id = must_draw.then_some(drawn);
+        let offers = Vec::new();
         match scope {
             AssignmentScope::OnlyThisTime => Task {
-                substitute: (assignee != regular).then_some(Substitute {
+                // An offer from before must not count again if it is back where
+                // it was.
+                substitute: (must_draw || assignee != regular).then_some(Substitute {
                     number,
                     assignee,
                     assignment_id,
                 }),
+                offers,
                 ..task
             },
-            AssignmentScope::FromNowOn => Task {
-                assignee,
-                assignment_id,
-                substitute: None,
-                ..task
-            },
+            AssignmentScope::FromNowOn => assign_for_good(task, regular, assignee, drawn),
+        }
+    }
+
+    /// Asks somebody, in place of whatever was offered before.
+    pub fn offer(task: Task, offer: TaskOffer) -> Task {
+        Task {
+            offers: vec![offer],
+            ..task
+        }
+    }
+
+    /// Only this offer: another one may have been written at the same time.
+    pub fn decline(mut task: Task, offer_id: OfferId, refusal: &Refusal) -> Task {
+        for offer in &mut task.offers {
+            if offer.offer_id == offer_id {
+                offer.declined = Some(refusal.clone());
+            }
+        }
+        task
+    }
+
+    /// Without any offer.
+    pub fn withdraw(task: Task) -> Task {
+        Task {
+            offers: Vec::new(),
+            ..task
         }
     }
 
@@ -150,8 +202,67 @@ impl TaskUpdate {
 
 /// Whether older apps have no say any more in who takes care of the task.
 /// Everything else stays as they know it, so that they can go on.
-fn is_hidden_from_older(task: &Task) -> bool {
-    task.responsibility_id.is_some() || task.assignment_id.is_some()
+fn needs_assignment_id(task: &Task) -> bool {
+    task.responsibility_id.is_some() || task.assignment_id.is_some() || !task.offers.is_empty()
+}
+
+/// This also ends what was agreed on for one time only, unless it concerns
+/// somebody else.
+fn assign_for_good(
+    task: Task,
+    regular: Option<MemberId>,
+    assignee: Option<MemberId>,
+    drawn: AssignmentId,
+) -> Task {
+    let concerned = [None, regular, assignee];
+    Task {
+        assignee,
+        assignment_id: needs_assignment_id(&task).then_some(drawn),
+        substitute: task
+            .substitute
+            .filter(|substitute| !concerned.contains(&substitute.assignee)),
+        offers: Vec::new(),
+        ..task
+    }
+}
+
+/// Gives the task to somebody for good, or asks whoever has a say.
+fn change_assignee(
+    task: Task,
+    to: Option<MemberId>,
+    number: u32,
+    membership: &Membership,
+    ids: OfferIds,
+    local_time: &LocalTime,
+) -> Result<Task, TaskProblem> {
+    let scope = AssignmentScope::FromNowOn;
+    Ok(
+        match TaskOfferRules::decide_owner(task.assignee, to, scope, membership) {
+            Some(HandOverStep::AtOnce) => {
+                let regular = task.assignee;
+                assign_for_good(task, regular, to, ids.assignment_id)
+            }
+            Some(HandOverStep::NeedsAnswer { from, to }) => {
+                let offer = TaskOffer {
+                    offer_id: ids.offer_id,
+                    assignment_id: task.assignment_id,
+                    number,
+                    scope,
+                    from,
+                    to,
+                    proposed_by: membership.me,
+                    note: String::new(),
+                    is_urgent: false,
+                    offered_at: local_time.now,
+                    declined: None,
+                };
+                TaskUpdate::offer(task, offer)
+            }
+            // Somebody else had the same idea.
+            None if task.assignee == to => task,
+            None => return Err(TaskProblem::CannotAsk),
+        },
+    )
 }
 
 /// With the rhythm it had, only this occurrence moves. Another rhythm begins
@@ -243,7 +354,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        household::{ResponsibilityId, Timestamp},
+        household::{DoingId, ResponsibilityId, Timestamp},
         responsibility::{
             PartOwner, Responsibility,
             test_data::{owners, shoes},
@@ -254,6 +365,7 @@ mod tests {
         },
         task_draft::{RhythmDraft, TaskDraft, test_data::task_entry},
         task_occurrences::TaskOccurrences,
+        task_offer::test_data::task_offer,
     };
 
     #[test]
@@ -274,6 +386,8 @@ mod tests {
         const ROBIN: Option<MemberId> = Some(MemberId::from_bytes([2; 16]));
         let assign = |task, assignee, scope| {
             let assignment = TaskAssignment {
+                is_urgent: false,
+                note: String::new(),
                 number: 3,
                 assignee,
                 scope,
@@ -282,7 +396,7 @@ mod tests {
                 task,
                 ..task_entry(1, Visibility::Shared)
             };
-            let task = TaskUpdate::assign(entry, assignment, DRAWN);
+            let task = TaskUpdate::assign(entry, &assignment, DRAWN);
             (
                 task.assignee,
                 task.substitute.map(|once| (once.number, once.assignee)),
@@ -318,11 +432,13 @@ mod tests {
             let mut entry = task_entry(1, Visibility::Shared);
             entry.task.assignment_id = before;
             let assignment = TaskAssignment {
+                is_urgent: false,
+                note: String::new(),
                 number: 1,
                 assignee: Some(ME),
                 scope: AssignmentScope::FromNowOn,
             };
-            let assigned = TaskUpdate::assign(entry, assignment, DRAWN);
+            let assigned = TaskUpdate::assign(entry, &assignment, DRAWN);
             assert_eq!(assigned.assignment_id, after);
         }
     }
@@ -356,9 +472,42 @@ mod tests {
         }
     }
 
+    const IDS: OfferIds = OfferIds {
+        offer_id: OfferId::from_bytes([5; 16]),
+        assignment_id: DRAWN,
+        doing_id: DoingId::from_bytes([6; 16]),
+    };
+
+    /// Mia is no member.
+    fn membership() -> Membership {
+        Membership {
+            me: ME,
+            member_ids: BTreeSet::from([ME, ROBIN, KIM]),
+            reachable_ids: BTreeSet::from([ME, ROBIN, KIM]),
+        }
+    }
+
+    /// A question for good that an edit makes.
+    fn question(from: Option<MemberId>, to: MemberId) -> TaskOffer {
+        TaskOffer {
+            offer_id: IDS.offer_id,
+            assignment_id: None,
+            number: 1,
+            scope: AssignmentScope::FromNowOn,
+            from,
+            to,
+            proposed_by: ME,
+            note: String::new(),
+            is_urgent: false,
+            offered_at: Timestamp { unix_millis: 9 },
+            declined: None,
+        }
+    }
+
     /// What the form shows of a task.
     fn draft(entry: &TaskEntry, due: Option<TaskDueDraft>) -> TaskDraft {
         TaskDraft {
+            notes: entry.task.notes.clone(),
             title: entry.task.title.clone(),
             visibility: entry.visibility,
             responsibility_id: entry.task.responsibility_id,
@@ -369,6 +518,15 @@ mod tests {
     }
 
     fn apply(entry: &TaskEntry, before: TaskDraft, after: TaskDraft, time_zone: &str) -> TaskEntry {
+        try_apply(entry, before, after, time_zone).unwrap()
+    }
+
+    fn try_apply(
+        entry: &TaskEntry,
+        before: TaskDraft,
+        after: TaskDraft,
+        time_zone: &str,
+    ) -> Result<TaskEntry, TaskProblem> {
         let here = here(time_zone);
         let occurrence = TaskOccurrences::find(entry.clone(), &here);
         let edit = TaskEdit {
@@ -376,14 +534,15 @@ mod tests {
             before,
             after,
         };
-        TaskUpdate::apply(&occurrence, &edit, ME, DRAWN, &here).unwrap()
+        TaskUpdate::apply(&occurrence, &edit, &membership(), IDS, &here)
     }
 
     #[test]
     fn only_what_was_touched_changes() {
         let mut entry = task_entry(1, Visibility::Shared);
         entry.has_unreadable_due = true;
-        entry.task.assignee = Some(ROBIN);
+        entry.task.assignee = Some(ME);
+        entry.task.notes = "Size 31".into();
         entry.task.substitute = Some(Substitute {
             number: 1,
             assignee: None,
@@ -395,6 +554,10 @@ mod tests {
         entry.task.title = "Theirs".into();
         entry.task.person_ids = BTreeSet::from([MIA, KIM]);
         assert_eq!(apply(&entry, before.clone(), before.clone(), "UTC"), entry);
+        let mut handed_over = entry.clone();
+        handed_over.task.assignee = Some(KIM);
+        let changed = apply(&handed_over, before.clone(), before.clone(), "UTC");
+        assert_eq!(changed, handed_over);
 
         let after = TaskDraft {
             title: "Mine".into(),
@@ -408,12 +571,13 @@ mod tests {
         assert!(changed.has_unreadable_due);
 
         let after = TaskDraft {
-            assignee: Some(KIM),
+            assignee: None,
             due: Some(day(DAY, None)),
             ..before.clone()
         };
         let changed = apply(&entry, before, after, "UTC");
-        assert_eq!(changed.task.assignee, Some(KIM));
+        assert_eq!(changed.task.assignee, None);
+        assert_eq!(changed.task.notes, "Size 31");
         assert_eq!(changed.task.substitute, None);
         assert_eq!(changed.task.due, Some(once(DAY)));
         assert!(!changed.has_unreadable_due);
@@ -489,22 +653,28 @@ mod tests {
     fn a_task_leaves_its_responsibility() {
         let entry = linked();
         let before = draft(&entry, None);
-        for assignee in [Some(KIM), None] {
-            let after = TaskDraft {
-                responsibility_id: None,
-                assignee,
-                ..before.clone()
-            };
-            let task = apply(&entry, before.clone(), after, "UTC").task;
+        let alone = |assignee| TaskDraft {
+            responsibility_id: None,
+            assignee,
+            ..before.clone()
+        };
+        let question = TaskOffer {
+            assignment_id: Some(DRAWN),
+            ..question(Some(KIM), ME)
+        };
+        for (assignee, offers) in [(KIM, vec![]), (ME, vec![question])] {
+            let task = apply(&entry, before.clone(), alone(Some(assignee)), "UTC").task;
             let expected = Task {
                 responsibility_id: None,
-                assignee,
+                assignee: Some(KIM),
                 assignment_id: Some(DRAWN),
-                substitute: None,
+                offers,
                 ..entry.task.clone()
             };
-            assert_eq!(task, expected);
+            assert_eq!(task, expected, "Robin still does it this time");
         }
+        let refused = try_apply(&entry, before.clone(), alone(None), "UTC");
+        assert_eq!(refused, Err(TaskProblem::CannotAsk), "it is not mine");
         let after = TaskDraft {
             visibility: Visibility::Private,
             ..before.clone()
@@ -521,31 +691,150 @@ mod tests {
     }
 
     #[test]
-    fn an_edit_that_chooses_somebody_draws_no_needless_identifier() {
-        for (old, new) in [
-            (None, None),
-            (Some(AssignmentId::from_bytes([8; 16])), Some(DRAWN)),
+    fn an_edit_draws_no_needless_identifier() {
+        let known = Some(AssignmentId::from_bytes([8; 16]));
+        for (old, offers, new) in [
+            (None, vec![], None),
+            (known, vec![], Some(DRAWN)),
+            (None, vec![task_offer(1)], Some(DRAWN)),
         ] {
-            let entry = substituted(old);
+            let mut entry = substituted(old);
+            entry.task.offers = offers;
             let before = draft(&entry, None);
             let after = TaskDraft {
-                assignee: Some(KIM),
+                assignee: None,
                 ..before.clone()
             };
             let task = apply(&entry, before, after, "UTC").task;
-            assert_eq!((task.assignee, task.assignment_id), (Some(KIM), new));
+            let expected = Task {
+                assignee: None,
+                assignment_id: new,
+                offers: vec![],
+                ..entry.task
+            };
+            assert_eq!(task, expected, "Robin still does it this time");
         }
+    }
+
+    #[test]
+    fn an_edit_asks_before_somebody_else_gets_a_task_or_loses_it() {
+        let edited = |owner, to| {
+            let mut entry = task_entry(1, Visibility::Shared);
+            entry.task.assignee = owner;
+            entry.task.offers = vec![task_offer(1)];
+            let before = draft(&entry, None);
+            let after = TaskDraft {
+                assignee: to,
+                ..before.clone()
+            };
+            try_apply(&entry, before, after, "UTC").map(|entry| {
+                let Task {
+                    assignee, offers, ..
+                } = entry.task;
+                (assignee, offers)
+            })
+        };
+        let asked = |owner, to| Ok((owner, vec![question(owner, to)]));
+        assert_eq!(edited(Some(ME), Some(KIM)), asked(Some(ME), KIM));
+        assert_eq!(edited(None, Some(KIM)), asked(None, KIM));
+        assert_eq!(edited(Some(KIM), Some(ME)), asked(Some(KIM), ME));
+        assert_eq!(edited(None, Some(ME)), Ok((Some(ME), vec![])));
+        let refused = Err(TaskProblem::CannotAsk);
+        assert_eq!(edited(Some(KIM), Some(ROBIN)), refused);
+        assert_eq!(edited(Some(KIM), None), refused);
+        assert_eq!(edited(Some(MIA), None), Ok((None, vec![])), "she left");
+    }
+
+    #[test]
+    fn somebody_else_may_have_had_the_same_idea() {
+        let mut entry = task_entry(1, Visibility::Shared);
+        let before = draft(&entry, None);
+        let after = TaskDraft {
+            assignee: Some(KIM),
+            ..before.clone()
+        };
+        entry.task.assignee = Some(KIM);
+        assert_eq!(apply(&entry, before, after, "UTC"), entry);
+    }
+
+    #[test]
+    fn offers_end_with_whatever_happens_to_the_task() {
+        let mut entry = substituted(None);
+        entry.task.offers = vec![task_offer(1)];
+        let before = draft(&entry, None);
+        for after in [
+            TaskDraft {
+                visibility: Visibility::Private,
+                ..before.clone()
+            },
+            TaskDraft {
+                responsibility_id: SHOES,
+                ..before.clone()
+            },
+        ] {
+            let task = apply(&entry, before.clone(), after, "UTC").task;
+            assert_eq!(task.offers, []);
+        }
+        for scope in [AssignmentScope::OnlyThisTime, AssignmentScope::FromNowOn] {
+            let assignment = TaskAssignment {
+                number: 1,
+                assignee: Some(KIM),
+                scope,
+                note: String::new(),
+                is_urgent: false,
+            };
+            let task = TaskUpdate::assign(entry.clone(), &assignment, DRAWN);
+            assert_eq!(task.offers, []);
+        }
+    }
+
+    #[test]
+    fn a_task_that_is_shared_for_somebody_is_offered() {
+        let mut entry = task_entry(1, Visibility::Private);
+        let before = draft(&entry, None);
+        let after = TaskDraft {
+            visibility: Visibility::Shared,
+            assignee: Some(KIM),
+            notes: "Size 31".into(),
+            ..before.clone()
+        };
+        entry.task.assignee = None;
+        let task = apply(&entry, before, after, "UTC").task;
+        assert_eq!(task.assignee, Some(ME), "until then it is mine");
+        assert_eq!(task.offers, [question(Some(ME), KIM)]);
+        assert_eq!(task.notes, "Size 31");
+    }
+
+    #[test]
+    fn only_the_answered_offer_is_declined() {
+        let refusal = Refusal {
+            at: Timestamp { unix_millis: 3 },
+            note: "Not today".into(),
+        };
+        let mut task = task_entry(1, Visibility::Shared).task;
+        task.offers = vec![task_offer(1), task_offer(2)];
+        let task = TaskUpdate::decline(task, task_offer(2).offer_id, &refusal);
+        let declined = TaskOffer {
+            declined: Some(refusal),
+            ..task_offer(2)
+        };
+        assert_eq!(task.offers, [task_offer(1), declined]);
+        let task = TaskUpdate::offer(task, task_offer(3));
+        assert_eq!(task.offers, [task_offer(3)]);
+        assert_eq!(TaskUpdate::withdraw(task).offers, []);
     }
 
     #[test]
     fn somebody_helps_out_with_a_responsibility() {
         let assign = |entry, assignee| {
             let assignment = TaskAssignment {
+                is_urgent: false,
+                note: String::new(),
                 number: 1,
                 assignee,
                 scope: AssignmentScope::OnlyThisTime,
             };
-            TaskUpdate::assign(entry, assignment, DRAWN)
+            TaskUpdate::assign(entry, &assignment, DRAWN)
         };
         for assignee in [Some(ROBIN), None] {
             let substitute = Some(Substitute {
@@ -563,7 +852,11 @@ mod tests {
             // Chosen once more, it is still the same person.
             assert_eq!(assign(TaskEntry { task, ..entry }, assignee), expected);
         }
-        assert_eq!(assign(linked(), Some(KIM)).substitute, None, "as usual");
+        // As usual again, and an offer from before does not count any more.
+        let task = assign(linked(), Some(KIM));
+        let again = task.substitute.unwrap();
+        assert_eq!(again.assignment_id, Some(DRAWN));
+        assert_eq!(again.assignee, Some(KIM));
     }
 
     fn day(date: Date, rhythm: Option<Rhythm>) -> TaskDueDraft {
@@ -768,7 +1061,7 @@ mod tests {
             after: draft(&entry, Some(day(Date::MAX, Some(mondays)))),
         };
         let occurrence = TaskOccurrences::find(entry, &here);
-        let refused = TaskUpdate::apply(&occurrence, &edit, ME, DRAWN, &here);
-        assert_eq!(refused, Err(RecurrenceProblem::EndOfCalendar));
+        let refused = TaskUpdate::apply(&occurrence, &edit, &membership(), IDS, &here);
+        assert_eq!(refused, Err(TaskProblem::DateOutOfRange));
     }
 }

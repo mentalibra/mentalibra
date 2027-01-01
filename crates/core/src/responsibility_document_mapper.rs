@@ -5,22 +5,17 @@ use automerge::{AutoCommit, ObjId, ROOT, ReadDoc};
 use crate::{
     area_schema as schema,
     document_fields::{
-        child, delete, ids_in, long_text, new_long_text, new_map, number, put, put_or_delete, text,
-        update_long_text, values, write_ids,
+        child, delete, ids_in, long_text, new_long_text, new_map, number, put, put_or_delete,
+        read_all, shorten, text, update_long_text, write_ids,
     },
     household::{AreaDocument, AssignmentId, DoingId, OfferId, ResponsibilityId, Timestamp},
-    responsibility::{Owners, PartOwner, Refusal, Responsibility, ResponsibilityOffer},
+    responsibility::{
+        Owners, PartOwner, Refusal, Responsibility, ResponsibilityOffer, USUAL_FOLLOW_UP_DAYS,
+    },
     responsibility_codec::ResponsibilityCodec,
     responsibility_rules::ResponsibilityRules,
     schema_version_update::SchemaVersionUpdate,
 };
-
-/// How long a follow-up waits, unless it can be read.
-const USUAL_FOLLOW_UP_DAYS: u16 = 3;
-
-/// Far more than a text may have, also if two wrote in it at once. Another
-/// device can write anything.
-const MOST_CHARS: usize = 20_000;
 
 /// If nobody can tell who owns it.
 const NO_OWNERS: Owners = Owners {
@@ -181,34 +176,6 @@ fn responsibility_in(
         created_at: time_in(schema::CREATED_AT).unwrap_or(Timestamp { unix_millis: 0 }),
         trashed_at: time_in(schema::TRASHED_AT),
     }
-}
-
-fn shorten(text: Option<String>) -> String {
-    let text = text.unwrap_or_default();
-    match text.char_indices().nth(MOST_CHARS) {
-        Some((end, _)) => text[..end].into(),
-        None => text,
-    }
-}
-
-/// The value that counts, and the others that were written at the same time.
-fn read_all<T: PartialEq>(
-    document: &AutoCommit,
-    entry: &ObjId,
-    key: &str,
-    decode: impl Fn(&str) -> Option<T>,
-) -> (Option<T>, Vec<T>) {
-    let counting = text(document, entry, key).and_then(|text| decode(&text));
-    let mut others = Vec::new();
-    for (value, _) in values(document, entry, key) {
-        if let Some(value) = value.as_str().and_then(&decode)
-            && Some(&value) != counting.as_ref()
-            && !others.contains(&value)
-        {
-            others.push(value);
-        }
-    }
-    (counting, others)
 }
 
 #[cfg(test)]
@@ -439,9 +406,9 @@ mod tests {
             knowledge: "ü".repeat(length),
             ..shoes()
         };
-        let longest = long(MOST_CHARS);
+        let longest = long(crate::document_fields::MOST_CHARS);
         assert_eq!(
-            list(&family_with(&long(MOST_CHARS + 1))),
+            list(&family_with(&long(crate::document_fields::MOST_CHARS + 1))),
             std::slice::from_ref(&longest)
         );
         assert_eq!(list(&family_with(&longest)), [longest]);

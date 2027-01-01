@@ -43,13 +43,13 @@ impl TaskOccurrences {
         let number = current.map_or(undated, |current| current.number);
         let substitute = entry.task.substitute;
         let substitute = substitute.filter(|substitute| substitute.number == number);
+        let regular = TaskAssignees::find_regular(&entry);
+        let assignee = substitute.map_or(regular, |substitute| substitute.assignee);
         TaskOccurrence {
             number,
-            assignee: substitute.map_or_else(
-                || TaskAssignees::find_regular(&entry),
-                |substitute| substitute.assignee,
-            ),
-            is_substituted: substitute.is_some(),
+            assignee,
+            // The regular one may have it back for this time.
+            is_substituted: assignee != regular,
             date: current.map(|current| current.date),
             due: local_due,
             is_done: current.map_or(done.is_some(), |current| current.is_done),

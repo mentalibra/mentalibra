@@ -6,13 +6,13 @@ use jiff::civil::Weekday;
 use mentalibra_core::{
     household::{MemberId, ResponsibilityId},
     task::{Recurrence, Rhythm},
-    task_draft::{RhythmDraft, TaskDraft, TaskDueDraft},
+    task_draft::{RhythmDraft, TaskAssignment, TaskDraft, TaskDueDraft},
     task_occurrence::{LocalDue, TaskOccurrence},
 };
 
-use crate::dialog::{DueInput, RhythmInput, RhythmUnit, TaskInput};
+use crate::dialog::{AssignmentInput, DueInput, RhythmInput, RhythmUnit, TaskInput};
 
-/// Spaces around the title are left out. The page hands back identifiers it was given.
+/// Spaces around the texts are left out. The page hands back identifiers it was given.
 /// Anything else names nobody.
 impl From<TaskInput> for TaskDraft {
     fn from(input: TaskInput) -> Self {
@@ -25,10 +25,26 @@ impl From<TaskInput> for TaskDraft {
             responsibility_id: input
                 .responsibility_id
                 .and_then(|id| ResponsibilityId::parse(&id)),
+            notes: input.notes.trim().to_owned(),
             assignee: input.assignee.and_then(|id| MemberId::parse(&id)),
             person_ids: person_ids.into_iter().collect(),
             due: input.due.map(Into::into),
         }
+    }
+}
+
+/// `None` if it names somebody who cannot be: the page only hands back what it
+/// was given. Spaces around the note are left out.
+impl From<AssignmentInput> for Option<TaskAssignment> {
+    fn from(input: AssignmentInput) -> Self {
+        let assignee = input.assignee.as_deref().map(MemberId::parse);
+        (assignee != Some(None)).then(|| TaskAssignment {
+            number: input.key.number,
+            assignee: assignee.flatten(),
+            scope: input.scope,
+            note: input.note.trim().to_owned(),
+            is_urgent: input.is_urgent,
+        })
     }
 }
 
@@ -43,6 +59,7 @@ impl From<&TaskOccurrence> for TaskInput {
             title: task.title.clone(),
             visibility: entry.visibility,
             responsibility_id: task.responsibility_id.map(|id| id.to_string()),
+            notes: task.notes.clone(),
             assignee: task.assignee.map(|assignee| assignee.to_string()),
             person_ids: task.person_ids.iter().map(ToString::to_string).collect(),
             due: due.map(|LocalDue { date, time }| DueInput {

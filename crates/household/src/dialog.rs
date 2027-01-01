@@ -74,7 +74,9 @@ pub struct TaskInput {
     pub visibility: Visibility,
     /// Then whoever does what belongs to it takes care of the task.
     pub responsibility_id: Option<String>,
+    /// Somebody else is asked first.
     pub assignee: Option<String>,
+    pub notes: String,
     pub person_ids: Vec<String>,
     pub due: Option<DueInput>,
 }
@@ -131,6 +133,77 @@ pub struct AssignmentInput {
     /// Missing if nobody has taken it on.
     pub assignee: Option<String>,
     pub scope: AssignmentScope,
+    /// A word to whoever is asked.
+    pub note: String,
+    /// They are to hear of it at once.
+    pub is_urgent: bool,
+}
+
+/// How assigning a task ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum AssignTaskOutcome {
+    Saved,
+    /// It stays as it is until somebody agrees.
+    Offered,
+    /// It is gone, or not any more as the page shows it.
+    Missing,
+}
+
+/// Somebody I can give a task to, and how it goes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AssignmentChoice {
+    pub scope: AssignmentScope,
+    /// Hexadecimal. Missing for nobody.
+    pub assignee: Option<String>,
+    /// Missing for nobody and for me.
+    pub assignee_name: Option<String>,
+    /// Whoever is asked first. Missing if it happens at once.
+    pub asked_name: Option<String>,
+}
+
+/// An offer for a task as the page showed it, so that nobody answers another
+/// one.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct TaskOfferKey {
+    pub key: OccurrenceKey,
+    /// Hexadecimal.
+    pub offer_id: String,
+}
+
+/// What somebody says to an offer for a task.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct TaskOfferAnswerInput {
+    pub offer: TaskOfferKey,
+    pub is_accepted: bool,
+    /// Only for whoever would rather not.
+    pub note: String,
+}
+
+/// An offer for a task as I see it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TaskOfferSummary {
+    /// Hexadecimal. The page hands it back.
+    pub offer_id: String,
+    pub kind: OfferKind,
+    pub scope: AssignmentScope,
+    /// Missing if they do not belong to the household any more.
+    pub other_name: Option<String>,
+    pub note: String,
+    pub is_urgent: bool,
+    /// What they said to it. Only if they would rather not.
+    pub refusal: Option<String>,
+    /// They have had enough time to answer.
+    pub is_unanswered: bool,
+}
+
+/// How putting off a task ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum PostponeTaskOutcome {
+    Saved,
+    /// It is no longer mine, or no longer open.
+    Missing,
+    /// This device can only keep it after the app PIN was entered once.
+    NotAvailable,
 }
 
 /// Which tasks the page shows.
@@ -187,6 +260,10 @@ pub struct TaskRow {
     pub list: Option<ListLink>,
     /// Only for what was done.
     pub completion: Option<CompletionSummary>,
+    /// Only if I am part of it.
+    pub offer: Option<TaskOfferSummary>,
+    /// Everything I can do about who takes care of it.
+    pub choices: Vec<AssignmentChoice>,
 }
 
 /// When an occurrence was done and by whom.
@@ -392,6 +469,10 @@ pub struct TodaySummary {
     pub routines: Vec<RunSummary>,
     /// Responsibilities somebody asks me about, or answered me about.
     pub offers: Vec<ResponsibilityRow>,
+    /// The same for single tasks.
+    pub task_offers: Vec<TaskRow>,
+    /// Mine that have waited for long. Somebody could relieve me.
+    pub follow_ups: Vec<TaskRow>,
     pub events: Vec<CalendarRow>,
     /// Mine.
     pub due_today: Vec<TaskRow>,
@@ -1135,6 +1216,8 @@ pub struct OfferSummary {
     pub note: String,
     /// What they said to it. Only if they would rather not.
     pub refusal: Option<String>,
+    /// They have had enough time to answer.
+    pub is_unanswered: bool,
 }
 
 /// The responsibilities that match a filter, and what a new one needs.
@@ -1170,6 +1253,44 @@ pub struct ResponsibilityDetails {
     /// Those that are open.
     pub tasks: Vec<TaskRow>,
     pub hand_overs: Vec<HandOverChoice>,
+    /// Only if I do it, and if this device can keep the answer.
+    pub relief: Option<ReliefSummary>,
+}
+
+/// Whom Mentalibra may ask if I do not get round to something. Only my own
+/// devices know.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ReliefSummary {
+    /// Hexadecimal. Missing if nobody is to be asked.
+    pub member_id: Option<String>,
+    pub choices: Vec<ReliefChoice>,
+}
+
+/// Somebody who can be asked.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ReliefChoice {
+    /// Hexadecimal. The page hands it back.
+    pub member_id: String,
+    pub name: String,
+}
+
+/// Whom I want to be asked in my place.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ReliefInput {
+    /// Hexadecimal.
+    pub responsibility_id: String,
+    /// Hexadecimal. Missing if nobody is to be asked.
+    pub member_id: Option<String>,
+}
+
+/// How agreeing on that ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum AgreeOnReliefOutcome {
+    Saved,
+    /// I do not do it any more, or they do not belong to the household.
+    NotAllowed,
+    /// This device can only keep it after the app PIN was entered once.
+    NotAvailable,
 }
 
 /// How showing a responsibility ended.

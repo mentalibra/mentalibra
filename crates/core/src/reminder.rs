@@ -7,9 +7,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     event::CalendarEntry,
-    household::{FeedId, MemberId, Timestamp},
+    follow_up::FollowUp,
+    household::{FeedId, MemberId, OfferId, TaskId, Timestamp},
     run::RoutineDay,
-    task_occurrence::TaskOccurrence,
+    task_occurrence::{LocalDue, TaskOccurrence},
 };
 
 /// How a member wants to be reminded, on all devices.
@@ -59,6 +60,37 @@ pub struct DeviceReminders {
     /// however long ago it was planned for, if that turns out to be over.
     /// New fields only ever come last: the order is stored.
     pub held: Vec<HeldReminder>,
+    /// Every offer that waits for me, for as long as it does.
+    pub seen_offers: Vec<SeenOffer>,
+}
+
+/// When an offer got here. The clock of whoever made it may be wrong, and it
+/// may have taken days.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeenOffer {
+    pub offer_id: [u8; 16],
+    pub seen_at: Timestamp,
+    /// It was named in a notification.
+    pub is_shown: bool,
+    /// It was named once more because I did not answer.
+    pub is_shown_again: bool,
+}
+
+/// An offer that waits for my answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenOffer {
+    pub offer_id: OfferId,
+    /// Missing if it is about a responsibility.
+    pub task_id: Option<TaskId>,
+    pub title: String,
+    /// Somebody would like to have what is mine.
+    pub is_request: bool,
+    /// I am to hear of it at once.
+    pub is_urgent: bool,
+    /// Of the task.
+    pub due: Option<LocalDue>,
+    /// After this long I am asked once more.
+    pub follow_up_days: u16,
 }
 
 /// A reminder that waits.
@@ -100,6 +132,15 @@ pub enum ReminderSubject {
     RoutineStart([u8; 16]),
     /// The end of a break in a routine.
     BreakEnd([u8; 16]),
+    /// A question to me. It begins at zero: when it got here is told by
+    /// `seen_offers`.
+    Offer([u8; 16]),
+    /// A task is still open. It begins when it is said.
+    StillOpen([u8; 16]),
+    /// The same, and whether somebody should relieve me.
+    OfferRelief([u8; 16]),
+    /// I did not answer a question.
+    Unanswered([u8; 16]),
 }
 
 /// When something private takes place, and nothing about what it is.
@@ -124,6 +165,9 @@ pub struct ReminderSources {
     pub entries: Vec<CalendarEntry>,
     /// Those I carry out.
     pub routines: Vec<RoutineDay>,
+    /// What others ask me.
+    pub offers: Vec<OpenOffer>,
+    pub follow_ups: Vec<FollowUp>,
     /// The feeds that remind like events of our own.
     pub reminding_feeds: BTreeSet<FeedId>,
     pub preferences: ReminderPreferences,
@@ -166,6 +210,14 @@ pub enum ReminderItemKind {
     RoutineStart,
     /// The step after a break, always on its own.
     BreakEnd,
+    /// Whether I take something over.
+    Offer,
+    /// Whether somebody else may have what is mine.
+    Request,
+    /// Whether somebody should relieve me.
+    OfferRelief,
+    /// A question I did not answer.
+    Unanswered,
 }
 
 /// People can set these apart in the settings of their phone.
@@ -258,6 +310,8 @@ pub(crate) mod test_data {
     /// summary, no quiet hours.
     pub fn nothing() -> ReminderSources {
         ReminderSources {
+            offers: Vec::new(),
+            follow_ups: Vec::new(),
             me: ME,
             member_ids: BTreeSet::from([ME, PARTNER]),
             occurrences: Vec::new(),
@@ -271,6 +325,7 @@ pub(crate) mod test_data {
                 ..USUAL_PREFERENCES
             },
             device: DeviceReminders {
+                seen_offers: Vec::new(),
                 is_silent: false,
                 starts_at: moment(TODAY, 6, 0),
                 last_check_at: moment(TODAY, 6, 0),
@@ -295,6 +350,8 @@ pub(crate) mod test_data {
         TaskOccurrence {
             entry: TaskEntry {
                 task: Task {
+                    notes: String::new(),
+                    offers: Vec::new(),
                     task_id: TaskId::from_bytes(id),
                     title: title.into(),
                     assignee: Some(ME),

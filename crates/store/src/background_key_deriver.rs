@@ -1,7 +1,7 @@
 //! Derives the keys of the background area from the personal key.
 
 use hkdf::Hkdf;
-use mentalibra_core::household::AreaId;
+use mentalibra_core::household::{AreaId, OfferId, TaskId};
 use sha2::Sha256;
 use x25519_dalek::{PublicKey, StaticSecret};
 use zeroize::Zeroizing;
@@ -13,6 +13,7 @@ use crate::keys::{AreaKey, BackgroundKeys, InboxSecret, Secret};
 const AREA_ID_CONTEXT: &[u8] = b"mentalibra background area id 1";
 const AREA_KEY_CONTEXT: &[u8] = b"mentalibra background area key 1";
 const INBOX_CONTEXT: &[u8] = b"mentalibra background inbox 1";
+const RELIEF_OFFER_CONTEXT: &[u8] = b"mentalibra relief offer 1";
 
 /// All own devices have the personal key, so nothing has to be handed over,
 /// and two of them never come up with different keys. The other way round,
@@ -42,14 +43,30 @@ impl BackgroundKeyDeriver {
         let secret: Zeroizing<[u8; 32]> = expand(personal_key, INBOX_CONTEXT);
         InboxSecret(Secret::new(*secret))
     }
+
+    /// Names the offer that goes out by itself for this occurrence. All own
+    /// devices come up with the same one, so that it is made only once.
+    /// Nobody else can tell it from one that was drawn.
+    pub fn derive_relief_offer_id(
+        background_key: &AreaKey,
+        task_id: TaskId,
+        number: u32,
+    ) -> OfferId {
+        let context = [
+            RELIEF_OFFER_CONTEXT,
+            &task_id.to_bytes(),
+            &number.to_be_bytes(),
+        ];
+        OfferId::from_bytes(*expand(background_key, &context.concat()))
+    }
 }
 
-/// Bound to the purpose and to the private area the key belongs to. The key
-/// is random, so no slow derivation is needed.
-fn expand<const LENGTH: usize>(personal_key: &AreaKey, context: &[u8]) -> Zeroizing<[u8; LENGTH]> {
-    let info = [context, &personal_key.area_id.to_bytes()].concat();
+/// Bound to the purpose and to the area the key belongs to. The key is
+/// random, so no slow derivation is needed.
+fn expand<const LENGTH: usize>(key: &AreaKey, context: &[u8]) -> Zeroizing<[u8; LENGTH]> {
+    let info = [context, &key.area_id.to_bytes()].concat();
     let mut derived = Zeroizing::new([0; LENGTH]);
-    Hkdf::<Sha256>::new(None, personal_key.secret.expose())
+    Hkdf::<Sha256>::new(None, key.secret.expose())
         .expand(&info, derived.as_mut())
         .expect("so few bytes are within HKDF's limit");
     derived
@@ -95,6 +112,23 @@ mod tests {
             "554b699c5feda154bc6e6382c459319bf34a5d8f22c41f760194071b2f1e8914"
         );
         assert_eq!(keys.area_key.version, 1);
+    }
+
+    /// If this fails, two devices ask twice. Computed with Python's `hmac`.
+    #[test]
+    fn a_relief_offer_has_one_name_on_all_own_devices() {
+        let derive = |area, secret, task, number| {
+            let key = personal_key(area, secret);
+            let task_id = TaskId::from_bytes([task; 16]);
+            BackgroundKeyDeriver::derive_relief_offer_id(&key, task_id, number)
+        };
+        let expected = "093fad7bab9efa0eaacea38319d4f639";
+        assert_eq!(derive(7, 42, 1, 1).to_string(), expected);
+        for (area, secret, task, number) in
+            [(8, 42, 1, 1), (7, 43, 1, 1), (7, 42, 2, 1), (7, 42, 1, 2)]
+        {
+            assert_ne!(derive(area, secret, task, number).to_string(), expected);
+        }
     }
 
     #[test]

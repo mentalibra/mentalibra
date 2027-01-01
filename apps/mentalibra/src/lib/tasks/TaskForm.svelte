@@ -19,6 +19,7 @@
     createTask,
     editTask,
     fieldTime,
+    findAsked,
     typedTime,
     type CreateTaskOutcome,
     type PersonName,
@@ -45,10 +46,13 @@
   let { persons, draft, row, create, onsaved, onclose }: Props = $props();
 
   const responsibilitySelect = $props.id();
+  const notesId = `${responsibilitySelect}-notes`;
   const locale = pickLocale(navigator.language);
   const problems: Record<TaskProblem, MessageKey> = {
     TitleMissing: "taskTitleMissing",
     TitleTooLong: "taskTitleTooLong",
+    NotesTooLong: "taskNotesTooLong",
+    CannotAsk: "taskCannotAsk",
     AssignedToSomeoneElse: "taskAssignedToSomeoneElse",
     DateUnreadable: "taskDateUnreadable",
     NoWeekday: "taskNoWeekday",
@@ -61,11 +65,14 @@
   // svelte-ignore state_referenced_locally
   const edited = $state.snapshot(row);
   let title = $state(before.title);
+  let notes = $state(before.notes);
   let date = $state(before.due?.date ?? "");
   let time = $state(fieldTime(before.due?.time));
   let rhythm = $state(before.due?.rhythm ?? null);
   /** Empty if it belongs to none. */
   let responsibilityId = $state(before.responsibility_id ?? "");
+  /** What was chosen before the last change. */
+  let formerId = before.responsibility_id ?? "";
   let responsibilities = $state.raw<ResponsibilityRow[]>([]);
   let assignee = $state(before.assignee ?? "");
   let personIds = $state(before.person_ids);
@@ -84,12 +91,26 @@
       every: isPossibleEvery(rhythm.every) ? rhythm.every : 0,
     },
   );
+  /** The member who does what belongs to it. */
+  function findDoer(id: string): string | null {
+    const row = responsibilities.find((row) => row.responsibility_id === id);
+    const doing = row?.doing;
+    const members = persons.filter((person) => person.is_member);
+    const member = members.find((person) =>
+      doing?.kind === "Other"
+        ? person.name === doing.value
+        : doing?.kind === "Me" && person.is_me,
+    );
+    return member?.person_id ?? null;
+  }
+
   const input = $derived<TaskInput>({
     title,
     visibility: isPrivate ? "Private" : "Shared",
     responsibility_id: isPrivate ? null : responsibilityId || null,
     // Then whoever does what belongs to it takes care of the task.
     assignee: isPrivate || !responsibilityId ? assignee || null : null,
+    notes,
     person_ids: personIds,
     due: date
       ? {
@@ -102,6 +123,12 @@
   const followed = $derived(
     responsibilities.find((row) => row.responsibility_id === responsibilityId),
   );
+  const asked = $derived.by(() => {
+    if (input.responsibility_id) return undefined;
+    const { responsibility_id: id } = before;
+    const owner = id ? findDoer(id) : before.assignee;
+    return findAsked(persons, owner, input.assignee);
+  });
   const isTitleProblem = $derived(problem?.startsWith("Title"));
   const isSameRhythm = $derived(
     JSON.stringify(before.due?.rhythm ?? null) === JSON.stringify(typedRhythm),
@@ -139,6 +166,12 @@
       .then(({ groups }) => (responsibilities = listOnce(groups)))
       .catch(() => {});
   });
+
+  /** Without the responsibility it stays with whoever does it now. */
+  function keepAssignee() {
+    if (!responsibilityId) assignee = findDoer(formerId) ?? "";
+    formerId = responsibilityId;
+  }
 
   async function save() {
     if (busy) return;
@@ -234,7 +267,11 @@
         <label for={responsibilitySelect}>
           {t(locale, "taskResponsibility")}
         </label>
-        <select id={responsibilitySelect} bind:value={responsibilityId}>
+        <select
+          id={responsibilitySelect}
+          bind:value={responsibilityId}
+          onchange={keepAssignee}
+        >
           <option value="">{t(locale, "noResponsibility")}</option>
           {#each responsibilities as row (row.responsibility_id)}
             <option value={row.responsibility_id}>{row.title}</option>
@@ -250,7 +287,16 @@
     {:else if !responsibilityId}
       <AssigneeSelect {persons} bind:value={assignee} />
     {/if}
+    {#if asked}
+      <p class="hint">
+        {t(locale, "handOverAsksFirst").replace("{name}", () => asked.name)}
+      </p>
+    {/if}
   {/if}
+  <div class="notes">
+    <label for={notesId}>{t(locale, "taskNotesField")}</label>
+    <textarea id={notesId} rows="4" bind:value={notes}></textarea>
+  </div>
   <fieldset>
     <legend>{t(locale, "taskPersons")}</legend>
     {#each persons as person (person.person_id)}
@@ -320,18 +366,26 @@
     accent-color: var(--accent);
   }
 
-  .responsibility {
+  .responsibility,
+  .notes {
     margin-top: 1rem;
   }
 
-  .responsibility label {
+  .responsibility label,
+  .notes label {
     display: block;
     font-weight: 600;
     margin-bottom: 0.4rem;
   }
 
-  select {
+  textarea {
+    resize: vertical;
+  }
+
+  select,
+  textarea {
     width: 100%;
+    box-sizing: border-box;
     min-height: var(--touch-size);
     font: inherit;
     padding: 0.5rem 0.7rem;

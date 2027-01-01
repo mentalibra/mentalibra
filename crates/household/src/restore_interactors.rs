@@ -268,7 +268,7 @@ mod tests {
         device_log::Ownership,
         event::{BusyReason, EventTime},
         event_draft::EventVisibility,
-        household::{Area, Member},
+        household::{Area, Member, MemberId},
         log_identifiers::LogIdentifiers,
         visibility::Visibility,
     };
@@ -284,7 +284,7 @@ mod tests {
         },
         household_interactors::{HouseholdInteractors, MergeMembersOutcome},
         household_invitation_rules::HouseholdInvitationPurpose,
-        household_tasks::EditTaskOutcome,
+        household_tasks::{EditTaskOutcome, HouseholdTasks},
         setup_interactors::{
             StartOutcome, UnlockOutcome,
             test_data::{PIN, TestDevice, unheard_queue},
@@ -320,6 +320,7 @@ mod tests {
         visibility: Visibility,
     ) {
         let task = TaskInput {
+            notes: String::new(),
             title: title.into(),
             visibility,
             assignee: assignee.map(ToOwned::to_owned),
@@ -350,12 +351,19 @@ mod tests {
         let robin = robin.member_id.to_string();
         let shared = Visibility::Shared;
         create_task(&app, "Water the plants", Some(&alex), shared);
-        create_task(&app, "Fix the bicycle", Some(&robin), shared);
+        create_task(&app, "Fix the bicycle", None, shared);
+        // Robin said yes.
+        let saved = HouseholdTasks::new(app.session.clone(), app.area_changes());
+        let mut entries = saved.list().into_iter();
+        let mut entry = entries.find(|entry| entry.task.assignee.is_none()).unwrap();
+        entry.task.assignee = MemberId::parse(&robin);
+        saved.save(&entry).unwrap();
         let present = TaskInput {
             title: "Buy a present".into(),
             visibility: Visibility::Private,
             responsibility_id: None,
             assignee: None,
+            notes: String::new(),
             person_ids: vec![robin.clone()],
             due: None,
         };

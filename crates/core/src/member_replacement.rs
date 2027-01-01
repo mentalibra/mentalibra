@@ -5,9 +5,11 @@ use automerge::{AutoCommit, ObjId, ROOT, ReadDoc};
 use crate::{
     area_schema as schema,
     document_fields::{child, delete, new_map, put, scalar, text, values},
+    follow_up_document_mapper::FollowUpDocumentMapper,
     household::{AreaDocument, Member, MemberId},
     responsibility_codec::ResponsibilityCodec,
     task_assignment_codec::TaskAssignmentCodec,
+    task_offer_codec::TaskOfferCodec,
 };
 
 /// Writes another identifier wherever an area names a member.
@@ -96,6 +98,11 @@ impl Renaming<'_> {
             self.replace_in_routine(key);
         } else if key.starts_with(schema::RESPONSIBILITY) {
             self.replace_in_responsibility(key);
+        } else if key.starts_with(schema::RELIEF) {
+            let (former, new) = (self.former, self.new);
+            self.replace_texts(&ROOT, key, |text| {
+                FollowUpDocumentMapper::replace_relief(text, former, new)
+            });
         } else if key.starts_with(schema::LIST_ITEM)
             && let Some(item) = child(self.document, &ROOT, key)
         {
@@ -115,6 +122,9 @@ impl Renaming<'_> {
                 TaskAssignmentCodec::replace_member(text, former, new)
             });
         }
+        self.replace_texts(&task, schema::OFFER, |text| {
+            TaskOfferCodec::replace_member(text, former, new)
+        });
         if let Some(persons) = child(self.document, &task, schema::PERSONS) {
             self.replace_key(&persons, "");
         }
@@ -225,7 +235,8 @@ mod tests {
         event_draft::{EventEntry, EventVisibility},
         feed::{Feed, test_data::feed},
         feed_document_mapper::FeedDocumentMapper,
-        household::{AssignmentId, BusyId, Timestamp},
+        follow_up::ReliefAgreement,
+        household::{AreaId, AssignmentId, BusyId, DoingId, ResponsibilityId, Timestamp},
         household_document_mapper::{HouseholdDocumentMapper, test_data as households},
         list::{ItemDone, ListItem},
         list_document_mapper::ListDocumentMapper,
@@ -247,6 +258,7 @@ mod tests {
         task::{Substitute, Task, test_data::completion},
         task_document_mapper::TaskDocumentMapper,
         task_draft::test_data::task_entry,
+        task_offer::{TaskOffer, test_data::task_offer},
         visibility::Visibility,
     };
 
@@ -274,6 +286,13 @@ mod tests {
                 assignee: Some(by),
                 assignment_id: None,
             }),
+            offers: vec![TaskOffer {
+                from: Some(PARTNER),
+                to: by,
+                proposed_by: by,
+                note: format!("\"{}\"", former()),
+                ..task_offer(6)
+            }],
             completions: vec![crate::task::Completion {
                 completed_by: by,
                 ..completion(1, date(2027, 1, 5))
@@ -447,8 +466,8 @@ mod tests {
         let former = former().to_string();
         assert!(content(&area).matches(&former).count() > 9);
         area = replaced(area);
-        // Two titles and a note.
-        assert_eq!(content(&area).matches(&former).count(), 3);
+        // Two titles and two notes.
+        assert_eq!(content(&area).matches(&former).count(), 4);
         assert!(content(&area).contains(&format!("Remember {former}")));
     }
 
@@ -551,7 +570,36 @@ mod tests {
         let owner = text(&area.document, &ROOT, schema::MEMBER_ID);
         assert_eq!(owner, Some(NEW.to_string()));
         let tasks = TaskDocumentMapper::list(&area, Visibility::Private);
-        assert_eq!(tasks[0].task, task(NEW));
+        let expected = Task {
+            offers: Vec::new(),
+            ..task(NEW)
+        };
+        assert_eq!(tasks[0].task, expected);
+    }
+
+    /// It is in the background area, and only the own devices know of it.
+    #[test]
+    fn whoever_may_be_asked_for_relief_still_may() {
+        let agreements = |member_id| {
+            [(3, member_id), (4, PARTNER)].map(|(number, relief)| ReliefAgreement {
+                responsibility_id: ResponsibilityId::from_bytes([number; 16]),
+                doing_id: DoingId::from_bytes([number; 16]),
+                relief_member_id: Some(relief),
+            })
+        };
+        let area = AreaDocument {
+            area_id: AreaId::from_bytes([5; 16]),
+            document: AutoCommit::new(),
+        };
+        let area = agreements(former())
+            .iter()
+            .fold(area, FollowUpDocumentMapper::write_agreement);
+        let mut area = replaced(area);
+        put(&mut area.document, &ROOT, "relief:1", "?");
+        let area = replaced(area);
+        let stored = FollowUpDocumentMapper::list(&area).agreements;
+        assert_eq!(stored, agreements(NEW));
+        assert_eq!(text(&area.document, &ROOT, "relief:1"), Some("?".into()));
     }
 
     #[test]

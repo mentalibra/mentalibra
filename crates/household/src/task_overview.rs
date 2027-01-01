@@ -1,24 +1,38 @@
 //! What the task page shows.
 
-use std::{cmp::Reverse, collections::BTreeMap};
+use std::{cmp::Reverse, collections::BTreeMap, iter};
 
 use jiff::{
     ToSpan,
     civil::{Date, Weekday},
 };
 use mentalibra_core::{
-    household::MemberId, local_time::LocalTime, task_occurrence::TaskOccurrence,
+    hand_over::HandOverStep,
+    household::MemberId,
+    local_time::LocalTime,
+    offer_wait::OfferWait,
+    responsibility::USUAL_FOLLOW_UP_DAYS,
+    task_draft::{AssignmentScope, TaskAssignment},
+    task_occurrence::TaskOccurrence,
+    task_offer_rules::TaskOfferRules,
     visibility::Visibility,
 };
 
-use crate::dialog::{CompletionSummary, PersonName, TaskFilter, TaskGroup, TaskRow};
+use crate::{
+    dialog::{
+        AssignmentChoice, CompletionSummary, OfferKind, PersonName, TaskFilter, TaskGroup,
+        TaskOfferSummary, TaskRow,
+    },
+    hand_over_mapping::shorten_note,
+    member_names::MemberNames,
+};
 
 /// How many days "done" goes back. Older ones stay stored.
 const DONE_DAYS: i64 = 30;
 
 /// Selects, groups and sorts tasks.
 #[derive(Debug)]
-pub struct TaskOverview;
+pub(crate) struct TaskOverview;
 
 impl TaskOverview {
     /// The tasks that match the filter: by group, then by when they are due,
@@ -27,16 +41,12 @@ impl TaskOverview {
     pub fn build(
         filter: TaskFilter,
         mut occurrences: Vec<TaskOccurrence>,
-        persons: &[PersonName],
+        members: MemberNames<'_>,
         local_time: &LocalTime,
     ) -> Vec<TaskRow> {
-        let own = persons.iter().find(|person| person.is_me);
-        let own = own.map(|person| person.person_id.as_str());
-        let names: Names<'_> = persons
-            .iter()
-            .map(|person| (person.person_id.as_str(), person))
-            .collect();
-        occurrences.retain(|occurrence| matches(filter, occurrence, own));
+        let names = Names::from(members);
+        let me = members.membership.me;
+        occurrences.retain(|occurrence| matches(filter, occurrence, me));
         if filter == TaskFilter::Done {
             return list_done(&occurrences, &names, local_time);
         }
@@ -47,12 +57,47 @@ impl TaskOverview {
         });
         occurrences
             .iter()
-            .map(|occurrence| create_row(occurrence, &names, local_time.today))
+            .map(|occurrence| create_row(occurrence, &names, local_time))
             .collect()
+    }
+
+    /// Those with an offer that needs me: I can answer it, or somebody declined
+    /// mine.
+    pub fn list_offers(
+        occurrences: &[TaskOccurrence],
+        members: MemberNames<'_>,
+        local_time: &LocalTime,
+    ) -> Vec<TaskRow> {
+        let occurrences = occurrences.iter().filter(|occurrence| {
+            let current = TaskOfferRules::find_current(occurrence, members.membership);
+            current.is_some_and(|offer| {
+                let me = members.membership.me;
+                let is_asked = TaskOfferRules::find_asked_member(offer) == Some(me);
+                let is_declined = offer.declined.is_some();
+                is_asked && !is_declined || offer.proposed_by == me && is_declined
+            })
+        });
+        let occurrences = occurrences.cloned().collect();
+        Self::build(TaskFilter::All, occurrences, members, local_time)
     }
 }
 
-type Names<'a> = BTreeMap<&'a str, &'a PersonName>;
+/// Everybody by identifier.
+struct Names<'a> {
+    persons: BTreeMap<&'a str, &'a PersonName>,
+    members: MemberNames<'a>,
+}
+
+impl<'a> From<MemberNames<'a>> for Names<'a> {
+    fn from(members: MemberNames<'a>) -> Self {
+        let persons = members.persons.iter();
+        let persons = persons.map(|person| (person.person_id.as_str(), person));
+        Self {
+            persons: persons.collect(),
+            members,
+        }
+    }
+}
 
 /// One row for each occurrence that was done in the last days.
 fn list_done(
@@ -86,7 +131,9 @@ fn list_done(
                     completed_by: completed_by.map(|person| person.name.clone()),
                     can_reopen: is_last && occurrence.can_reopen,
                 }),
-                ..create_row(occurrence, names, local_time.today)
+                offer: None,
+                choices: Vec::new(),
+                ..create_row(occurrence, names, local_time)
             };
             (done.at, row)
         })
@@ -101,27 +148,24 @@ fn is_recurring(occurrence: &TaskOccurrence) -> bool {
 }
 
 fn find_person<'a>(names: &Names<'a>, id: MemberId) -> Option<&'a PersonName> {
-    names.get(id.to_string().as_str()).copied()
+    names.persons.get(id.to_string().as_str()).copied()
 }
 
-fn matches(filter: TaskFilter, occurrence: &TaskOccurrence, own: Option<&str>) -> bool {
+fn matches(filter: TaskFilter, occurrence: &TaskOccurrence, me: MemberId) -> bool {
     let entry = &occurrence.entry;
     if entry.task.trashed_at.is_some() != (filter == TaskFilter::Trash) {
         return false;
     }
     match filter {
         TaskFilter::Mine | TaskFilter::All | TaskFilter::Private if occurrence.is_done => false,
-        TaskFilter::Mine => {
-            let assignee = occurrence.assignee.map(|assignee| assignee.to_string());
-            assignee.is_some() && assignee.as_deref() == own
-        }
+        TaskFilter::Mine => occurrence.assignee == Some(me),
         TaskFilter::All | TaskFilter::Done | TaskFilter::Trash => true,
         TaskFilter::Private => entry.visibility == Visibility::Private,
     }
 }
 
 /// Nobody is named who does not belong to the household any more.
-fn create_row(occurrence: &TaskOccurrence, names: &Names<'_>, today: Date) -> TaskRow {
+fn create_row(occurrence: &TaskOccurrence, names: &Names<'_>, local_time: &LocalTime) -> TaskRow {
     let TaskOccurrence { entry, due, .. } = occurrence;
     let task = &entry.task;
     let assignee = occurrence.assignee.and_then(|id| find_person(names, id));
@@ -131,7 +175,7 @@ fn create_row(occurrence: &TaskOccurrence, names: &Names<'_>, today: Date) -> Ta
         number: occurrence.number,
         title: task.title.clone(),
         is_private: entry.visibility == Visibility::Private,
-        group: choose_group(due.map(|due| due.date), today),
+        group: choose_group(due.map(|due| due.date), local_time.today),
         date: due.map(|due| due.date),
         time: due.and_then(|due| due.time),
         assignee: occurrence.assignee.map(|assignee| assignee.to_string()),
@@ -148,7 +192,89 @@ fn create_row(occurrence: &TaskOccurrence, names: &Names<'_>, today: Date) -> Ta
         has_unreadable_due: entry.has_unreadable_due,
         completion: None,
         list: None,
+        offer: summarize(occurrence, names.members, local_time),
+        choices: list_choices(occurrence, names.members),
     }
+}
+
+/// `None` if it is between others, or if I already said that I would rather
+/// not.
+fn summarize(
+    occurrence: &TaskOccurrence,
+    names: MemberNames<'_>,
+    local_time: &LocalTime,
+) -> Option<TaskOfferSummary> {
+    let me = names.membership.me;
+    let offer = TaskOfferRules::find_current(occurrence, names.membership)?;
+    let asked = TaskOfferRules::find_asked_member(offer);
+    let is_open = offer.declined.is_none();
+    let (kind, other) = match offer.proposed_by {
+        by if by == me => (OfferKind::WaitingForOther, asked),
+        by if asked == Some(me) && is_open && offer.to == me => (OfferKind::OfferedToMe, Some(by)),
+        by if asked == Some(me) && is_open => (OfferKind::AskedOfMe, Some(by)),
+        _ => return None,
+    };
+    let refusal = offer.declined.as_ref();
+    let responsibility = occurrence.entry.responsibility.as_ref();
+    let days = responsibility.map_or(USUAL_FOLLOW_UP_DAYS, |one| one.follow_up_days);
+    let (asked_at, due) = (offer.offered_at, occurrence.due);
+    let ends = OfferWait::find_end(asked_at, due, days, &local_time.time_zone);
+    Some(TaskOfferSummary {
+        offer_id: offer.offer_id.to_string(),
+        kind,
+        scope: offer.scope,
+        other_name: other.and_then(|member_id| names.find_other(member_id)),
+        note: shorten_note(&offer.note),
+        is_urgent: offer.is_urgent,
+        refusal: refusal.map(|refusal| shorten_note(&refusal.note)),
+        is_unanswered: is_open && ends <= local_time.now,
+    })
+}
+
+/// Everything the rules allow, so that the page offers nothing else.
+fn list_choices(occurrence: &TaskOccurrence, names: MemberNames<'_>) -> Vec<AssignmentChoice> {
+    let me = names.membership.me;
+    let others = names.list_others().map(|(member_id, _)| Some(member_id));
+    let targets: Vec<_> = iter::once(Some(me)).chain(others).chain([None]).collect();
+    let is_recurring = is_recurring(occurrence);
+    let mut choices = Vec::new();
+    for scope in [AssignmentScope::OnlyThisTime, AssignmentScope::FromNowOn] {
+        for &assignee in &targets {
+            let decide = |scope| {
+                let assignment = TaskAssignment {
+                    number: occurrence.number,
+                    assignee,
+                    scope,
+                    note: String::new(),
+                    is_urgent: false,
+                };
+                TaskOfferRules::decide(occurrence, &assignment, names.membership)
+            };
+            let step = decide(scope);
+            // For one that does not come back, both mean the same. For good is
+            // simpler, but not if somebody has to answer only then.
+            let is_for_good = scope == AssignmentScope::FromNowOn;
+            let is_same =
+                decide(AssignmentScope::OnlyThisTime) == decide(AssignmentScope::FromNowOn);
+            if !is_recurring && is_for_good != is_same {
+                continue;
+            }
+            let asked = match step {
+                None => continue,
+                Some(HandOverStep::AtOnce) => None,
+                Some(HandOverStep::NeedsAnswer { from, to }) => {
+                    from.filter(|_| to == me).or(Some(to))
+                }
+            };
+            choices.push(AssignmentChoice {
+                scope,
+                assignee: assignee.map(|member_id| member_id.to_string()),
+                assignee_name: assignee.and_then(|member_id| names.find_other(member_id)),
+                asked_name: asked.and_then(|member_id| names.find_other(member_id)),
+            });
+        }
+    }
+    choices
 }
 
 /// A week ends on Sunday.
@@ -172,10 +298,13 @@ mod tests {
 
     use jiff::civil::{date, time};
     use mentalibra_core::{
-        household::{DeviceId, TaskId, Timestamp},
+        household::{DeviceId, OfferId, TaskId, Timestamp},
+        membership::Membership,
+        responsibility::Refusal,
         task::{Completion, Recurrence, Rhythm, Task, TaskDue},
         task_draft::TaskEntry,
         task_occurrence::LocalDue,
+        task_offer::TaskOffer,
     };
 
     use super::*;
@@ -200,6 +329,8 @@ mod tests {
         TaskOccurrence {
             entry: TaskEntry {
                 task: Task {
+                    notes: String::new(),
+                    offers: Vec::new(),
                     task_id: TaskId::from_bytes([title.as_bytes()[0]; 16]),
                     title: title.into(),
                     assignee,
@@ -238,13 +369,35 @@ mod tests {
         }
     }
 
+    fn membership() -> Membership {
+        Membership {
+            me: ALEX,
+            member_ids: [ALEX, ROBIN].into(),
+            reachable_ids: [ALEX, ROBIN].into(),
+        }
+    }
+
+    /// The rows of the page, as Alex sees them.
+    fn show(
+        filter: TaskFilter,
+        tasks: Vec<TaskOccurrence>,
+        persons: &[PersonName],
+        local_time: &LocalTime,
+    ) -> Vec<TaskRow> {
+        let names = MemberNames {
+            persons,
+            membership: &membership(),
+        };
+        TaskOverview::build(filter, tasks, names, local_time)
+    }
+
     fn build(filter: TaskFilter, tasks: Vec<TaskOccurrence>, today: Date) -> Vec<TaskRow> {
         let local_time = LocalTime {
             now: Timestamp { unix_millis: 0 },
             today,
             time_zone: "UTC".into(),
         };
-        TaskOverview::build(filter, tasks, &persons(), &local_time)
+        show(filter, tasks, &persons(), &local_time)
     }
 
     /// Wednesday.
@@ -308,7 +461,7 @@ mod tests {
             completed_by,
         };
         let (last_day, day_before) = (date(2026, 11, 23), date(2026, 11, 22));
-        let recurring = TaskOccurrence {
+        let mut recurring = TaskOccurrence {
             number: 4,
             completions: vec![
                 done(1, day_before, 1, ALEX),
@@ -318,6 +471,11 @@ mod tests {
             can_reopen: true,
             ..due("a recurring", TODAY, Some(9))
         };
+        // About the next one.
+        recurring.entry.task.offers = vec![TaskOffer {
+            number: 4,
+            ..offer(ROBIN, None, ALEX)
+        }];
         let once = TaskOccurrence {
             is_done: true,
             completions: vec![Completion {
@@ -334,11 +492,13 @@ mod tests {
             today: TODAY,
             time_zone: "UTC".into(),
         };
-        let build = |filter| TaskOverview::build(filter, tasks.clone(), &persons(), &local_time);
+        let build = |filter| show(filter, tasks.clone(), &persons(), &local_time);
 
         let rows = build(TaskFilter::Done);
         // The time is the one of the next occurrence.
         assert!(rows.iter().all(|row| row.time.is_none()));
+        assert!(rows.iter().all(|row| row.offer.is_none()));
+        assert!(rows.iter().all(|row| row.choices.is_empty()));
         let rows: Vec<_> = rows
             .into_iter()
             .map(|row| (row.title, row.number, row.date, row.completion.unwrap()))
@@ -375,6 +535,7 @@ mod tests {
         let open = build(TaskFilter::All);
         assert_eq!(titles(&open), ["a recurring"]);
         assert_eq!((open[0].number, open[0].completion.as_ref()), (4, None));
+        assert!(open[0].offer.is_some() && !open[0].choices.is_empty());
         assert_eq!(build(TaskFilter::Mine), []);
         assert_eq!(build(TaskFilter::Private), []);
     }
@@ -430,10 +591,7 @@ mod tests {
             time_zone: "UTC".into(),
         };
         let tasks = vec![task("open", Visibility::Shared, None)];
-        assert_eq!(
-            TaskOverview::build(TaskFilter::Mine, tasks, &[], &local_time),
-            []
-        );
+        assert_eq!(show(TaskFilter::Mine, tasks, &[], &local_time), []);
     }
 
     #[test]
@@ -508,5 +666,181 @@ mod tests {
         assert_eq!(rows[2].assignee_name, None);
         let private = task("private", Visibility::Private, Some(ALEX));
         assert!(build(TaskFilter::All, vec![private], TODAY)[0].is_private);
+    }
+
+    /// Of the first occurrence of a task that Alex has.
+    fn offer(proposed_by: MemberId, from: Option<MemberId>, to: MemberId) -> TaskOffer {
+        TaskOffer {
+            offer_id: OfferId::from_bytes([9; 16]),
+            assignment_id: None,
+            number: 1,
+            scope: AssignmentScope::FromNowOn,
+            from,
+            to,
+            proposed_by,
+            note: "Please".into(),
+            is_urgent: true,
+            offered_at: Timestamp { unix_millis: 1 },
+            declined: None,
+        }
+    }
+
+    fn with_offer(owner: Option<MemberId>, offer: TaskOffer) -> TaskOccurrence {
+        let mut occurrence = task("boots", Visibility::Shared, owner);
+        occurrence.entry.task.offers = vec![offer];
+        occurrence
+    }
+
+    fn declined(offer: TaskOffer) -> TaskOffer {
+        let refusal = Refusal {
+            at: Timestamp { unix_millis: 2 },
+            note: "Next week".into(),
+        };
+        TaskOffer {
+            declined: Some(refusal),
+            ..offer
+        }
+    }
+
+    #[test]
+    fn after_some_days_it_says_that_nobody_answered() {
+        let is_unanswered = |offer, days: i64| {
+            let local_time = LocalTime {
+                now: Timestamp {
+                    unix_millis: 1 + days * 24 * 60 * 60_000,
+                },
+                today: TODAY,
+                time_zone: "UTC".into(),
+            };
+            let tasks = vec![with_offer(Some(ALEX), offer)];
+            let mut rows = show(TaskFilter::All, tasks, &persons(), &local_time);
+            rows.remove(0).offer.unwrap().is_unanswered
+        };
+        let gives = offer(ALEX, Some(ALEX), ROBIN);
+        assert!(!is_unanswered(gives.clone(), 2));
+        assert!(is_unanswered(gives.clone(), 3));
+        assert!(!is_unanswered(declined(gives), 3));
+    }
+
+    #[test]
+    fn an_offer_is_shown_to_both_sides() {
+        let show = |owner, offer| {
+            let occurrence = with_offer(owner, offer);
+            let offer = build(TaskFilter::All, vec![occurrence], TODAY)
+                .remove(0)
+                .offer;
+            offer.map(|offer| (offer.kind, offer.other_name, offer.refusal))
+        };
+        let shown = |kind, refusal: Option<&str>| {
+            Some((kind, Some("Robin".to_owned()), refusal.map(Into::into)))
+        };
+        let (alexs, robins) = (Some(ALEX), Some(ROBIN));
+        let gives = offer(ALEX, alexs, ROBIN);
+        let waiting = shown(OfferKind::WaitingForOther, None);
+        assert_eq!(show(alexs, gives.clone()), waiting);
+        let refused = shown(OfferKind::WaitingForOther, Some("Next week"));
+        assert_eq!(show(alexs, declined(gives.clone())), refused);
+        assert_eq!(show(robins, offer(ALEX, robins, ALEX)), waiting);
+        let gets = offer(ROBIN, robins, ALEX);
+        assert_eq!(
+            show(robins, gets.clone()),
+            shown(OfferKind::OfferedToMe, None)
+        );
+        assert_eq!(show(robins, declined(gets)), None);
+        let asks = offer(ROBIN, alexs, ROBIN);
+        assert_eq!(show(alexs, asks), shown(OfferKind::AskedOfMe, None));
+        // The task went elsewhere meanwhile.
+        assert_eq!(show(None, gives), None);
+
+        let row = with_offer(alexs, offer(ALEX, alexs, ROBIN));
+        let row = build(TaskFilter::All, vec![row], TODAY).remove(0);
+        let shown = row.offer.unwrap();
+        assert_eq!(shown.offer_id, OfferId::from_bytes([9; 16]).to_string());
+        assert_eq!((shown.note.as_str(), shown.is_urgent), ("Please", true));
+        assert_eq!(shown.scope, AssignmentScope::FromNowOn);
+    }
+
+    #[test]
+    fn only_offers_that_need_me_are_listed() {
+        let needs_me = |owner, offer| {
+            let local_time = LocalTime {
+                now: Timestamp { unix_millis: 0 },
+                today: TODAY,
+                time_zone: "UTC".into(),
+            };
+            let names = MemberNames {
+                persons: &persons(),
+                membership: &membership(),
+            };
+            let occurrences = [
+                with_offer(owner, offer),
+                task("without", Visibility::Shared, None),
+            ];
+            let rows = TaskOverview::list_offers(&occurrences, names, &local_time);
+            titles(&rows) == ["boots"]
+        };
+        let (alexs, robins) = (Some(ALEX), Some(ROBIN));
+        assert!(needs_me(robins, offer(ROBIN, robins, ALEX)));
+        assert!(needs_me(alexs, offer(ROBIN, alexs, ROBIN)));
+        assert!(!needs_me(alexs, offer(ALEX, alexs, ROBIN)));
+        assert!(needs_me(alexs, declined(offer(ALEX, alexs, ROBIN))));
+        assert!(!needs_me(robins, declined(offer(ROBIN, robins, ALEX))));
+    }
+
+    #[test]
+    fn the_page_offers_only_who_can_take_care() {
+        use AssignmentScope::{FromNowOn, OnlyThisTime};
+        let list = |occurrence: TaskOccurrence| {
+            let rows = build(TaskFilter::All, vec![occurrence], TODAY);
+            let choices = rows.into_iter().flat_map(|row| row.choices);
+            let choices = choices.map(|choice| {
+                let assignee = choice.assignee.map(|id| MemberId::parse(&id).unwrap());
+                let is_named = choice.assignee_name.is_some();
+                assert_eq!(is_named, assignee.is_some_and(|id| id != ALEX));
+                (choice.scope, assignee, choice.asked_name)
+            });
+            choices.collect::<Vec<_>>()
+        };
+        let recurring = |assignee| {
+            let mut occurrence = task("bins", Visibility::Shared, assignee);
+            occurrence.entry.task.due = Some(TaskDue {
+                number: 1,
+                date: TODAY,
+                rhythm_date: TODAY,
+                time: None,
+                recurrence: Some(Recurrence {
+                    start: TODAY,
+                    every: NonZeroU16::MIN,
+                    rhythm: Rhythm::Days,
+                }),
+            });
+            occurrence
+        };
+        let once = |assignee| task("boots", Visibility::Shared, assignee);
+        let (alex, robin) = (Some(ALEX), Some(ROBIN));
+        let asked = || Some("Robin".to_owned());
+
+        // Without a rhythm there is only one time.
+        let mine = [(FromNowOn, robin, asked()), (FromNowOn, None, None)];
+        assert_eq!(list(once(alex)), mine);
+        let open = [(FromNowOn, alex, None), (FromNowOn, robin, asked())];
+        assert_eq!(list(once(None)), open);
+        // Helping out needs no answer.
+        assert_eq!(list(once(robin)), [(OnlyThisTime, alex, None)]);
+        assert_eq!(
+            list(recurring(robin)),
+            [(OnlyThisTime, alex, None), (FromNowOn, alex, asked())]
+        );
+        assert_eq!(
+            list(recurring(alex)),
+            [
+                (OnlyThisTime, robin, asked()),
+                (OnlyThisTime, None, None),
+                (FromNowOn, robin, asked()),
+                (FromNowOn, None, None),
+            ]
+        );
+        let private = task("boots", Visibility::Private, alex);
+        assert_eq!(list(private), []);
     }
 }

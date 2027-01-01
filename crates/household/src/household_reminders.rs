@@ -4,6 +4,7 @@ use mentalibra_core::{
     device_log::{DeviceAccess, DeviceState},
     household::MemberId,
     local_time::LocalTime,
+    membership::Membership,
     reminder::{ReminderPreferences, ReminderSources, USUAL_PREFERENCES},
     reminder_document_mapper::ReminderDocumentMapper,
     reminder_rules::ReminderRules,
@@ -44,6 +45,14 @@ impl HouseholdReminders {
         state == Some(DeviceState::Removed)
     }
 
+    /// Who belongs to the household. `None` unless this device takes part.
+    pub fn find_membership(&self) -> Option<Membership> {
+        let device = self.find_this_device()?;
+        let access = self.session.read_known_devices().access;
+        let membership = HouseholdMembers::find_membership(&access, device.device_id);
+        membership.filter(|_| device.state == DeviceState::Active)
+    }
+
     fn find_this_device(&self) -> Option<DeviceAccess> {
         let device_id = self.session.read_syncable_household()?.keyring.device_id;
         let devices = self.session.read_known_devices().access.devices;
@@ -77,6 +86,8 @@ impl HouseholdReminders {
             occurrences: items.occurrences,
             entries: items.entries,
             routines: items.routines,
+            offers: items.offers,
+            follow_ups: items.follow_ups,
             preferences: choose_valid(preferences),
             device,
             reminding_feeds,

@@ -1,7 +1,10 @@
 //! Commands behind the task page. They only call the interactors.
 
 use mentalibra_household::{
-    dialog::{AssignmentInput, OccurrenceKey, TaskEditInput, TaskFilter, TaskInput, TasksSummary},
+    dialog::{
+        AssignTaskOutcome, AssignmentInput, OccurrenceKey, PostponeTaskOutcome, TaskEditInput,
+        TaskFilter, TaskInput, TaskOfferAnswerInput, TaskOfferKey, TasksSummary,
+    },
     household_tasks::{ChangeTaskOutcome, EditTaskOutcome},
     task_interactors::CreateTaskOutcome,
 };
@@ -78,9 +81,9 @@ pub fn assign_task(
     app: AppHandle,
     interactors: State<'_, SharedInteractors>,
     input: AssignmentInput,
-) -> Result<ChangeTaskOutcome, String> {
+) -> Result<AssignTaskOutcome, String> {
     interactors
-        .run(&app, |interactors| interactors.tasks.assign_task(&input))
+        .run(&app, |interactors| interactors.tasks.assign_task(input))
         .map_err(|error| error.to_string())
 }
 
@@ -92,5 +95,42 @@ pub fn edit_task(
 ) -> Result<EditTaskOutcome, String> {
     interactors
         .run(&app, |interactors| interactors.tasks.edit_task(input))
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(async)]
+pub fn answer_task_offer(
+    app: AppHandle,
+    interactors: State<'_, SharedInteractors>,
+    input: TaskOfferAnswerInput,
+) -> Result<ChangeTaskOutcome, String> {
+    interactors
+        .run(&app, |interactors| {
+            interactors.tasks.answer_task_offer(&input)
+        })
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(async)]
+pub fn postpone_task(
+    app: AppHandle,
+    interactors: State<'_, SharedInteractors>,
+    key: OccurrenceKey,
+) -> Result<PostponeTaskOutcome, String> {
+    interactors
+        .run(&app, |interactors| interactors.tasks.postpone_task(&key))
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(async)]
+pub fn withdraw_task_offer(
+    app: AppHandle,
+    interactors: State<'_, SharedInteractors>,
+    key: TaskOfferKey,
+) -> Result<ChangeTaskOutcome, String> {
+    interactors
+        .run(&app, |interactors| {
+            interactors.tasks.withdraw_task_offer(&key)
+        })
         .map_err(|error| error.to_string())
 }

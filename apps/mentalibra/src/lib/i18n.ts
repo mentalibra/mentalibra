@@ -441,6 +441,14 @@ export const messages = {
     taskTitleTooLong: "Please use at most 200 characters.",
     taskDate: "Date (optional)",
     taskTime: "Time (optional)",
+    taskNotes: "Notes",
+    taskNotesField: "What is known already? Links work too. (optional)",
+    taskNotesTooLong: "Please use at most 4,000 characters for the notes.",
+    taskCannotAsk:
+      "This cannot be done right now. Either somebody else takes care of it, or nobody can be asked on a device.",
+    linkLeadsTo: "This link leads to",
+    openInBrowser: "Open in the browser",
+    linkNotOpened: "The link could not be opened.",
     taskAssignee: "Who takes care of it?",
     nobodyYet: "Still open who",
     assignTask: "Change who takes care of “{title}”",
@@ -718,7 +726,37 @@ export const messages = {
     askedOfMe: "{name} would like to take this over from you: {parts}",
     offerWaiting:
       "You have asked {name}: {parts}. Until there is an answer, everything stays as it is.",
+    taskOfferedToMe: "{name} asks whether you would do this.",
+    taskAskedOfMe: "{name} would like to do this for you.",
+    taskOfferWaiting:
+      "You have asked {name}. Until there is an answer, everything stays as it is.",
+    taskOfferDeclined: "{name} would rather not right now.",
+    offerUrgent: "It cannot wait",
+    offerUrgentHint:
+      "Then the question arrives as soon as the phone can be reached, but never in the quiet hours. Otherwise it waits for the next morning overview.",
     offerPending: "{name} was asked",
+    offerPendingLong: "{name} was asked, no answer yet",
+    offerUnanswered:
+      "You have asked {name}: {parts}. No answer yet, so everything stays as it is.",
+    taskOfferUnanswered:
+      "You have asked {name}. No answer yet, so everything stays as it is.",
+    openSince: "Open since {day}",
+    followUpQuestion: "Should somebody take this off you?",
+    followUpAsk: "Yes, ask somebody",
+    followUpLater: "Later",
+    followUpDone: "It is done",
+    followUpDays: "After how many days should we ask how it is going?",
+    followUpDaysHint:
+      "Only whoever does it is asked, and the others do not hear of it.",
+    followUpDaysOutOfRange: "Please enter 1 to 30 days.",
+    reliefQuestion: "Who may be asked if you do not get round to it?",
+    reliefNobody: "Nobody",
+    reliefHint:
+      "Only you see this. If a task has waited for long and you did not react, Mentalibra asks in your name whether this person takes it on this time.",
+    reliefNotAllowed:
+      "This has changed in the meantime. You see how it is now.",
+    privateNotAvailable:
+      "This device cannot keep that yet. Please open the private area with your PIN once, then try again.",
     offerDeclined: "{name} would rather not right now: {parts}",
     offerAccept: "I’ll do it",
     offerAgree: "Yes, gladly",
@@ -1628,6 +1666,14 @@ export const messages = {
     taskTitleTooLong: "Bitte höchstens 200 Zeichen verwenden.",
     taskDate: "Datum (freiwillig)",
     taskTime: "Uhrzeit (freiwillig)",
+    taskNotes: "Notizen",
+    taskNotesField: "Was ist schon bekannt? Auch Links. (freiwillig)",
+    taskNotesTooLong: "Bitte höchstens 4000 Zeichen für die Notizen verwenden.",
+    taskCannotAsk:
+      "Das geht gerade nicht. Entweder kümmert sich jemand anderes darum, oder es gibt kein Gerät, auf dem die Frage ankommt.",
+    linkLeadsTo: "Dieser Link führt zu",
+    openInBrowser: "Im Browser öffnen",
+    linkNotOpened: "Der Link konnte nicht geöffnet werden.",
     taskAssignee: "Wer kümmert sich?",
     nobodyYet: "Noch offen, wer",
     assignTask: "Ändern, wer sich um „{title}“ kümmert",
@@ -1910,7 +1956,37 @@ export const messages = {
     askedOfMe: "{name} möchte das von dir übernehmen: {parts}",
     offerWaiting:
       "Du hast {name} gefragt: {parts}. Bis zur Antwort bleibt alles, wie es ist.",
+    taskOfferedToMe: "{name} fragt, ob du das machst.",
+    taskAskedOfMe: "{name} möchte dir das abnehmen.",
+    taskOfferWaiting:
+      "Du hast {name} gefragt. Bis zur Antwort bleibt alles, wie es ist.",
+    taskOfferDeclined: "{name} sagt gerade nein.",
+    offerUrgent: "Es eilt",
+    offerUrgentHint:
+      "Dann kommt die Frage an, sobald das Handy erreichbar ist, aber nie in der Ruhezeit. Sonst wartet sie auf die nächste Morgenübersicht.",
     offerPending: "{name} ist gefragt",
+    offerPendingLong: "{name} ist gefragt, noch keine Antwort",
+    offerUnanswered:
+      "Du hast {name} gefragt: {parts}. Noch keine Antwort, deshalb bleibt alles, wie es ist.",
+    taskOfferUnanswered:
+      "Du hast {name} gefragt. Noch keine Antwort, deshalb bleibt alles, wie es ist.",
+    openSince: "Offen seit {day}",
+    followUpQuestion: "Soll dich dabei jemand entlasten?",
+    followUpAsk: "Ja, jemanden bitten",
+    followUpLater: "Später",
+    followUpDone: "Hat sich erledigt",
+    followUpDays: "Nach wie vielen Tagen sollen wir nachfragen?",
+    followUpDaysHint:
+      "Gefragt wird nur, wer es erledigt. Die anderen erfahren nichts davon.",
+    followUpDaysOutOfRange: "Bitte gib 1 bis 30 Tage ein.",
+    reliefQuestion: "Wer darf gefragt werden, wenn du nicht dazu kommst?",
+    reliefNobody: "Niemand",
+    reliefHint:
+      "Das siehst nur du. Liegt eine Aufgabe lange und du reagierst nicht, fragt Mentalibra diese Person in deinem Namen, ob sie dieses Mal übernimmt.",
+    reliefNotAllowed:
+      "Hier hat sich inzwischen etwas geändert. Du siehst jetzt den neuen Stand.",
+    privateNotAvailable:
+      "Dieses Gerät kann sich das noch nicht merken. Öffne bitte einmal den privaten Bereich mit deiner PIN und versuche es dann noch einmal.",
     offerDeclined: "{name} sagt gerade nein: {parts}",
     offerAccept: "Mache ich",
     offerAgree: "Ja, gern",

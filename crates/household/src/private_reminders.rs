@@ -1,15 +1,16 @@
-//! What reminders know about private entries while their area is closed.
+//! What only this device knows about what it reminds of.
 
 use std::collections::BTreeSet;
 
 use mentalibra_core::{
     household::FeedId, local_time::LocalTime, private_times::PrivateTimes,
-    reminder::DeviceReminders, scheduled_items::ScheduledItems,
+    reminder::DeviceReminders, reminder_history::ReminderHistory, scheduled_items::ScheduledItems,
 };
 use mentalibra_store::{reminder_store::ReminderStore, save_error::SaveError};
 use tracing::warn;
 
-/// Keeps the times of private entries, as of the last time the area was open.
+/// Keeps the times of private entries, as of the last time the area was open,
+/// and when each offer got here.
 #[derive(Debug, Clone)]
 pub struct PrivateReminders {
     store: ReminderStore,
@@ -27,17 +28,22 @@ impl PrivateReminders {
         reminding_feeds: &BTreeSet<FeedId>,
         local_time: &LocalTime,
     ) -> Result<DeviceReminders, SaveError> {
-        let mut device = self.store.load(local_time.now)?;
-        if let Some(private_times) = PrivateTimes::list(items, reminding_feeds, local_time) {
-            device.private_times.clone_from(&private_times);
-            let saved = self.store.change(local_time.now, |device| DeviceReminders {
-                private_times,
-                ..device
-            });
-            if let Err(error) = saved {
-                warn!("the times of private entries are not saved: {error}");
+        let now = local_time.now;
+        let before = self.store.load(now)?;
+        let private_times = PrivateTimes::list(items, reminding_feeds, local_time);
+        let update = |device: DeviceReminders| {
+            let device = ReminderHistory::see_offers(device, &items.offers, now);
+            match private_times.clone() {
+                Some(private_times) => DeviceReminders {
+                    private_times,
+                    ..device
+                },
+                None => device,
             }
+        };
+        if let Err(error) = self.store.change(now, update) {
+            warn!("what this device knows is not saved: {error}");
         }
-        Ok(device)
+        Ok(update(before))
     }
 }
