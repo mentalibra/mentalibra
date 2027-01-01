@@ -1,12 +1,17 @@
 //! What the task page shows.
 
-use std::{cmp::Reverse, collections::BTreeMap, iter};
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, BTreeSet},
+    iter,
+};
 
 use jiff::{
     ToSpan,
     civil::{Date, Weekday},
 };
 use mentalibra_core::{
+    completion_rules::CompletionRules,
     hand_over::HandOverStep,
     household::MemberId,
     local_time::LocalTime,
@@ -101,7 +106,8 @@ impl<'a> From<MemberNames<'a>> for Names<'a> {
     }
 }
 
-/// One row for each occurrence that was done in the last days.
+/// One row for each occurrence that was done in the last days. As long as
+/// answers differ, nobody knows yet what was done.
 fn list_done(
     occurrences: &[TaskOccurrence],
     names: &Names<'_>,
@@ -112,8 +118,12 @@ fn list_done(
         .iter()
         .flat_map(|occurrence| {
             let last = occurrence.completions.last().map(|last| last.number);
+            let all = &occurrence.entry.task.completions;
+            let disputed = CompletionRules::list_disputed(all).into_iter();
+            let disputed: BTreeSet<u32> = disputed.map(|same| same[0].number).collect();
             let completions = occurrence.completions.iter();
-            completions.map(move |done| (occurrence, done, last == Some(done.number)))
+            let settled = completions.filter(move |done| !disputed.contains(&done.number));
+            settled.map(move |done| (occurrence, done, last == Some(done.number)))
         })
         .filter(|(occurrence, done, is_last)| {
             // A date far ahead, from a wrong clock for example, moves the
@@ -325,12 +335,13 @@ fn choose_group(date: Option<Date>, today: Date) -> TaskGroup {
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::BTreeSet, num::NonZeroU16};
+    use std::num::NonZeroU16;
 
     use jiff::civil::{date, time};
     use mentalibra_core::{
         household::{DeviceId, OfferId, TaskId, Timestamp},
         membership::Membership,
+        question::Answer,
         responsibility::Refusal,
         task::{Completion, Recurrence, Rhythm, Task, TaskDue},
         task_draft::TaskEntry,
@@ -486,6 +497,39 @@ mod tests {
         for filter in [TaskFilter::Mine, TaskFilter::All, TaskFilter::Private] {
             assert_eq!(titles(&build(filter, tasks(), TODAY)), ["c there"]);
         }
+    }
+
+    #[test]
+    fn what_is_still_disputed_is_not_done() {
+        let said = |number, device, answer| Completion {
+            answer: Some(answer),
+            next_steps: Vec::new(),
+            number,
+            device_id: DeviceId::from_bytes([device; 16]),
+            due: None,
+            at: Timestamp { unix_millis: 1 },
+            on: TODAY,
+            completed_by: ALEX,
+        };
+        let mut task = due("a question", TODAY, None);
+        task.entry.task.completions = vec![
+            said(1, 1, Answer::Yes),
+            said(1, 2, Answer::No),
+            said(2, 1, Answer::No),
+            said(3, 1, Answer::Yes),
+            said(3, 2, Answer::No),
+        ];
+        let completions = task.entry.task.completions.iter().cloned();
+        task.completions = completions
+            .filter(|it| it.device_id == DeviceId::from_bytes([1; 16]))
+            .collect();
+        task.can_reopen = true;
+        let rows = build(TaskFilter::Done, vec![task], TODAY);
+        let rows: Vec<_> = rows
+            .into_iter()
+            .map(|row| (row.number, row.completion.unwrap().can_reopen))
+            .collect();
+        assert_eq!(rows, [(2, false)]);
     }
 
     #[test]
