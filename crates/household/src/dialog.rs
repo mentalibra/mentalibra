@@ -1,5 +1,7 @@
 //! Data the pages show: plain data without behaviour.
 
+use std::num::NonZeroU16;
+
 use jiff::civil::{Date, Time};
 use mentalibra_core::{
     event::{BusyLabel, BusyReason, EventTime},
@@ -12,6 +14,7 @@ use mentalibra_core::{
     responsibility_draft::ResponsibilityProblem,
     routine_draft::RoutineProblem,
     run::{RunState, RunStepState},
+    size::{SizeKind, SizeProblem},
     task_draft::AssignmentScope,
     visibility::Visibility,
 };
@@ -79,6 +82,123 @@ pub struct TaskInput {
     pub notes: String,
     pub person_ids: Vec<String>,
     pub due: Option<DueInput>,
+    /// Then it is answered instead of done.
+    pub question: Option<QuestionInput>,
+    /// What follows whenever it is done.
+    pub next_steps: Vec<NextStepInput>,
+}
+
+/// What a task asks, on the way to the form and back. The text is the title of
+/// the task.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value")]
+pub enum QuestionInput {
+    YesNo {
+        on_yes: Vec<NextStepInput>,
+        on_no: Vec<NextStepInput>,
+    },
+    /// Whether a size still fits.
+    Size {
+        /// Hexadecimal.
+        person_id: String,
+        size: SizeKind,
+        on_new: Vec<NextStepInput>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value")]
+pub enum AnswerValue {
+    Yes,
+    No,
+    SizeFits,
+    NewSize(String),
+}
+
+/// An answer, and the question as the page showed it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct AnswerInput {
+    pub key: OccurrenceKey,
+    pub shown: QuestionInput,
+    pub answer: AnswerValue,
+}
+
+/// Which of several answers is right. The number of the key is that of the
+/// dispute.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct AnswerChoiceInput {
+    pub key: OccurrenceKey,
+    /// Hexadecimal. The one that gave the right answer.
+    pub device_id: String,
+    /// All that the page showed.
+    pub shown: Vec<ShownAnswer>,
+}
+
+/// One answer as the page showed it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ShownAnswer {
+    /// Hexadecimal.
+    pub device_id: String,
+    pub answered_at: String,
+}
+
+/// How answering a question ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", content = "value")]
+pub enum AnswerTaskOutcome {
+    Saved,
+    Invalid(SizeProblem),
+    /// Something else is asked by now, or there is another answer. The page
+    /// shows it anew.
+    OutOfDate,
+    Missing,
+}
+
+/// Different answers to the same question. Until somebody has chosen, nothing
+/// follows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AnswerDispute {
+    /// Which occurrence it is about.
+    pub number: u32,
+    pub answers: Vec<GivenAnswer>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct GivenAnswer {
+    /// Hexadecimal.
+    pub device_id: String,
+    /// In milliseconds. As a text, because a wrong clock may give a number that
+    /// is too large for the page.
+    pub answered_at: String,
+    /// Missing if the person does not belong to the household any more.
+    pub answered_by: Option<String>,
+    pub answer: AnswerValue,
+    /// Of the tasks that would follow.
+    pub next_titles: Vec<String>,
+}
+
+/// One consequence of doing a task, on the way to the form and back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value")]
+pub enum NextStepInput {
+    CreateTask(NextTaskInput),
+    /// This task does not come back any more.
+    EndSeries,
+    /// Neither do the others that began together with it.
+    EndGroup,
+}
+
+/// Another task, counted from the day this one is done.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NextTaskInput {
+    /// Hexadecimal. Missing if the step is new.
+    pub step_id: Option<String>,
+    pub title: String,
+    pub after_days: u16,
+    pub repeat_every_days: Option<NonZeroU16>,
+    pub ends_after_days: Option<u16>,
+    pub question: Option<QuestionInput>,
+    pub next_steps: Vec<NextStepInput>,
 }
 
 /// One occurrence of a task as the page shows it. The page hands it back, so
@@ -248,6 +368,8 @@ pub struct TaskRow {
     /// Somebody other than usual takes care of it, only this time.
     pub is_substituted: bool,
     pub is_recurring: bool,
+    /// Then it stays where the task before is: private or shared.
+    pub follows_task: bool,
     /// Missing while nobody of the household takes care of it.
     pub assignee_name: Option<String>,
     /// What the form begins with to edit the task.
@@ -256,6 +378,12 @@ pub struct TaskRow {
     pub person_names: Vec<String>,
     /// Another app wrote a due date that this one cannot read.
     pub has_unreadable_due: bool,
+    /// Another app wrote a question that this one cannot read. Then the task
+    /// cannot be done here.
+    pub has_unreadable_question: bool,
+    /// The size known by now, if the task asks for one.
+    pub latest_size: Option<String>,
+    pub dispute: Option<AnswerDispute>,
     /// The list it comes from, if that is still there.
     pub list: Option<ListLink>,
     /// Only for what was done.
@@ -272,6 +400,8 @@ pub struct CompletionSummary {
     pub on: Date,
     /// Missing if the person does not belong to the household any more.
     pub completed_by: Option<String>,
+    /// Only if it was a question.
+    pub answer: Option<AnswerValue>,
     pub can_reopen: bool,
 }
 
@@ -1348,4 +1478,62 @@ pub struct OfferAnswerInput {
     pub is_accepted: bool,
     /// Only for whoever would rather not.
     pub note: String,
+}
+
+/// A size as it was typed.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct SizeInput {
+    /// Hexadecimal.
+    pub person_id: String,
+    pub kind: SizeKind,
+    pub value: String,
+    pub measured_on: Date,
+}
+
+/// How saving a size ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", content = "value")]
+pub enum SaveSizeOutcome {
+    Saved,
+    Invalid(SizeProblem),
+}
+
+/// How removing a size ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum RemoveSizeOutcome {
+    Saved,
+    Missing,
+}
+
+/// One size as the page shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SizeRow {
+    /// Hexadecimal.
+    pub size_id: String,
+    pub kind: SizeKind,
+    pub value: String,
+    pub measured_on: Date,
+    /// Then it goes with the answer and cannot be removed on its own.
+    pub is_from_answer: bool,
+    /// The one to buy.
+    pub is_latest: bool,
+}
+
+/// The sizes of one person.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PersonSizes {
+    /// Hexadecimal.
+    pub person_id: String,
+    pub name: String,
+    pub rows: Vec<SizeRow>,
+}
+
+/// What the page of the sizes shows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SizesSummary {
+    pub today: Date,
+    /// Only persons with a size.
+    pub sizes: Vec<PersonSizes>,
+    /// Everybody who can get one.
+    pub persons: Vec<PersonName>,
 }

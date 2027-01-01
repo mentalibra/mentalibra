@@ -4,9 +4,13 @@ use automerge::{AutoCommit, ObjId, ROOT, ReadDoc};
 
 use crate::{
     area_schema as schema,
+    completion_codec::CompletionCodec,
     document_fields::{child, delete, new_map, put, scalar, text, values},
     follow_up_document_mapper::FollowUpDocumentMapper,
     household::{AreaDocument, Member, MemberId},
+    next_step_codec::NextStepCodec,
+    next_task_codec::NextTaskCodec,
+    question_codec::QuestionCodec,
     responsibility_codec::ResponsibilityCodec,
     task_assignment_codec::TaskAssignmentCodec,
     task_offer_codec::TaskOfferCodec,
@@ -92,8 +96,12 @@ impl Renaming<'_> {
             if let Some(entry) = key.strip_suffix(&person) {
                 self.replace_key(&ROOT, &format!("{entry}:{}", schema::PERSON));
             }
+        } else if key.starts_with(schema::NEXT_TASK) {
+            self.replace_in_next_task(key);
         } else if key.starts_with(schema::TASK) {
             self.replace_in_task(key);
+        } else if key.starts_with(schema::SIZE) {
+            self.replace_in_child(&ROOT, key, schema::MEMBER_ID);
         } else if key.starts_with(schema::ROUTINE) {
             self.replace_in_routine(key);
         } else if key.starts_with(schema::RESPONSIBILITY) {
@@ -125,13 +133,61 @@ impl Renaming<'_> {
         self.replace_texts(&task, schema::OFFER, |text| {
             TaskOfferCodec::replace_member(text, former, new)
         });
+        self.replace_questions(&task);
         if let Some(persons) = child(self.document, &task, schema::PERSONS) {
             self.replace_key(&persons, "");
         }
         if let Some(completions) = child(self.document, &task, schema::COMPLETIONS) {
             for completion in self.keys(&completions) {
                 self.replace_in_child(&completions, &completion, schema::BY);
+                if let Some(completion) = child(self.document, &completions, &completion) {
+                    self.replace_questions(&completion);
+                    self.replace_texts(&completion, schema::ANSWER, |text| {
+                        QuestionCodec::replace_answer_member(text, former, new)
+                    });
+                }
             }
+        }
+    }
+
+    /// Whoever is asked about, now or in something that follows.
+    fn replace_questions(&mut self, map: &ObjId) {
+        let (former, new) = (self.former, self.new);
+        self.replace_texts(map, schema::QUESTION, |text| {
+            QuestionCodec::replace_member(text, former, new)
+        });
+        self.replace_texts(map, schema::NEXT_STEPS, |text| {
+            NextStepCodec::replace_member(text, former, new)
+        });
+    }
+
+    /// Each part is a text of its own at the root.
+    fn replace_in_next_task(&mut self, key: &str) {
+        let (former, new) = (self.former, self.new);
+        let field = key.strip_prefix(schema::NEXT_TASK);
+        let Some((_, field)) = field.and_then(|key| key.split_once(':')) else {
+            return;
+        };
+        if let Some(completion_key) = field.strip_prefix(schema::COMPLETION) {
+            self.replace_texts(&ROOT, key, |text| {
+                CompletionCodec::replace_member(completion_key, text, former, new)
+            });
+        } else if field == schema::OFFER {
+            self.replace_texts(&ROOT, key, |text| {
+                TaskOfferCodec::replace_member(text, former, new)
+            });
+        } else if field == schema::QUESTION {
+            self.replace_texts(&ROOT, key, |text| {
+                QuestionCodec::replace_member(text, former, new)
+            });
+        } else if field == schema::NEXT_STEPS {
+            self.replace_texts(&ROOT, key, |text| {
+                NextStepCodec::replace_member(text, former, new)
+            });
+        } else if [schema::PERSONS, schema::ASSIGNMENT, schema::DETACHED].contains(&field) {
+            self.replace_texts(&ROOT, key, |text| {
+                NextTaskCodec::replace_member(text, former, new)
+            });
         }
     }
 
@@ -236,13 +292,16 @@ mod tests {
         feed::{Feed, test_data::feed},
         feed_document_mapper::FeedDocumentMapper,
         follow_up::ReliefAgreement,
-        household::{AreaId, AssignmentId, BusyId, DoingId, ResponsibilityId, Timestamp},
+        household::{AreaId, AssignmentId, BusyId, DoingId, ResponsibilityId, TaskId, Timestamp},
         household_document_mapper::{HouseholdDocumentMapper, test_data as households},
         list::{ItemDone, ListItem},
         list_document_mapper::ListDocumentMapper,
         list_draft::test_data as lists,
+        next_step::{NextStep, TaskTemplate, test_data::template},
+        next_task_document_mapper::NextTaskDocumentMapper,
         person::CaredForPerson,
         person_document_mapper::PersonDocumentMapper,
+        question::{Answer, Question},
         reminder::{ReminderPreferences, USUAL_PREFERENCES},
         reminder_document_mapper::ReminderDocumentMapper,
         responsibility::{
@@ -255,6 +314,8 @@ mod tests {
             test_data::{evening, step},
         },
         routine_document_mapper::RoutineDocumentMapper,
+        size::{SizeEntry, SizeKind, test_data as sizes},
+        size_document_mapper::SizeDocumentMapper,
         task::{Substitute, Task, test_data::completion},
         task_document_mapper::TaskDocumentMapper,
         task_draft::test_data::task_entry,
@@ -329,6 +390,69 @@ mod tests {
         }
     }
 
+    /// Something follows from it, and that was changed and done, too. It is
+    /// there on its own as well, as if the first one had moved away.
+    fn done_with_next(area: AreaDocument, by: MemberId) -> AreaDocument {
+        let first = Task {
+            task_id: TaskId::from_bytes([22; 16]),
+            offers: Vec::new(),
+            ..answered(by)
+        };
+        let area = TaskDocumentMapper::write(area, &first);
+        let next = tasks_after(&area, "Buy shoes in 31");
+        let changed = Task {
+            task_id: next.task_id,
+            person_ids: BTreeSet::from([by]),
+            origin: next.origin,
+            ..answered(by)
+        };
+        let area = TaskDocumentMapper::write(area, &changed);
+        NextTaskDocumentMapper::detach(area, first.task_id)
+    }
+
+    /// Asks about the size of somebody, now and later, and was answered.
+    fn answered(by: MemberId) -> Task {
+        let ask = |on_new| Question::Size {
+            person_id: by,
+            kind: SizeKind::Shoes,
+            on_new,
+        };
+        let buy = |number, question| {
+            NextStep::CreateTask(TaskTemplate {
+                question,
+                ..template(number, "Buy shoes in {value}", 3)
+            })
+        };
+        let steps = vec![buy(1, Some(ask(Vec::new()))), buy(2, None)];
+        Task {
+            question: Some(ask(steps.clone())),
+            next_steps: steps.clone(),
+            completions: vec![crate::task::Completion {
+                answer: Some(Answer::NewSize {
+                    person_id: by,
+                    kind: SizeKind::Shoes,
+                    value: "31".into(),
+                }),
+                next_steps: steps,
+                ..task(by).completions.remove(0)
+            }],
+            ..task(by)
+        }
+    }
+
+    fn tasks_after(area: &AreaDocument, title: &str) -> Task {
+        let entries = TaskDocumentMapper::list(area, Visibility::Shared);
+        let mut tasks = entries.into_iter().map(|entry| entry.task);
+        tasks.find(|task| task.title == title).unwrap()
+    }
+
+    fn size(by: MemberId) -> SizeEntry {
+        SizeEntry {
+            person_id: by,
+            ..sizes::entry(1)
+        }
+    }
+
     fn routine(by: MemberId) -> Routine {
         Routine {
             member_ids: BTreeSet::from([by, PARTNER]),
@@ -389,6 +513,8 @@ mod tests {
         let area = FeedDocumentMapper::write(area, &calendar(by));
         let area = RoutineDocumentMapper::write(area, &routine(by));
         let area = ResponsibilityDocumentMapper::write(area, &responsibility(by));
+        let area = SizeDocumentMapper::write(area, &size(by));
+        let area = done_with_next(area, by);
         let area = BusyBlockDocumentMapper::write(area, &block(31, by));
         BusyBlockDocumentMapper::write(area, &block(32, PARTNER))
     }
@@ -449,6 +575,7 @@ mod tests {
             ResponsibilityDocumentMapper::list(&area),
             [responsibility(NEW)]
         );
+        assert_eq!(SizeDocumentMapper::list(&area), [size(NEW)]);
         assert_eq!(
             BusyBlockDocumentMapper::list(&area),
             [block(31, NEW), block(32, PARTNER)]
@@ -466,9 +593,29 @@ mod tests {
         let former = former().to_string();
         assert!(content(&area).matches(&former).count() > 9);
         area = replaced(area);
-        // Two titles and two notes.
-        assert_eq!(content(&area).matches(&former).count(), 4);
+        // Four titles and three notes.
+        assert_eq!(content(&area).matches(&former).count(), 7);
         assert!(content(&area).contains(&format!("Remember {former}")));
+    }
+
+    #[test]
+    fn what_follows_from_a_task_goes_to_the_new_member_too() {
+        let start = || households::founding_documents().remove(0);
+        let list = |area: &AreaDocument| TaskDocumentMapper::list(area, Visibility::Shared);
+        let area = replaced(done_with_next(start(), former()));
+        let expected = done_with_next(start(), NEW);
+        // What was done brings two more, twice.
+        assert_eq!(list(&area).len(), 5);
+        assert_eq!(list(&area), list(&expected));
+        // Even without the task before.
+        let without_first = |mut area: AreaDocument| {
+            let first = schema::task_key(TaskId::from_bytes([22; 16]));
+            delete(&mut area.document, &ROOT, &first);
+            list(&area)
+        };
+        let next = without_first(area);
+        assert_eq!(next.len(), 4);
+        assert_eq!(next, without_first(expected));
     }
 
     #[test]

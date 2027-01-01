@@ -71,7 +71,11 @@ impl TaskFactory {
                 notes: draft.notes,
                 person_ids: draft.person_ids.into_iter().collect(),
                 due,
+                last_date: None,
                 completions: Vec::new(),
+                question: draft.question,
+                next_steps: draft.next_steps,
+                origin: None,
                 created_at: local_time.now,
                 trashed_at: None,
                 substitute: None,
@@ -81,7 +85,9 @@ impl TaskFactory {
             },
             visibility: draft.visibility,
             has_unreadable_due: false,
+            has_unreadable_question: false,
             responsibility: None,
+            is_ended: false,
         })
     }
 }
@@ -105,6 +111,8 @@ mod tests {
 
     fn draft(visibility: Visibility, assignee: Option<MemberId>) -> TaskDraft {
         TaskDraft {
+            question: None,
+            next_steps: Vec::new(),
             notes: "Size 31".into(),
             title: "Buy shoes".into(),
             visibility,
@@ -146,7 +154,13 @@ mod tests {
             assert_eq!(
                 create(draft(Visibility::Shared, assignee)),
                 TaskEntry {
+                    has_unreadable_question: false,
+                    is_ended: false,
                     task: Task {
+                        question: None,
+                        last_date: None,
+                        next_steps: Vec::new(),
+                        origin: None,
                         notes: "Size 31".into(),
                         offers: Vec::new(),
                         task_id: TASK,

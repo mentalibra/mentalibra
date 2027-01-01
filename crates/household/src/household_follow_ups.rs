@@ -217,6 +217,8 @@ mod tests {
     fn add_task(home: &TestHome, responsibility_id: &str, title: &str, days: i64) {
         let today = ClockProvider::read_local_time().today;
         let input = TaskInput {
+            question: None,
+            next_steps: Vec::new(),
             title: title.into(),
             notes: String::new(),
             visibility: Visibility::Shared,

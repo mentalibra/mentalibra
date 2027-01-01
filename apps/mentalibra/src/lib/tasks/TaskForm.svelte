@@ -14,7 +14,10 @@
   } from "#lib/responsibilities/responsibilities.ts";
   import AssigneeSelect from "./AssigneeSelect.svelte";
   import { firstDate, isPossibleEvery, rhythmText } from "./rhythm.ts";
+  import { adSteps, toAfter, toAfterFields } from "./nextSteps.ts";
+  import AfterDoneFields from "./AfterDoneFields.svelte";
   import RhythmFields from "./RhythmFields.svelte";
+  import SeasonFields from "./SeasonFields.svelte";
   import {
     createTask,
     editTask,
@@ -58,6 +61,12 @@
     NoWeekday: "taskNoWeekday",
     EveryOutOfRange: "taskEveryOutOfRange",
     DateOutOfRange: "taskDateOutOfRange",
+    TooManySteps: "taskTooManySteps",
+    StepTitleUnusable: "taskStepTitleUnusable",
+    StepDaysOutOfRange: "taskStepDaysOutOfRange",
+    SizeLabelUnusable: "sizeLabelMissing",
+    SizeQuestionPrivate: "taskSizeQuestionPrivate",
+    FollowsAnother: "taskFollowsAnother",
   };
   // The form keeps what it began with, whatever a sync brings meanwhile.
   // svelte-ignore state_referenced_locally
@@ -69,6 +78,7 @@
   let date = $state(before.due?.date ?? "");
   let time = $state(fieldTime(before.due?.time));
   let rhythm = $state(before.due?.rhythm ?? null);
+  let isForSeason = $state(false);
   /** Empty if it belongs to none. */
   let responsibilityId = $state(before.responsibility_id ?? "");
   /** What was chosen before the last change. */
@@ -76,6 +86,10 @@
   let responsibilities = $state.raw<ResponsibilityRow[]>([]);
   let assignee = $state(before.assignee ?? "");
   let personIds = $state(before.person_ids);
+  let nextSteps = $state(toAfterFields(before.question, before.next_steps));
+  let isPlanning = $state(
+    before.question !== null || before.next_steps.length > 0,
+  );
   let isPrivate = $state(before.visibility === "Private");
   let problem = $state<TaskProblem | null>(null);
   let failure = $state<
@@ -119,6 +133,7 @@
           rhythm: typedRhythm,
         }
       : null,
+    ...toAfter(nextSteps),
   });
   const followed = $derived(
     responsibilities.find((row) => row.responsibility_id === responsibilityId),
@@ -171,6 +186,17 @@
   function keepAssignee() {
     if (!responsibilityId) assignee = findDoer(formerId) ?? "";
     formerId = responsibilityId;
+  }
+
+  /** A season comes every year, unless it was already said how often. */
+  function planForSeason(suggested: string) {
+    date = suggested;
+    rhythm ??= { every: 1, unit: "Years", weekdays: [] };
+  }
+
+  function planAd() {
+    title ||= t(locale, "nextAdTitle");
+    nextSteps.done = adSteps(locale);
   }
 
   async function save() {
@@ -243,13 +269,20 @@
       <Field label={t(locale, "taskTime")} bind:value={time} type="time" />
     {/if}
   </div>
+  {#if isForSeason}
+    <SeasonFields onsuggest={planForSeason} />
+  {:else}
+    <button type="button" class="quiet" onclick={() => (isForSeason = true)}>
+      {t(locale, "seasonOpen")}
+    </button>
+  {/if}
   {#if date}
     <RhythmFields {date} bind:value={rhythm} />
     {#if rhythmHint}
       <p class="hint">{rhythmHint}</p>
     {/if}
   {/if}
-  {#if !create}
+  {#if !create && !edited?.follows_task}
     <label class="choice">
       <input type="checkbox" bind:checked={isPrivate} />
       <span>
@@ -292,6 +325,27 @@
         {t(locale, "handOverAsksFirst").replace("{name}", () => asked.name)}
       </p>
     {/if}
+  {/if}
+  {#if isPlanning}
+    <fieldset>
+      <legend>{t(locale, "nextTitle")}</legend>
+      <p class="hint">{t(locale, "nextHint")}</p>
+      {#if !nextSteps.asks && nextSteps.done.tasks.length === 0}
+        <button type="button" class="quiet" onclick={planAd}>
+          {t(locale, "nextAd")}
+        </button>
+      {/if}
+      <AfterDoneFields
+        bind:value={nextSteps}
+        {persons}
+        endings={edited?.follows_task ? ["EndSeries", "EndGroup"] : []}
+        levels={2}
+      />
+    </fieldset>
+  {:else}
+    <button type="button" class="quiet" onclick={() => (isPlanning = true)}>
+      {t(locale, "nextOpen")}
+    </button>
   {/if}
   <div class="notes">
     <label for={notesId}>{t(locale, "taskNotesField")}</label>

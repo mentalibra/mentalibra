@@ -140,6 +140,8 @@ fn write_household() {
         ("Buy a present", Visibility::Private),
     ] {
         let task = TaskInput {
+            question: None,
+            next_steps: Vec::new(),
             notes: String::new(),
             responsibility_id: None,
             title: title.into(),

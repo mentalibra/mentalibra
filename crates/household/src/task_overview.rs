@@ -1,17 +1,24 @@
 //! What the task page shows.
 
-use std::{cmp::Reverse, collections::BTreeMap, iter};
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, BTreeSet},
+    iter,
+};
 
 use jiff::{
     ToSpan,
     civil::{Date, Weekday},
 };
 use mentalibra_core::{
+    completion_rules::CompletionRules,
     hand_over::HandOverStep,
     household::MemberId,
     local_time::LocalTime,
+    next_step::NextStep,
     offer_wait::OfferWait,
     responsibility::USUAL_FOLLOW_UP_DAYS,
+    task::Completion,
     task_draft::{AssignmentScope, TaskAssignment},
     task_occurrence::TaskOccurrence,
     task_offer_rules::TaskOfferRules,
@@ -20,8 +27,8 @@ use mentalibra_core::{
 
 use crate::{
     dialog::{
-        AssignmentChoice, CompletionSummary, OfferKind, PersonName, TaskFilter, TaskGroup,
-        TaskOfferSummary, TaskRow,
+        AnswerDispute, AssignmentChoice, CompletionSummary, GivenAnswer, OfferKind, PersonName,
+        TaskFilter, TaskGroup, TaskOfferSummary, TaskRow,
     },
     hand_over_mapping::shorten_note,
     member_names::MemberNames,
@@ -99,7 +106,8 @@ impl<'a> From<MemberNames<'a>> for Names<'a> {
     }
 }
 
-/// One row for each occurrence that was done in the last days.
+/// One row for each occurrence that was done in the last days. As long as
+/// answers differ, nobody knows yet what was done.
 fn list_done(
     occurrences: &[TaskOccurrence],
     names: &Names<'_>,
@@ -110,8 +118,12 @@ fn list_done(
         .iter()
         .flat_map(|occurrence| {
             let last = occurrence.completions.last().map(|last| last.number);
+            let all = &occurrence.entry.task.completions;
+            let disputed = CompletionRules::list_disputed(all).into_iter();
+            let disputed: BTreeSet<u32> = disputed.map(|same| same[0].number).collect();
             let completions = occurrence.completions.iter();
-            completions.map(move |done| (occurrence, done, last == Some(done.number)))
+            let settled = completions.filter(move |done| !disputed.contains(&done.number));
+            settled.map(move |done| (occurrence, done, last == Some(done.number)))
         })
         .filter(|(occurrence, done, is_last)| {
             // A date far ahead, from a wrong clock for example, moves the
@@ -129,6 +141,7 @@ fn list_done(
                 completion: Some(CompletionSummary {
                     on: done.on,
                     completed_by: completed_by.map(|person| person.name.clone()),
+                    answer: done.answer.as_ref().map(Into::into),
                     can_reopen: is_last && occurrence.can_reopen,
                 }),
                 offer: None,
@@ -156,8 +169,10 @@ fn matches(filter: TaskFilter, occurrence: &TaskOccurrence, me: MemberId) -> boo
     if entry.task.trashed_at.is_some() != (filter == TaskFilter::Trash) {
         return false;
     }
+    // Somebody still has to say what is right.
+    let is_settled = occurrence.is_done && occurrence.disputed.is_empty();
     match filter {
-        TaskFilter::Mine | TaskFilter::All | TaskFilter::Private if occurrence.is_done => false,
+        TaskFilter::Mine | TaskFilter::All | TaskFilter::Private if is_settled => false,
         TaskFilter::Mine => occurrence.assignee == Some(me),
         TaskFilter::All | TaskFilter::Done | TaskFilter::Trash => true,
         TaskFilter::Private => entry.visibility == Visibility::Private,
@@ -182,6 +197,7 @@ fn create_row(occurrence: &TaskOccurrence, names: &Names<'_>, local_time: &Local
         draft: occurrence.into(),
         is_substituted: occurrence.is_substituted,
         is_recurring: is_recurring(occurrence),
+        follows_task: task.origin.is_some(),
         assignee_name: assignee
             .filter(|person| person.is_member)
             .map(|person| person.name.clone()),
@@ -190,11 +206,36 @@ fn create_row(occurrence: &TaskOccurrence, names: &Names<'_>, local_time: &Local
             .map(|person| person.name.clone())
             .collect(),
         has_unreadable_due: entry.has_unreadable_due,
+        has_unreadable_question: entry.has_unreadable_question,
+        latest_size: None,
+        dispute: describe_dispute(&occurrence.disputed, names),
         completion: None,
         list: None,
         offer: summarize(occurrence, names.members, local_time),
         choices: list_choices(occurrence, names.members),
     }
+}
+
+/// `None` while everybody agrees.
+fn describe_dispute(disputed: &[Completion], names: &Names<'_>) -> Option<AnswerDispute> {
+    let answers = disputed.iter().filter_map(|completion| {
+        let person = find_person(names, completion.completed_by);
+        let titles = completion.next_steps.iter().filter_map(|step| match step {
+            NextStep::CreateTask(template) => Some(template.title.clone()),
+            NextStep::EndSeries | NextStep::EndGroup => None,
+        });
+        Some(GivenAnswer {
+            device_id: completion.device_id.to_string(),
+            answered_at: completion.at.unix_millis.to_string(),
+            answered_by: person.map(|person| person.name.clone()),
+            answer: completion.answer.as_ref()?.into(),
+            next_titles: titles.collect(),
+        })
+    });
+    Some(AnswerDispute {
+        number: disputed.first()?.number,
+        answers: answers.collect(),
+    })
 }
 
 /// `None` if it is between others, or if I already said that I would rather
@@ -294,12 +335,13 @@ fn choose_group(date: Option<Date>, today: Date) -> TaskGroup {
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::BTreeSet, num::NonZeroU16};
+    use std::num::NonZeroU16;
 
     use jiff::civil::{date, time};
     use mentalibra_core::{
         household::{DeviceId, OfferId, TaskId, Timestamp},
         membership::Membership,
+        question::Answer,
         responsibility::Refusal,
         task::{Completion, Recurrence, Rhythm, Task, TaskDue},
         task_draft::TaskEntry,
@@ -327,8 +369,15 @@ mod tests {
 
     fn task(title: &str, visibility: Visibility, assignee: Option<MemberId>) -> TaskOccurrence {
         TaskOccurrence {
+            disputed: Vec::new(),
             entry: TaskEntry {
+                has_unreadable_question: false,
+                is_ended: false,
                 task: Task {
+                    question: None,
+                    last_date: None,
+                    next_steps: Vec::new(),
+                    origin: None,
                     notes: String::new(),
                     offers: Vec::new(),
                     task_id: TaskId::from_bytes([title.as_bytes()[0]; 16]),
@@ -451,8 +500,43 @@ mod tests {
     }
 
     #[test]
+    fn what_is_still_disputed_is_not_done() {
+        let said = |number, device, answer| Completion {
+            answer: Some(answer),
+            next_steps: Vec::new(),
+            number,
+            device_id: DeviceId::from_bytes([device; 16]),
+            due: None,
+            at: Timestamp { unix_millis: 1 },
+            on: TODAY,
+            completed_by: ALEX,
+        };
+        let mut task = due("a question", TODAY, None);
+        task.entry.task.completions = vec![
+            said(1, 1, Answer::Yes),
+            said(1, 2, Answer::No),
+            said(2, 1, Answer::No),
+            said(3, 1, Answer::Yes),
+            said(3, 2, Answer::No),
+        ];
+        let completions = task.entry.task.completions.iter().cloned();
+        task.completions = completions
+            .filter(|it| it.device_id == DeviceId::from_bytes([1; 16]))
+            .collect();
+        task.can_reopen = true;
+        let rows = build(TaskFilter::Done, vec![task], TODAY);
+        let rows: Vec<_> = rows
+            .into_iter()
+            .map(|row| (row.number, row.completion.unwrap().can_reopen))
+            .collect();
+        assert_eq!(rows, [(2, false)]);
+    }
+
+    #[test]
     fn done_shows_each_occurrence_of_the_last_30_days_the_latest_first() {
         let done = |number, on, at, completed_by| Completion {
+            answer: None,
+            next_steps: Vec::new(),
             number,
             device_id: DeviceId::from_bytes([1; 16]),
             due: None,
@@ -504,6 +588,7 @@ mod tests {
             .map(|row| (row.title, row.number, row.date, row.completion.unwrap()))
             .collect();
         let summary = |on, by: Option<&str>, can_reopen| CompletionSummary {
+            answer: None,
             on,
             completed_by: by.map(Into::into),
             can_reopen,
@@ -544,6 +629,8 @@ mod tests {
     fn done_shows_the_last_one_of_a_series_that_ended_however_old_it_is() {
         let old = date(2020, 1, 1);
         let done = |number| Completion {
+            answer: None,
+            next_steps: Vec::new(),
             number,
             device_id: DeviceId::from_bytes([1; 16]),
             due: Some(old),

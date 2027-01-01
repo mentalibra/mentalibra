@@ -2,7 +2,9 @@
 import { invoke } from "@tauri-apps/api/core";
 import { t, type Locale, type MessageKey } from "../i18n.ts";
 import type { ListKey } from "../lists/lists.ts";
+import type { SizeProblem } from "../sizes/sizes.ts";
 import type { OfferKind } from "../offers/offers.ts";
+import type { NextStep, Question } from "./nextSteps.ts";
 import type { Rhythm } from "./rhythm.ts";
 
 export const taskFilters = ["Mine", "All", "Private", "Done"] as const;
@@ -44,11 +46,17 @@ export type TaskRow = {
   /** Somebody other than usual does, only this time. */
   is_substituted: boolean;
   is_recurring: boolean;
+  /** Then it stays where the task before is: private or shared. */
+  follows_task: boolean;
   /** What the form begins with. */
   draft: TaskInput;
   assignee_name: string | null;
   person_names: string[];
   has_unreadable_due: boolean;
+  has_unreadable_question: boolean;
+  /** Known by now, if the task asks for a size. */
+  latest_size: string | null;
+  dispute: AnswerDispute | null;
   /** The list it comes from. */
   list: { key: ListKey; name: string } | null;
   /** Only for what was done. */
@@ -56,6 +64,7 @@ export type TaskRow = {
     /** Like 2026-12-24. */
     on: string;
     completed_by: string | null;
+    answer: Answer | null;
     can_reopen: boolean;
   } | null;
   /** Only if I am part of it. */
@@ -107,7 +116,34 @@ export type TaskInput = {
   notes: string;
   person_ids: string[];
   due: { date: string; time: string | null; rhythm: Rhythm | null } | null;
+  /** Then it is answered instead of ticked off. */
+  question: Question | null;
+  next_steps: NextStep[];
 };
+
+export type Answer =
+  | { kind: "Yes" }
+  | { kind: "No" }
+  | { kind: "SizeFits" }
+  | { kind: "NewSize"; value: string };
+
+/** Different answers to the same question. */
+export type AnswerDispute = {
+  number: number;
+  answers: {
+    device_id: string;
+    answered_at: string;
+    answered_by: string | null;
+    answer: Answer;
+    next_titles: string[];
+  }[];
+};
+
+export type AnswerOutcome =
+  | { kind: "Saved" }
+  | { kind: "Invalid"; value: SizeProblem }
+  | { kind: "OutOfDate" }
+  | { kind: "Missing" };
 
 export type AssignmentScope = "OnlyThisTime" | "FromNowOn";
 
@@ -121,7 +157,14 @@ export type TaskProblem =
   | "DateUnreadable"
   | "NoWeekday"
   | "EveryOutOfRange"
-  | "DateOutOfRange";
+  | "DateOutOfRange"
+  | "TooManySteps"
+  | "StepTitleUnusable"
+  | "StepDaysOutOfRange"
+  | "SizeLabelUnusable"
+  | "SizeQuestionPrivate"
+  /** It stays as private or shared as the task before. */
+  | "FollowsAnother";
 
 export type CreateTaskOutcome =
   | { kind: "Saved" }
@@ -183,6 +226,8 @@ export const newDraft = (
   notes: "",
   person_ids: [],
   due: null,
+  question: null,
+  next_steps: [],
 });
 
 /** What the app needs to find exactly this row again. */
@@ -213,6 +258,45 @@ export const completeTask = (row: TaskRow) =>
 /** Rejects if the change could not be saved. */
 export const reopenTask = (row: TaskRow) =>
   invoke<ChangeTaskOutcome>("reopen_task", { key: keyOf(row) });
+
+/** It cannot be ticked off, because something depends on the answer. */
+export const isQuestion = (row: TaskRow) =>
+  row.draft.question !== null ||
+  row.has_unreadable_question ||
+  row.dispute !== null;
+
+/** Answers the question as it was shown. Rejects if it could not be saved. */
+export const answerTask = (row: TaskRow, answer: Answer) =>
+  invoke<AnswerOutcome>("answer_task", {
+    input: { key: keyOf(row), shown: row.draft.question, answer },
+  });
+
+/**
+ * Says which of the different answers is right. Rejects if it could not be
+ * saved.
+ */
+export const chooseAnswer = (row: TaskRow, device_id: string) =>
+  invoke<AnswerOutcome>("choose_answer", {
+    input: {
+      key: { ...keyOf(row), number: row.dispute?.number ?? row.number },
+      device_id,
+      shown:
+        row.dispute?.answers.map(({ device_id, answered_at }) => ({
+          device_id,
+          answered_at,
+        })) ?? [],
+    },
+  });
+
+export function answerText(locale: Locale, answer: Answer): string {
+  if (answer.kind === "NewSize") return answer.value;
+  const keys = {
+    Yes: "answerYes",
+    No: "answerNo",
+    SizeFits: "answerFits",
+  } as const;
+  return t(locale, keys[answer.kind]);
+}
 
 /**
  * Asks again about it later. Nobody else sees that. Rejects if it could not be

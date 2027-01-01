@@ -3,9 +3,10 @@
 use jiff::civil::Date;
 
 use crate::{
+    completion_rules::CompletionRules,
     due_factory::DueFactory,
     hand_over::{HandOverStep, OfferIds},
-    household::{AssignmentId, MemberId, OfferId},
+    household::{AssignmentId, DeviceId, MemberId, OfferId, Timestamp},
     local_time::LocalTime,
     membership::Membership,
     responsibility::Refusal,
@@ -50,12 +51,21 @@ impl TaskUpdate {
             visibility,
             has_unreadable_due,
             responsibility,
+            is_ended,
+            has_unreadable_question,
         } = occurrence.entry.clone();
         if before.title != after.title {
             task.title.clone_from(&after.title);
         }
         if before.notes != after.notes {
             task.notes.clone_from(&after.notes);
+        }
+        if before.next_steps != after.next_steps {
+            task.next_steps.clone_from(&after.next_steps);
+        }
+        let has_new_question = before.question != after.question;
+        if has_new_question {
+            task.question.clone_from(&after.question);
         }
         task.person_ids
             .retain(|id| !before.person_ids.contains(id) || after.person_ids.contains(id));
@@ -116,6 +126,8 @@ impl TaskUpdate {
             task,
             // Read again with the next list.
             responsibility,
+            is_ended,
+            has_unreadable_question: has_unreadable_question && !has_new_question,
             visibility: after.visibility,
             has_unreadable_due: has_unreadable_due && !has_new_due,
         })
@@ -190,6 +202,27 @@ impl TaskUpdate {
         task.completions
             .retain(|completion| completion.number != number);
         task
+    }
+
+    /// The task with this one of several answers. Its day stays that of the one
+    /// that counted until now, so that the rhythm does not move.
+    pub fn settle(task: Task, chosen: Completion, device_id: DeviceId) -> Task {
+        let number = chosen.number;
+        let mut valid = CompletionRules::select_valid(&task.completions).into_iter();
+        let valid = valid.rfind(|it| it.number == number);
+        let Completion { on, at, due, .. } = valid.unwrap_or_else(|| chosen.clone());
+        let settled = Completion {
+            device_id,
+            due,
+            on,
+            // Never as it was before: if another device removes that one at
+            // the same time, this one has to stay.
+            at: Timestamp {
+                unix_millis: at.unix_millis.saturating_add(1),
+            },
+            ..chosen
+        };
+        Self::complete(Self::reopen(task, number), settled)
     }
 
     pub fn restore(task: Task) -> Task {
@@ -355,6 +388,8 @@ mod tests {
     use super::*;
     use crate::{
         household::{DoingId, ResponsibilityId, Timestamp},
+        next_step::{NextStep, test_data::after_listing},
+        question::{Answer, test_data::sold},
         responsibility::{
             PartOwner, Responsibility,
             test_data::{owners, shoes},
@@ -373,11 +408,37 @@ mod tests {
         let done = [1, 2, 3].map(|number| completion(number, date(2026, 12, 25)));
         let mut task = task_entry(1, Visibility::Shared).task;
         for index in [1, 2, 0] {
-            task = TaskUpdate::complete(task, done[index]);
+            task = TaskUpdate::complete(task, done[index].clone());
         }
         assert_eq!(task.completions, done);
         let task = TaskUpdate::reopen(task, 2);
-        assert_eq!(task.completions, [done[0], done[2]]);
+        assert_eq!(task.completions, [done[0].clone(), done[2].clone()]);
+    }
+
+    #[test]
+    fn a_chosen_answer_replaces_the_others_and_keeps_the_day_that_counted() {
+        let said = |device: u8, answer, day| Completion {
+            device_id: DeviceId::from_bytes([device; 16]),
+            answer: Some(answer),
+            due: Some(day),
+            ..completion(1, day)
+        };
+        let late = date(2026, 12, 30);
+        let chosen = Completion {
+            completed_by: ROBIN,
+            ..said(1, Answer::Yes, DAY)
+        };
+        let next = completion(2, late);
+        let mut task = task_entry(1, Visibility::Shared).task;
+        task.completions = vec![chosen.clone(), said(2, Answer::No, late), next.clone()];
+        let own = DeviceId::from_bytes([3; 16]);
+        let settled = TaskUpdate::settle(task, chosen, own);
+        let expected = Completion {
+            completed_by: ROBIN,
+            at: Timestamp { unix_millis: 6 },
+            ..said(3, Answer::Yes, late)
+        };
+        assert_eq!(settled.completions, [expected, next]);
     }
 
     #[test]
@@ -507,6 +568,8 @@ mod tests {
     /// What the form shows of a task.
     fn draft(entry: &TaskEntry, due: Option<TaskDueDraft>) -> TaskDraft {
         TaskDraft {
+            question: None,
+            next_steps: Vec::new(),
             notes: entry.task.notes.clone(),
             title: entry.task.title.clone(),
             visibility: entry.visibility,
@@ -552,6 +615,7 @@ mod tests {
         let before = draft(&entry, None);
         // Meanwhile somebody else changed everything.
         entry.task.title = "Theirs".into();
+        entry.task.next_steps = vec![NextStep::EndSeries];
         entry.task.person_ids = BTreeSet::from([MIA, KIM]);
         assert_eq!(apply(&entry, before.clone(), before.clone(), "UTC"), entry);
         let mut handed_over = entry.clone();
@@ -573,9 +637,15 @@ mod tests {
         let after = TaskDraft {
             assignee: None,
             due: Some(day(DAY, None)),
+            next_steps: after_listing(),
+            question: Some(sold()),
             ..before.clone()
         };
+        entry.has_unreadable_question = true;
         let changed = apply(&entry, before, after, "UTC");
+        assert_eq!(changed.task.next_steps, after_listing());
+        assert_eq!(changed.task.question, Some(sold()));
+        assert!(!changed.has_unreadable_question);
         assert_eq!(changed.task.assignee, None);
         assert_eq!(changed.task.notes, "Size 31");
         assert_eq!(changed.task.substitute, None);

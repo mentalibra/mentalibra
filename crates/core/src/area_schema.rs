@@ -21,6 +21,16 @@
 //!                trashed_at, substitute { number, assignee }, number }
 //!                In the private area also moved_from, moved_to: the map in
 //!                the family area that this one replaces or that replaces it
+//!                next_steps (JSON, also in a completion: what followed
+//!                then). Needs version 1
+//!                question (JSON), in a completion answer (JSON). Needs
+//!                version 1, too
+//!   next_task:<id>:<field>
+//!              Only what was changed about a task that follows from a
+//!              completion: title, notes, persons, assignment, due,
+//!              question, next_steps, completion:<number>:<device> (each JSON),
+//!              offer (JSON), number, trashed_at. detached (JSON): all it
+//!              began with, once the task before is gone from this area
 //!   due        { number, date, rhythm_date, time, time_zone, start, every,
 //!                rhythm, weekdays }
 //!   due and substitute are always replaced as a whole
@@ -64,6 +74,8 @@
 //!                knowledge (a text in which several can write at once),
 //!                follow_up_days, created_at, trashed_at }
 //!                Needs version 1
+//!   size:<id>  { member_id, kind, label, value, on, created_at }
+//!                Never changed, only removed
 //!   event_symbol:<event id>
 //!              the name of the picture of a shared event
 //!   run:<routine id>:<day>:<field>
@@ -114,7 +126,7 @@
 use crate::{
     household::{
         BusyId, DeviceId, EventId, FeedId, InboxEntryId, ItemId, JobId, ListId, MemberId, OfferId,
-        ResponsibilityId, RoutineId, TaskId,
+        ResponsibilityId, RoutineId, SizeId, TaskId,
     },
     run::RunKey,
 };
@@ -260,11 +272,22 @@ pub(crate) const OWNERS: &str = "owners";
 pub(crate) const OFFER: &str = "offer";
 /// Starts the key of what became of an offer for a task.
 pub(crate) const TASK_OFFER: &str = "task_offer:";
+pub(crate) const NEXT_STEPS: &str = "next_steps";
+pub(crate) const QUESTION: &str = "question";
+pub(crate) const ANSWER: &str = "answer";
+/// Starts the keys of what was changed about a task that follows another.
+pub(crate) const NEXT_TASK: &str = "next_task:";
+pub(crate) const ASSIGNMENT: &str = "assignment";
+pub(crate) const COMPLETION: &str = "completion:";
+pub(crate) const DETACHED: &str = "detached";
 pub(crate) const NOTES: &str = "notes";
 /// Starts the key of the answer to an offer, inside its responsibility.
 pub(crate) const REFUSAL: &str = "refusal:";
 pub(crate) const KNOWLEDGE: &str = "knowledge";
 pub(crate) const FOLLOW_UP_DAYS: &str = "follow_up_days";
+/// Starts the key of a size.
+pub(crate) const SIZE: &str = "size:";
+pub(crate) const VALUE: &str = "value";
 /// Starts the keys of what happened with a routine.
 pub(crate) const RUN: &str = "run:";
 /// Starts the key of a cared-for person.
@@ -291,6 +314,12 @@ pub(crate) fn task_key(task_id: TaskId) -> String {
     format!("{TASK}{task_id}")
 }
 
+/// Starts the keys of what was changed about the task, at the root of its
+/// area.
+pub(crate) fn next_task_prefix(task_id: TaskId) -> String {
+    format!("{NEXT_TASK}{task_id}:")
+}
+
 /// Where it says that an offer for a task is over, at the root of the area.
 pub(crate) fn closed_offer_key(offer_id: OfferId) -> String {
     format!("{TASK_OFFER}{offer_id}:closed")
@@ -314,6 +343,11 @@ pub(crate) fn responsibility_key(responsibility_id: ResponsibilityId) -> String 
 /// Where the routine is, at the root of the family area.
 pub(crate) fn routine_key(routine_id: RoutineId) -> String {
     format!("{ROUTINE}{routine_id}")
+}
+
+/// Where the size is, at the root of the family area.
+pub(crate) fn size_key(size_id: SizeId) -> String {
+    format!("{SIZE}{size_id}")
 }
 
 /// What the keys of a run begin with, at the root of the family area.

@@ -348,8 +348,15 @@ pub(crate) mod test_data {
         let mut id = [0; 16];
         id[..title.len().min(16)].copy_from_slice(&title.as_bytes()[..title.len().min(16)]);
         TaskOccurrence {
+            disputed: Vec::new(),
             entry: TaskEntry {
+                has_unreadable_question: false,
+                is_ended: false,
                 task: Task {
+                    question: None,
+                    last_date: None,
+                    next_steps: Vec::new(),
+                    origin: None,
                     notes: String::new(),
                     offers: Vec::new(),
                     task_id: TaskId::from_bytes(id),

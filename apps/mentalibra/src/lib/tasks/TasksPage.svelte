@@ -18,6 +18,7 @@
     groupRows,
     newDraft,
     reopenTask,
+    isQuestion,
     restoreTask,
     rowKey,
     showTasks,
@@ -271,11 +272,12 @@
               isWanted={isWanted(row)}
               {onopenlist}
               onoffer={isDone ? undefined : () => load(filter)}
+              onanswered={isDone ? undefined : () => load(filter)}
               crossedOut={isDone}
               onedit={isDone ? undefined : () => (editing = row)}
             >
               {#snippet before()}
-                {#if !row.has_unreadable_due}
+                {#if !row.has_unreadable_due && !isQuestion(row)}
                   <DoneButton
                     title={row.title}
                     {isDone}

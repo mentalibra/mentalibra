@@ -4,13 +4,16 @@ use std::collections::BTreeSet;
 
 use jiff::civil::Weekday;
 use mentalibra_core::{
-    household::{MemberId, ResponsibilityId},
+    household::{MemberId, NextStepId, ResponsibilityId},
+    next_step::{NextStep, TaskTemplate},
     task::{Recurrence, Rhythm},
     task_draft::{RhythmDraft, TaskAssignment, TaskDraft, TaskDueDraft},
     task_occurrence::{LocalDue, TaskOccurrence},
 };
 
-use crate::dialog::{AssignmentInput, DueInput, RhythmInput, RhythmUnit, TaskInput};
+use crate::dialog::{
+    AssignmentInput, DueInput, NextStepInput, NextTaskInput, RhythmInput, RhythmUnit, TaskInput,
+};
 
 /// Spaces around the texts are left out. The page hands back identifiers it was given.
 /// Anything else names nobody.
@@ -29,6 +32,8 @@ impl From<TaskInput> for TaskDraft {
             assignee: input.assignee.and_then(|id| MemberId::parse(&id)),
             person_ids: person_ids.into_iter().collect(),
             due: input.due.map(Into::into),
+            question: input.question.and_then(Into::into),
+            next_steps: to_steps(input.next_steps),
         }
     }
 }
@@ -67,7 +72,57 @@ impl From<&TaskOccurrence> for TaskInput {
                 time,
                 rhythm: recurrence.map(Into::into),
             }),
+            question: task.question.as_ref().map(Into::into),
+            next_steps: to_inputs(&task.next_steps),
         }
+    }
+}
+
+pub(crate) fn to_steps(inputs: Vec<NextStepInput>) -> Vec<NextStep> {
+    inputs.into_iter().map(Into::into).collect()
+}
+
+pub(crate) fn to_inputs(steps: &[NextStep]) -> Vec<NextStepInput> {
+    steps.iter().map(Into::into).collect()
+}
+
+/// A new step has no name yet: whoever saves it draws one.
+impl From<NextStepInput> for NextStep {
+    fn from(input: NextStepInput) -> Self {
+        let template = match input {
+            NextStepInput::CreateTask(template) => template,
+            NextStepInput::EndSeries => return Self::EndSeries,
+            NextStepInput::EndGroup => return Self::EndGroup,
+        };
+        let step_id = template.step_id.and_then(|id| NextStepId::parse(&id));
+        Self::CreateTask(TaskTemplate {
+            step_id: step_id.unwrap_or(NextStepId::from_bytes([0; 16])),
+            title: template.title.trim().to_owned(),
+            after_days: template.after_days,
+            repeat_every_days: template.repeat_every_days,
+            ends_after_days: template.ends_after_days,
+            question: template.question.and_then(Into::into),
+            next_steps: to_steps(template.next_steps),
+        })
+    }
+}
+
+impl From<&NextStep> for NextStepInput {
+    fn from(step: &NextStep) -> Self {
+        let template = match step {
+            NextStep::CreateTask(template) => template,
+            NextStep::EndSeries => return Self::EndSeries,
+            NextStep::EndGroup => return Self::EndGroup,
+        };
+        Self::CreateTask(NextTaskInput {
+            step_id: Some(template.step_id.to_string()),
+            title: template.title.clone(),
+            after_days: template.after_days,
+            repeat_every_days: template.repeat_every_days,
+            ends_after_days: template.ends_after_days,
+            question: template.question.as_ref().map(Into::into),
+            next_steps: to_inputs(&template.next_steps),
+        })
     }
 }
 

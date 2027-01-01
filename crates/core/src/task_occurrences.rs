@@ -30,6 +30,8 @@ impl TaskOccurrences {
             true => Vec::new(),
             false => CompletionRules::select_valid(&entry.task.completions),
         };
+        let disputed = CompletionRules::list_disputed(&entry.task.completions);
+        let disputed = disputed.into_iter().next().unwrap_or_default();
         let due = entry.task.due.as_ref();
         let last = completions.last();
         let current = due.map(|due| RecurrenceSchedule::find_current(due, &completions));
@@ -52,9 +54,14 @@ impl TaskOccurrences {
             is_substituted: assignee != regular,
             date: current.map(|current| current.date),
             due: local_due,
-            is_done: current.map_or(done.is_some(), |current| current.is_done),
-            can_reopen: CompletionRules::can_reopen(first_open, last),
+            is_done: entry.is_ended
+                || current.map_or(done.is_some(), |current| {
+                    let last_date = entry.task.last_date;
+                    current.is_done || last_date.is_some_and(|last| current.date > last)
+                }),
+            can_reopen: CompletionRules::can_reopen(first_open, last, entry.is_ended),
             completions,
+            disputed,
             entry,
         }
     }

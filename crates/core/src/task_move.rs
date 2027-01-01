@@ -7,7 +7,8 @@ use automerge::{ObjId, ROOT, ReadDoc};
 use crate::{
     area_schema as schema,
     document_fields::{child, commit, copy_map, delete, put, text, values},
-    household::AreaDocument,
+    household::{AreaDocument, TaskId},
+    next_task_document_mapper::NextTaskDocumentMapper,
     task::Task,
     task_document_mapper::TaskDocumentMapper,
 };
@@ -54,7 +55,8 @@ impl TaskMove {
         // Marks in the family area could come from anybody.
         remove_values(&mut private, &new, &[schema::MOVED_TO]);
         put(&mut private.document, &new, schema::MOVED_FROM, name(&old));
-        finish_after(areas, vec![TaskDocumentMapper::write(private, task)])
+        let task = without_next_steps(task);
+        finish_after(areas, vec![TaskDocumentMapper::write(private, &task)])
     }
 
     /// The same the other way round. The family gets only what this app knows
@@ -71,7 +73,8 @@ impl TaskMove {
         } = areas.clone();
         let field = schema::task_key(task.task_id);
         remove_values(&mut family, &ROOT, &[&field]);
-        let family = TaskDocumentMapper::write(family, task);
+        let task = without_next_steps(task);
+        let family = TaskDocumentMapper::write(family, &task);
         let new = child(&family.document, &ROOT, &field).expect("the task was just written");
         // Two own devices may have made it private at the same time. None of
         // the copies must stay and hide that the task is shared by now.
@@ -112,7 +115,7 @@ impl TaskMove {
                         let document = &mut finished.private.document;
                         copy_map(&private.document, current, document, &field);
                     }
-                    None => remove_values(&mut finished.private, &ROOT, &[&field]),
+                    None => finished.private = remove_task(finished.private, &field),
                 }
             }
             let sources: BTreeSet<_> = current
@@ -121,13 +124,35 @@ impl TaskMove {
                 .collect();
             if shared.iter().any(|shared| sources.contains(&name(shared))) {
                 has_new_family = true;
-                remove_values(&mut finished.family, &ROOT, &[&field]);
+                finished.family = remove_task(finished.family, &field);
             }
         }
         let private = has_new_private.then_some(finished.private);
         let family = has_new_family.then_some(finished.family);
         private.into_iter().chain(family).map(commit).collect()
     }
+}
+
+/// What was done stays with the task, but what followed from it stays in the
+/// area it is in. Otherwise it would be there twice.
+fn without_next_steps(task: &Task) -> Task {
+    let mut task = task.clone();
+    for completion in &mut task.completions {
+        completion.next_steps.clear();
+        completion.answer = None;
+    }
+    task
+}
+
+/// What follows from the task goes on without it.
+fn remove_task(area: AreaDocument, field: &str) -> AreaDocument {
+    let task_id = field.strip_prefix(schema::TASK).and_then(TaskId::parse);
+    let mut area = match task_id {
+        Some(task_id) => NextTaskDocumentMapper::detach(area, task_id),
+        None => area,
+    };
+    remove_values(&mut area, &ROOT, &[field]);
+    area
 }
 
 /// The steps, and those that remove the old copy after them.
@@ -179,7 +204,11 @@ mod tests {
     use super::*;
     use crate::{
         household::{AreaId, MemberId},
-        task::test_data::{completion, once},
+        next_step::test_data::after_listing,
+        task::{
+            Completion,
+            test_data::{completion, once},
+        },
         task_draft::test_data::task_entry,
         task_offer::test_data::task_offer,
         visibility::Visibility,
@@ -307,6 +336,45 @@ mod tests {
         };
         let areas = to_family(&areas, &shown);
         assert_eq!(list(&areas.family), [shown]);
+    }
+
+    #[test]
+    fn what_follows_from_a_task_stays_where_it_is() {
+        let mut done = task();
+        done.completions[0].next_steps = after_listing();
+        let next = |area: &AreaDocument| {
+            let tasks = list(area).into_iter();
+            let next = tasks.filter(|task| task.origin.is_some());
+            next.map(|task| (task.task_id, task.title, task.due.unwrap().date))
+                .collect::<Vec<_>>()
+        };
+        let areas = areas();
+        let areas = MovedAreas {
+            family: TaskDocumentMapper::write(areas.family, &done),
+            ..areas
+        };
+        let followed = next(&areas.family);
+        assert_eq!(followed.len(), 3);
+        let areas = to_private(&areas, &done);
+        assert_eq!(next(&areas.family), followed);
+        assert_eq!(list(&areas.family).len(), 3);
+        assert_eq!(list(&areas.private), [task()]);
+        // Done once more, and shared again.
+        let mut again = task();
+        again.completions.push(Completion {
+            next_steps: after_listing(),
+            ..completion(2, date(2026, 12, 30))
+        });
+        let areas = MovedAreas {
+            private: TaskDocumentMapper::write(areas.private, &again),
+            ..areas
+        };
+        let followed_privately = next(&areas.private);
+        let areas = to_family(&areas, &again);
+        assert_eq!(next(&areas.private), followed_privately);
+        assert_eq!(list(&areas.private).len(), 3);
+        assert_eq!(next(&areas.family), followed);
+        assert_eq!(list(&areas.family).len(), 4);
     }
 
     #[test]

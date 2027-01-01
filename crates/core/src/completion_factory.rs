@@ -13,6 +13,8 @@ use crate::{
 pub struct CompletionFactory;
 
 impl CompletionFactory {
+    /// Whatever was answered and what follows is added by whoever knows it.
+    ///
     /// `day_there` is today in the time zone of the task, if it has one.
     /// Otherwise the day of this device counts.
     pub fn create(
@@ -30,6 +32,8 @@ impl CompletionFactory {
             at: local_time.now,
             on: day_there.unwrap_or(local_time.today),
             completed_by,
+            answer: None,
+            next_steps: Vec::new(),
         }
     }
 }
@@ -54,6 +58,8 @@ mod tests {
         let create =
             |day| CompletionFactory::create(3, Some(due), &local_time, day, member_id, device_id);
         let expected = Completion {
+            answer: None,
+            next_steps: Vec::new(),
             number: 3,
             device_id,
             due: Some(due),

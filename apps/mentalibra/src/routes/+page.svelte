@@ -32,6 +32,7 @@
   import { VAULT_IDLE_MILLIS } from "#lib/household/vault.ts";
   import ListsPage from "#lib/lists/ListsPage.svelte";
   import type { ListKey } from "#lib/lists/lists.ts";
+  import SizesPage from "#lib/sizes/SizesPage.svelte";
   import ResponsibilitiesPage from "#lib/responsibilities/ResponsibilitiesPage.svelte";
   import RoutinesPage from "#lib/routines/RoutinesPage.svelte";
   import WeekPlanPage from "#lib/weekplan/WeekPlanPage.svelte";
@@ -215,6 +216,8 @@
       <RoutinesPage household={page.household} />
     {:else if page.name === "weekPlan"}
       <WeekPlanPage household={page.household} />
+    {:else if page.name === "sizes"}
+      <SizesPage household={page.household} />
     {:else if page.name === "settings"}
       <SettingsPage />
     {:else if page.name === "feeds"}

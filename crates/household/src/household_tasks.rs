@@ -347,7 +347,13 @@ mod tests {
 
     fn entry(visibility: Visibility, title: &str) -> TaskEntry {
         TaskEntry {
+            has_unreadable_question: false,
+            is_ended: false,
             task: Task {
+                question: None,
+                last_date: None,
+                next_steps: Vec::new(),
+                origin: None,
                 notes: String::new(),
                 offers: Vec::new(),
                 task_id: TaskId::from_bytes([7; 16]),
