@@ -1,6 +1,6 @@
 //! Which completions of a task count.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{task::Completion, task_occurrence::TaskOccurrence};
 
@@ -19,8 +19,9 @@ pub struct CompletionRules;
 
 impl CompletionRules {
     /// One completion for each occurrence that was done. If several devices
-    /// did the same one, the latest day counts, then the later time, then the
-    /// larger device identifier: every device comes to the same answer. The
+    /// did the same one, an answer counts more than none, then the latest day,
+    /// the later time and the larger device identifier: every device comes to
+    /// the same result. The
     /// occurrences are in order. They begin at one, so nothing before counts.
     pub fn select_valid(completions: &[Completion]) -> Vec<Completion> {
         let mut completions = completions.to_vec();
@@ -55,9 +56,9 @@ impl CompletionRules {
     /// is valid.
     pub fn select_settled(completions: &[Completion]) -> Vec<Completion> {
         let disputed = Self::list_disputed(completions);
-        let is_disputed = |number| disputed.iter().any(|same| same[0].number == number);
+        let disputed: BTreeSet<u32> = disputed.iter().map(|same| same[0].number).collect();
         let mut valid = Self::select_valid(completions);
-        valid.retain(|completion| !is_disputed(completion.number));
+        valid.retain(|completion| !disputed.contains(&completion.number));
         valid
     }
 
@@ -80,7 +81,13 @@ impl CompletionRules {
 }
 
 fn rank(completion: &Completion) -> impl Ord + use<> {
-    (completion.on, completion.at, completion.device_id)
+    let is_answered = completion.answer.is_some();
+    (
+        is_answered,
+        completion.on,
+        completion.at,
+        completion.device_id,
+    )
 }
 
 #[cfg(test)]
@@ -118,6 +125,24 @@ mod tests {
                 let valid = CompletionRules::select_valid(&completions);
                 assert_eq!(valid, std::slice::from_ref(&winner));
             }
+        }
+    }
+
+    #[test]
+    fn an_answer_counts_more_than_a_tick_without_one() {
+        let answered = Completion {
+            answer: Some(Answer::Yes),
+            ..completion(1, date(2026, 12, 22))
+        };
+        // Ticked off later, on a device that did not know of the question yet.
+        let ticked = Completion {
+            device_id: DeviceId::from_bytes([9; 16]),
+            ..completion(1, date(2026, 12, 23))
+        };
+        for completions in [[&answered, &ticked], [&ticked, &answered]] {
+            let completions = completions.map(Clone::clone);
+            let settled = CompletionRules::select_settled(&completions);
+            assert_eq!(settled, std::slice::from_ref(&answered));
         }
     }
 
