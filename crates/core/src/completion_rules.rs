@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::{task::Completion, task_occurrence::TaskOccurrence};
+use crate::{next_step::NextStep, task::Completion, task_occurrence::TaskOccurrence};
 
 /// How far a task is with one of its occurrences.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,9 +63,13 @@ impl CompletionRules {
     }
 
     /// Only the last occurrence can be undone, and not once the one after it
-    /// was given a date of its own.
-    pub fn can_reopen(first_open: u32, last: Option<&Completion>) -> bool {
-        last.is_some_and(|last| last.number >= first_open)
+    /// was given a date of its own. Something that ended with it can always be
+    /// brought back.
+    pub fn can_reopen(first_open: u32, last: Option<&Completion>, is_ended: bool) -> bool {
+        let is_end = |step: &NextStep| matches!(step, NextStep::EndSeries | NextStep::EndGroup);
+        last.is_some_and(|last| {
+            last.number >= first_open || is_ended && last.next_steps.iter().any(is_end)
+        })
     }
 
     pub fn find_state(occurrence: &TaskOccurrence, number: u32) -> OccurrenceState {
@@ -97,7 +101,6 @@ mod tests {
     use super::*;
     use crate::{
         household::{DeviceId, Timestamp},
-        next_step::NextStep,
         question::Answer,
         task::test_data::completion,
     };

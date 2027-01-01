@@ -116,7 +116,7 @@ mod tests {
     use super::*;
     use crate::{
         household::{AreaDocument, AreaId, Timestamp},
-        next_step::NextStep,
+        next_step::{NextStep, test_data::template},
         question::test_data::sold,
         task::{
             Completion, DueTime, Recurrence, Rhythm, TaskDue,
@@ -342,6 +342,40 @@ mod tests {
         let entry = done(&entry, 2, &noon(date(2026, 12, 24)), PHONE);
         assert_eq!(open(&entry), Some((3, Some(date(2026, 12, 29)))));
         assert!(find(&entry).can_reopen);
+    }
+
+    #[test]
+    fn an_end_can_be_undone_even_if_the_following_one_was_moved() {
+        for (step, can_reopen) in [
+            (NextStep::EndSeries, true),
+            (NextStep::EndGroup, true),
+            (NextStep::CreateTask(template(1, "Extend", 5)), false),
+        ] {
+            let mut entry = daily();
+            entry.task.next_steps = vec![step];
+            let ended = done(&entry, 1, &noon(DAY), PHONE);
+            let mut moved = done(&entry, 1, &noon(DAY), LAPTOP);
+            let due = moved.task.due.as_mut().unwrap();
+            (due.number, due.date) = (2, date(2026, 12, 28));
+            let both = synced(&entry, &ended, &moved);
+            let both = NextSteps::mark_ends(vec![both]).remove(0);
+            assert_eq!(
+                (both.is_ended, find(&both).can_reopen),
+                (can_reopen, can_reopen)
+            );
+            let undone = TaskCompletions::reopen(both, 1, &noon(DAY));
+            let undone = undone.map(|task| TaskEntry { task, ..entry });
+            let expected = can_reopen.then_some((2, Some(date(2026, 12, 28))));
+            assert_eq!(undone.and_then(|entry| open(&entry)), expected);
+        }
+    }
+
+    #[test]
+    fn a_group_ended_elsewhere_does_not_make_this_one_undone() {
+        let mut entry = done(&daily(), 1, &noon(DAY), PHONE);
+        entry.task.due.as_mut().unwrap().number = 2;
+        entry.is_ended = true;
+        assert!(!find(&entry).can_reopen);
     }
 
     #[test]

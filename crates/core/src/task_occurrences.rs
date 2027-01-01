@@ -59,7 +59,7 @@ impl TaskOccurrences {
                     let last_date = entry.task.last_date;
                     current.is_done || last_date.is_some_and(|last| current.date > last)
                 }),
-            can_reopen: CompletionRules::can_reopen(first_open, last),
+            can_reopen: CompletionRules::can_reopen(first_open, last, entry.is_ended),
             completions,
             disputed,
             entry,
