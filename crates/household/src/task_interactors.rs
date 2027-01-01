@@ -7,7 +7,7 @@ use mentalibra_core::{
     answer_rules::{AnswerProblem, AnswerRules},
     due_factory::DueFactory,
     hand_over::HandOverStep,
-    household::{DeviceId, OfferId, TaskId},
+    household::{DeviceId, OfferId, TaskId, Timestamp},
     local_time::LocalTime,
     membership::Membership,
     next_step_update::NextStepUpdate,
@@ -286,8 +286,12 @@ impl TaskInteractors {
         let Some(chosen) = DeviceId::parse(&input.device_id) else {
             return Ok(AnswerTaskOutcome::Missing);
         };
-        let shown = input.shown_device_ids.iter();
-        let shown: Vec<_> = shown.filter_map(|id| DeviceId::parse(id)).collect();
+        let shown = input.shown.iter().filter_map(|answer| {
+            let unix_millis = answer.answered_at.parse().ok()?;
+            let device_id = DeviceId::parse(&answer.device_id)?;
+            Some((device_id, Timestamp { unix_millis }))
+        });
+        let shown: Vec<_> = shown.collect();
         let local_time = ClockProvider::read_local_time();
         let device_id = self.session.read_locked_keyring().device_id;
         let mut refused = None;
@@ -485,7 +489,6 @@ mod tests {
 
     use jiff::civil::{date, time};
     use mentalibra_core::{
-        household::Timestamp,
         next_step::NextStep,
         question::{Answer, Question},
         season::Season,
@@ -498,7 +501,7 @@ mod tests {
     use crate::{
         dialog::{
             AnswerValue, DueInput, NextStepInput, NextTaskInput, QuestionInput, RhythmInput,
-            RhythmUnit, TaskGroup,
+            RhythmUnit, ShownAnswer, TaskGroup,
         },
         setup_interactors::test_data::*,
     };
@@ -726,16 +729,24 @@ mod tests {
         assert!(dispute.answers.iter().all(|it| it.answered_by.is_some()));
         let ids = dispute.answers.iter().map(|it| it.device_id.clone());
         let ids: Vec<_> = ids.collect();
-        let choose = |device_id: &str, shown: &[String]| {
+        let choose_at = |device_id: &str, shown: &[String], answered_at: &str| {
+            let shown = shown.iter().map(|device_id| ShownAnswer {
+                device_id: device_id.clone(),
+                answered_at: answered_at.into(),
+            });
             let input = AnswerChoiceInput {
                 key: key(&task_id.to_string(), 1),
                 device_id: device_id.into(),
-                shown_device_ids: shown.to_vec(),
+                shown: shown.collect(),
             };
             interactors.choose_answer(&input).unwrap()
         };
+        let answered_at = &dispute.answers[0].answered_at;
+        let choose = |device_id: &str, shown: &[String]| choose_at(device_id, shown, answered_at);
         assert_eq!(choose("odd", &ids), AnswerTaskOutcome::Missing);
         assert_eq!(choose(&ids[1], &ids[1..]), AnswerTaskOutcome::OutOfDate);
+        let earlier = choose_at(&ids[1], &ids, "4");
+        assert_eq!(earlier, AnswerTaskOutcome::OutOfDate);
         assert_eq!(choose(&ids[1], &ids), AnswerTaskOutcome::Saved);
         assert_eq!(rows(), []);
         assert_eq!(choose(&ids[1], &ids), AnswerTaskOutcome::Missing);

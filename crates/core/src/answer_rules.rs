@@ -2,7 +2,7 @@
 
 use crate::{
     completion_rules::{CompletionRules, OccurrenceState},
-    household::DeviceId,
+    household::{DeviceId, Timestamp},
     question::{Answer, Question},
     size::SizeProblem,
     size_rules::SizeRules,
@@ -47,19 +47,20 @@ impl AnswerRules {
         Ok(())
     }
 
-    /// The answer of this device, if it can still be chosen. `shown` are the
-    /// devices whose answers the page showed.
+    /// The answer of this device, if it can still be chosen. `shown` is what
+    /// the page showed: which device answered, and when. Somebody may have
+    /// answered anew on the same device since.
     pub fn check_choice<'a>(
         occurrence: &'a TaskOccurrence,
         number: u32,
         chosen: DeviceId,
-        shown: &[DeviceId],
+        shown: &[(DeviceId, Timestamp)],
     ) -> Result<&'a Completion, AnswerProblem> {
         let disputed = &occurrence.disputed;
         if disputed.first().is_none_or(|first| first.number != number) {
             return Err(AnswerProblem::Missing);
         }
-        let is_shown = |it: &Completion| shown.contains(&it.device_id);
+        let is_shown = |it: &Completion| shown.contains(&(it.device_id, it.at));
         let chosen = disputed.iter().find(|it| it.device_id == chosen);
         match chosen {
             Some(chosen) if disputed.iter().all(is_shown) => Ok(chosen),
@@ -92,7 +93,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        household::{MemberId, Timestamp},
+        household::MemberId,
         next_step::NextStep,
         question::test_data::{new_size, shoes_fit, sold},
         size::{SizeKind, test_data::today},
@@ -187,8 +188,10 @@ mod tests {
         let mut entry = asking(sold());
         entry.task.completions = vec![said(one, Answer::Yes), said(two, Answer::No)];
         let occurrence = TaskOccurrences::find(entry.clone(), &today());
+        let at = completion(1, date(2026, 12, 1)).at;
         let choose = |number, chosen, shown: &[DeviceId]| {
-            AnswerRules::check_choice(&occurrence, number, chosen, shown).cloned()
+            let shown: Vec<_> = shown.iter().map(|id| (*id, at)).collect();
+            AnswerRules::check_choice(&occurrence, number, chosen, &shown).cloned()
         };
         assert_eq!(choose(1, two, &[one, two]), Ok(said(two, Answer::No)));
         assert_eq!(
@@ -199,9 +202,13 @@ mod tests {
         assert_eq!(choose(1, two, &[two]), outdated);
         assert_eq!(choose(1, three, &[one, two, three]), outdated);
         assert_eq!(choose(2, two, &[one, two]), Err(AnswerProblem::Missing));
+        // Answered anew on the same device in the meantime.
+        let earlier = Timestamp { unix_millis: -1 };
+        let choice = AnswerRules::check_choice(&occurrence, 1, two, &[(one, at), (two, earlier)]);
+        assert_eq!(choice, Err(AnswerProblem::OutOfDate));
         entry.task.completions.pop();
         let settled = TaskOccurrences::find(entry, &today());
-        let choice = AnswerRules::check_choice(&settled, 1, one, &[one]);
+        let choice = AnswerRules::check_choice(&settled, 1, one, &[(one, at)]);
         assert_eq!(choice, Err(AnswerProblem::Missing));
     }
 }

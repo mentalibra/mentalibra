@@ -216,6 +216,7 @@ fn describe_dispute(disputed: &[Completion], names: &Names<'_>) -> Option<Answer
         });
         Some(GivenAnswer {
             device_id: completion.device_id.to_string(),
+            answered_at: completion.at.unix_millis.to_string(),
             answered_by: person.map(|person| person.name.clone()),
             answer: completion.answer.as_ref()?.into(),
             next_titles: titles.collect(),

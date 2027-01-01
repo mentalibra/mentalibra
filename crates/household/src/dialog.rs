@@ -131,7 +131,15 @@ pub struct AnswerChoiceInput {
     /// Hexadecimal. The one that gave the right answer.
     pub device_id: String,
     /// All that the page showed.
-    pub shown_device_ids: Vec<String>,
+    pub shown: Vec<ShownAnswer>,
+}
+
+/// One answer as the page showed it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ShownAnswer {
+    /// Hexadecimal.
+    pub device_id: String,
+    pub answered_at: String,
 }
 
 /// How answering a question ended.
@@ -159,6 +167,9 @@ pub struct AnswerDispute {
 pub struct GivenAnswer {
     /// Hexadecimal.
     pub device_id: String,
+    /// In milliseconds. As a text, because a wrong clock may give a number that
+    /// is too large for the page.
+    pub answered_at: String,
     /// Missing if the person does not belong to the household any more.
     pub answered_by: Option<String>,
     pub answer: AnswerValue,

@@ -132,6 +132,7 @@ export type AnswerDispute = {
   number: number;
   answers: {
     device_id: string;
+    answered_at: string;
     answered_by: string | null;
     answer: Answer;
     next_titles: string[];
@@ -279,7 +280,11 @@ export const chooseAnswer = (row: TaskRow, device_id: string) =>
     input: {
       key: { ...keyOf(row), number: row.dispute?.number ?? row.number },
       device_id,
-      shown_device_ids: row.dispute?.answers.map((it) => it.device_id) ?? [],
+      shown:
+        row.dispute?.answers.map(({ device_id, answered_at }) => ({
+          device_id,
+          answered_at,
+        })) ?? [],
     },
   });
 
