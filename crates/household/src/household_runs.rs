@@ -1,6 +1,6 @@
 //! What happens with the routines of the household day by day.
 
-use jiff::civil::Date;
+use jiff::{ToSpan, civil::Date};
 use mentalibra_core::{
     household::AreaDocument,
     routine::Routine,
@@ -15,6 +15,9 @@ use mentalibra_store::save_error::SaveError;
 use serde::Serialize;
 
 use crate::{area_changes::AreaChanges, session::Session};
+
+/// So far back, evenings still say something about the next ones.
+const RECENT_DAYS: i32 = 56;
 
 /// How changing a run ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -48,6 +51,24 @@ impl HouseholdRuns {
     pub fn find(&self, key: RunKey) -> Option<(Routine, RoutineRun)> {
         let family = self.session.read_open_household().into_family_area();
         find_in(&family.document, key)
+    }
+
+    /// The runs of the last eight weeks that somebody began. It looks at one
+    /// day after the other, however many days another device made up.
+    ///
+    /// # Panics
+    /// If the household is locked.
+    pub fn list_recent(&self, routines: &[Routine], today: Date) -> Vec<RoutineRun> {
+        let family = self.session.read_open_household().into_family_area();
+        let family = &family.document;
+        // Somewhere else it may already be tomorrow.
+        let days = (-1..=RECENT_DAYS).filter_map(|ago| today.checked_sub(ago.days()).ok());
+        let days: Vec<_> = days.collect();
+        let runs = routines.iter().flat_map(|routine| {
+            let days = days.iter();
+            days.filter_map(move |day| Self::read(family, routine, *day))
+        });
+        runs.filter(|run| !run.begun.is_empty()).collect()
     }
 
     /// `None` if the time zone of the routine is unknown.

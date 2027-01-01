@@ -4,7 +4,15 @@ import {
   newRoutine,
   routineTemplates,
 } from "./routineTemplates.ts";
-import { moved, stepsText, typedMinutes, weekdaysText } from "./routines.ts";
+import {
+  moved,
+  stepsText,
+  suggestionText,
+  typedMinutes,
+  weekdaysText,
+  withSuggestion,
+  type Suggestion,
+} from "./routines.ts";
 
 const persons = [
   { person_id: "a", name: "Alex", is_member: true, is_me: false },
@@ -69,5 +77,59 @@ describe("texts", () => {
       { ...step, title: "Eat", minutes: 40 },
     ];
     expect(stepsText(steps)).toBe("Cook (30), Eat (40)");
+  });
+});
+
+describe("suggestions", () => {
+  const draft = {
+    ...newRoutine("en", emptyTemplate, persons),
+    goal_time: "20:00:00",
+    steps: [
+      { step_id: "1", title: "Cook", minutes: 30, is_break: false },
+      { step_id: "2", title: "Eat", minutes: 40, is_break: false },
+    ],
+  };
+  const suggested = (suggestion: Suggestion | null) =>
+    withSuggestion({
+      routine_id: "r",
+      title: "Evening",
+      starts_at: "18:50:00",
+      other_time_zone: null,
+      person_names: [],
+      paused_until: null,
+      draft,
+      other_steps: [],
+      is_readable: true,
+      suggestion,
+    });
+
+  it("change one step", () => {
+    const longer: Suggestion = {
+      kind: "LongerStep",
+      value: {
+        step_id: "2",
+        title: "Eat",
+        minutes: 55,
+        starts_at: "18:35:00",
+      },
+    };
+    expect(suggestionText("en", longer)).toBe(
+      "Eat usually takes about 55 minutes. Shall I plan more time for it? Then it begins at 18:35.",
+    );
+    const [cook, eat] = draft.steps;
+    const steps = [cook, { ...eat, minutes: 55 }];
+    expect(suggested(longer)).toEqual({ ...draft, steps });
+  });
+
+  it("move the goal", () => {
+    const later: Suggestion = {
+      kind: "LaterStart",
+      value: { usual_start: "19:15:00", goal_time: "20:25:00" },
+    };
+    expect(suggestionText("de", later)).toBe(
+      "Meist geht es gegen 19:15 los. Passt euch 20:25 als Ziel besser?",
+    );
+    expect(suggested(later)).toEqual({ ...draft, goal_time: "20:25:00" });
+    expect(suggested(null)).toBe(draft);
   });
 });

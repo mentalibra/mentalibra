@@ -2,18 +2,18 @@
 
 use std::cmp::Reverse;
 
-use jiff::civil::Time;
+use jiff::{ToSpan, civil::Time};
 use mentalibra_core::{
     household::MemberId,
     local_time::LocalTime,
-    routine::{PlannedStep, Routine, RoutineTimes},
+    routine::{PlannedStep, Routine, RoutineSuggestion, RoutineTimes},
     routine_rules::RoutineRules,
     routine_schedule::RoutineSchedule,
     time_zone_conversion::TimeZoneConversion,
 };
 
 use crate::{
-    dialog::{PersonName, RoutineFilter, RoutineRow, StepRow},
+    dialog::{PersonName, RoutineFilter, RoutineRow, StepRow, SuggestionRow},
     list_draft_mapping::shorten,
 };
 
@@ -23,22 +23,26 @@ pub(crate) struct RoutineOverview;
 
 impl RoutineOverview {
     /// In the order of the day. Trash begins with the latest one.
-    pub fn build(
-        filter: RoutineFilter,
-        mut routines: Vec<Routine>,
-        persons: &[PersonName],
-        local_time: &LocalTime,
-    ) -> Vec<RoutineRow> {
+    pub fn select(filter: RoutineFilter, mut routines: Vec<Routine>) -> Vec<Routine> {
         routines.retain(|routine| routine.trashed_at.is_some() == (filter == RoutineFilter::Trash));
         routines.sort_by_key(|routine| {
             // Only routines in the trash have been trashed.
             let trashed_at = Reverse(routine.trashed_at);
             (trashed_at, routine.goal_time, routine.routine_id)
         });
-        let routines = routines.iter();
         routines
-            .map(|routine| create_row(routine, persons, local_time))
-            .collect()
+    }
+
+    pub fn build<'a>(
+        routines: impl Iterator<Item = (&'a Routine, Option<RoutineSuggestion>)>,
+        persons: &[PersonName],
+        local_time: &LocalTime,
+    ) -> Vec<RoutineRow> {
+        let rows = routines.map(|(routine, suggestion)| RoutineRow {
+            suggestion: suggestion.and_then(|suggestion| describe(routine, suggestion, local_time)),
+            ..create_row(routine, persons, local_time)
+        });
+        rows.collect()
     }
 
     /// The steps with the time each begins, on the clock of the routine.
@@ -77,7 +81,32 @@ fn create_row(routine: &Routine, persons: &[PersonName], local_time: &LocalTime)
         draft: routine.into(),
         other_steps: other_steps.filter(|_| can_choose).map(Into::into).collect(),
         is_readable: starts_at.is_some(),
+        suggestion: None,
     }
+}
+
+fn describe(
+    routine: &Routine,
+    suggestion: RoutineSuggestion,
+    local_time: &LocalTime,
+) -> Option<SuggestionRow> {
+    Some(match suggestion {
+        RoutineSuggestion::LongerStep { step_id, minutes } => {
+            let mut longer = routine.clone();
+            let step = longer.steps.iter_mut().find(|it| it.step_id == step_id)?;
+            step.minutes = minutes;
+            SuggestionRow::LongerStep {
+                step_id: step_id.to_string(),
+                title: shorten(&step.title),
+                minutes,
+                starts_at: find_start(&longer, local_time)?,
+            }
+        }
+        RoutineSuggestion::LaterStart { minutes, goal_time } => SuggestionRow::LaterStart {
+            usual_start: find_start(routine, local_time)?.wrapping_add(minutes.minutes()),
+            goal_time,
+        },
+    })
 }
 
 fn find_start(routine: &Routine, local_time: &LocalTime) -> Option<Time> {
@@ -136,6 +165,7 @@ mod tests {
                 paused_until: None,
                 created_at: Timestamp { unix_millis: 0 },
                 trashed_at: None,
+                declined_on: None,
                 symbol: None,
             };
             let local_time = LocalTime {
@@ -143,8 +173,7 @@ mod tests {
                 today: "2027-01-05".parse().unwrap(),
                 time_zone: "Europe/Berlin".into(),
             };
-            let rows =
-                RoutineOverview::build(RoutineFilter::Active, vec![routine], &[], &local_time);
+            let rows = RoutineOverview::build([(&routine, None)].into_iter(), &[], &local_time);
             rows[0].other_steps.len()
         };
         assert_eq!(count_offered(vec![step(30)], vec![step(40)]), 1);

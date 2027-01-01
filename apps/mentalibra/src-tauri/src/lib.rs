@@ -221,6 +221,7 @@ pub fn run() {
             routines::edit_routine,
             routines::delete_routine,
             routines::restore_routine,
+            routines::decline_suggestion,
             sizes::show_sizes,
             sizes::save_size,
             sizes::remove_size,

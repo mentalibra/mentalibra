@@ -24,6 +24,7 @@ impl RoutineFactory {
             lead_minutes: draft.lead_minutes,
             holds_back: draft.holds_back,
             paused_until: draft.paused_until,
+            declined_on: None,
             symbol: None,
             created_at: local_time.now,
             trashed_at: None,

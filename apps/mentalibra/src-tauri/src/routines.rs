@@ -77,3 +77,16 @@ pub fn restore_routine(
         })
         .map_err(|error| error.to_string())
 }
+
+#[tauri::command(async)]
+pub fn decline_suggestion(
+    app: AppHandle,
+    interactors: State<'_, SharedInteractors>,
+    routine_id: String,
+) -> Result<ChangeRoutineOutcome, String> {
+    interactors
+        .run(&app, |interactors| {
+            interactors.routines.decline_suggestion(&routine_id)
+        })
+        .map_err(|error| error.to_string())
+}

@@ -35,6 +35,8 @@ pub struct Routine {
     pub holds_back: bool,
     /// The last day on which it does not take place.
     pub paused_until: Option<Date>,
+    /// When somebody last said no to a suggestion.
+    pub declined_on: Option<Date>,
     /// In the plan of the week.
     pub symbol: Option<PlanSymbol>,
     pub created_at: Timestamp,
@@ -50,6 +52,15 @@ pub struct RoutineStep {
     pub title: String,
     pub minutes: u16,
     pub is_break: bool,
+}
+
+/// What would fit better, going by how it went lately.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RoutineSuggestion {
+    /// A step usually takes so many minutes.
+    LongerStep { step_id: StepId, minutes: u16 },
+    /// It usually begins so many minutes later, which leads to this goal.
+    LaterStart { minutes: i64, goal_time: Time },
 }
 
 /// All it takes to calculate when each step begins.
@@ -134,6 +145,7 @@ pub(crate) mod test_data {
             lead_minutes: 15,
             holds_back: true,
             paused_until: None,
+            declined_on: None,
             symbol: None,
             created_at: Timestamp { unix_millis: 7 },
             trashed_at: None,

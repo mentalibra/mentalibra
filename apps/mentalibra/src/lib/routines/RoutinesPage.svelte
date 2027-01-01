@@ -7,12 +7,15 @@
   import { fieldTime } from "#lib/tasks/tasks.ts";
   import RoutineForm from "./RoutineForm.svelte";
   import {
+    declineSuggestion,
     deleteRoutine,
     editRoutine,
     restoreRoutine,
     showRoutines,
     stepsText,
+    suggestionText,
     weekdaysText,
+    withSuggestion,
     type ChangeRoutineOutcome,
     type RoutineFilter,
     type RoutineInput,
@@ -225,6 +228,23 @@
                     )}
                   </button>
                 {/each}
+              </div>
+            {/if}
+            {#if row.suggestion}
+              <div class="versions">
+                <p>{suggestionText(locale, row.suggestion)}</p>
+                <button
+                  class="quiet"
+                  onclick={() => (opened = { draft: withSuggestion(row), row })}
+                >
+                  {t(locale, "routineSeeSuggestion")}
+                </button>
+                <button
+                  class="quiet"
+                  onclick={() => change(declineSuggestion(row.routine_id))}
+                >
+                  {t(locale, "routineDecline")}
+                </button>
               </div>
             {/if}
           {:else}

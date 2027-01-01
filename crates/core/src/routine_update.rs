@@ -40,6 +40,14 @@ impl RoutineUpdate {
         }
     }
 
+    /// Nothing is suggested for a while.
+    pub fn decline_suggestion(routine: Routine, local_time: &LocalTime) -> Routine {
+        Routine {
+            declined_on: Some(local_time.today),
+            ..routine
+        }
+    }
+
     pub fn restore(routine: Routine) -> Routine {
         Routine {
             trashed_at: None,
@@ -117,5 +125,22 @@ mod tests {
         };
         assert_eq!(trashed, expected);
         assert_eq!(RoutineUpdate::restore(trashed), evening());
+    }
+
+    #[test]
+    fn a_declined_suggestion_changes_nothing_the_form_shows() {
+        let local_time = LocalTime {
+            now: Timestamp { unix_millis: 9 },
+            today: date(2026, 12, 28),
+            time_zone: "UTC".into(),
+        };
+        let edit = edit(&evening());
+        let declined = RoutineUpdate::decline_suggestion(evening(), &local_time);
+        assert_eq!(declined.declined_on, Some(local_time.today));
+        let expected = Routine {
+            declined_on: declined.declined_on,
+            ..changed()
+        };
+        assert_eq!(RoutineUpdate::apply(declined, edit), Some(expected));
     }
 }

@@ -950,6 +950,12 @@ export const messages = {
       "Two people changed the steps at the same time. Which ones do you want?",
     routineKeepThis: "Keep these",
     routineTakeThis: "Take these",
+    routineLongerStep:
+      "{title} usually takes about {minutes} minutes. Shall I plan more time for it? Then it begins at {start}.",
+    routineLaterStart:
+      "It usually begins at about {start}. Would {goal} suit you better as the goal?",
+    routineSeeSuggestion: "Have a look",
+    routineDecline: "No, thanks",
     routineUnreadable:
       "This routine cannot be read and does not remind you. Maybe it comes from a newer version of Mentalibra.",
     privateTasksLocked: "Your private area is locked.",
@@ -2276,6 +2282,12 @@ export const messages = {
       "Zwei Personen haben die Schritte gleichzeitig geändert. Welche sollen gelten?",
     routineKeepThis: "Diese behalten",
     routineTakeThis: "Diese übernehmen",
+    routineLongerStep:
+      "{title} dauert meist etwa {minutes} Minuten. Soll ich dafür mehr Zeit einplanen? Dann geht es um {start} los.",
+    routineLaterStart:
+      "Meist geht es gegen {start} los. Passt euch {goal} als Ziel besser?",
+    routineSeeSuggestion: "Ansehen",
+    routineDecline: "Nein danke",
     routineUnreadable:
       "Dieser Ablauf ist nicht lesbar und erinnert nicht. Vielleicht stammt er aus einer neueren Version von Mentalibra.",
     privateTasksLocked: "Dein privater Bereich ist zu.",
