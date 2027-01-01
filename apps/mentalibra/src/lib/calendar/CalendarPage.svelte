@@ -11,6 +11,7 @@
     dayToBegin,
     deleteEvent,
     deleteEventDay,
+    deleteEventRest,
     formatDay,
     hasSingleDays,
     hoursOf,
@@ -19,6 +20,7 @@
     periodName,
     restoreEvent,
     restoreEventDay,
+    restoreEventRest,
     showCalendar,
     showDeletedEvents,
     startOf,
@@ -29,10 +31,12 @@
     type CalendarSummary,
     type CalendarView,
     type ChangeEventOutcome,
+    type DeleteRestOutcome,
     type EditEventOutcome,
     type EventInput,
     type EventScope,
     type EventSummary,
+    type SeriesRemoval,
   } from "./calendar.ts";
   import BusyView from "./BusyView.svelte";
   import EventForm from "./EventForm.svelte";
@@ -56,7 +60,12 @@
   let creating = $state<EventInput | null>(null);
   let editing = $state<EventSummary | null>(null);
   /** What was just deleted, as long as it can be undone here. */
-  let deleted = $state<{ event: EventSummary; scope: EventScope } | null>(null);
+  let deleted = $state<{
+    event: EventSummary;
+    scope: EventScope;
+    /** Of this day and all that follow. */
+    removal?: SeriesRemoval;
+  } | null>(null);
   /** What is to be deleted and under which date it was tapped, until it is
    * clear whether that is one day or all. */
   let deleting = $state.raw<{ event: EventSummary; date: string } | null>(null);
@@ -158,6 +167,17 @@
   }
 
   async function remove(event: EventSummary, scope: EventScope) {
+    if (scope === "FromHereOn") {
+      let removal: SeriesRemoval | undefined;
+      const removing = deleteEventRest(dayKeyOf(event));
+      const noting = removing.then((outcome: DeleteRestOutcome) => {
+        if (outcome.kind !== "Deleted") return "Missing" as const;
+        removal = outcome.value;
+        return "Saved" as const;
+      });
+      if (await change(noting)) deleted = { event, scope, removal };
+      return;
+    }
     const removing =
       scope === "OnlyThis"
         ? deleteEventDay(dayKeyOf(event))
@@ -165,12 +185,15 @@
     if (await change(removing)) deleted = { event, scope };
   }
 
-  const bringBack = ({ event, scope }: NonNullable<typeof deleted>) =>
-    change(
-      scope === "OnlyThis"
-        ? restoreEventDay(dayKeyOf(event))
-        : restoreEvent(event.key),
-    );
+  function restore({ event, scope, removal }: NonNullable<typeof deleted>) {
+    if (removal) return restoreEventRest(removal);
+    return scope === "OnlyThis"
+      ? restoreEventDay(dayKeyOf(event))
+      : restoreEvent(event.key);
+  }
+
+  const bringBack = (last: NonNullable<typeof deleted>) =>
+    change(restore($state.snapshot(last)));
 
   function deletedText({ event, scope }: NonNullable<typeof deleted>) {
     if (scope === "All") {
@@ -178,7 +201,8 @@
       return withTitle(isSeries ? "seriesDeleted" : "taskDeleted", event);
     }
     const day = formatDay(locale, startOf(event.time), { dateStyle: "medium" });
-    return withTitle("eventDayDeleted", event).replace("{day}", () => day);
+    const text = scope === "OnlyThis" ? "eventDayDeleted" : "eventRestDeleted";
+    return withTitle(text, event).replace("{day}", () => day);
   }
 
   function finish(isBlockMissing = false) {
@@ -271,11 +295,7 @@
     }}
     {@attach (question) => question.scrollIntoView({ block: "nearest" })}
   >
-    <ScopeChoice
-      question="scopeOfDelete"
-      day={startOf(event.time)}
-      bind:value={scope}
-    />
+    <ScopeChoice question="scopeOfDelete" {event} bind:value={scope} />
     <button>{t(locale, "deleteChosen")}</button>
     <button type="button" class="quiet" onclick={() => (deleting = null)}>
       {t(locale, "cancel")}

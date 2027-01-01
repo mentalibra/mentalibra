@@ -14,8 +14,10 @@
   import {
     createEvent,
     draftOfDay,
+    draftOfRest,
     editEvent,
     editEventDay,
+    editEventRest,
     eventVisibilities,
     dayKeyOf,
     formatDay,
@@ -55,6 +57,7 @@
     NoWeekday: "taskNoWeekday",
     EveryOutOfRange: "taskEveryOutOfRange",
     LastDateBeforeStart: "eventLastDateBeforeStart",
+    SeriesGoesOn: "eventSeriesGoesOn",
     TooLongToRepeat: "eventTooLongToRepeat",
     DateOutOfRange: "taskDateOutOfRange",
   };
@@ -76,6 +79,7 @@
   /** Whoever changes only this day cannot change the past by accident. */
   let scope = $state<EventScope>(day ? "OnlyThis" : "All");
   const isSingleDay = $derived(scope === "OnlyThis");
+  const isAll = $derived(scope === "All");
   let title = $state(before.title);
   let place = $state(before.place ?? "");
   let isWholeDay = $state(!timed);
@@ -117,8 +121,8 @@
           ? { rhythm: { ...rhythm, every }, last_date: lastDate || null }
           : null,
       person_ids: personIds,
-      visibility: isSingleDay ? before.visibility : visibility,
-      busy_reason: isSingleDay ? before.busy_reason : busyReason,
+      visibility: isAll ? visibility : before.visibility,
+      busy_reason: isAll ? busyReason : before.busy_reason,
     };
   });
   const isTitleProblem = $derived(problem?.startsWith("Title"));
@@ -152,10 +156,21 @@
   function chooseScope(chosen: EventScope) {
     if (chosen === scope) return;
     const dates = [startOf(before.time), startOf(whole.time)] as const;
-    const [from, to] = chosen === "All" ? dates : [dates[1], dates[0]];
-    start = shiftDate(start, from, to);
-    end = shiftDate(end, from, to);
+    // Both others are about the day that was tapped.
+    if (chosen === "All" || isAll) {
+      const [from, to] = isAll ? [dates[1], dates[0]] : dates;
+      start = shiftDate(start, from, to);
+      end = shiftDate(end, from, to);
+    }
     scope = chosen;
+  }
+
+  function change(event: EventSummary, after: EventInput) {
+    if (isAll) return editEvent(event.key, whole, after);
+    const key = dayKeyOf(event);
+    return isSingleDay
+      ? editEventDay(key, before, after)
+      : editEventRest(key, draftOfRest(event), after);
   }
 
   const written = () => JSON.stringify([scope, input]);
@@ -177,9 +192,7 @@
     try {
       const after = $state.snapshot(input);
       const outcome = edited
-        ? await (isSingleDay
-            ? editEventDay(dayKeyOf(edited), before, after)
-            : editEvent(edited.key, whole, after))
+        ? await change(edited, after)
         : await createEvent(after);
       if (outcome.kind === "Invalid") problem = outcome.value;
       else if (outcome.kind === "PrivateAreaLocked") needsPin = true;
@@ -218,15 +231,16 @@
     if (failure === "eventTimeMissing") failure = null;
   }}
 >
-  {#if day}
+  {#if day && edited}
     <ScopeChoice
       question="scopeOfEdit"
-      day={startOf(day.time)}
+      event={edited}
       bind:value={() => scope, chooseScope}
     />
   {/if}
   {#if edited && whole.rhythm && !isSingleDay}
-    <p>{t(locale, "eventAllDaysChange")}</p>
+    <p>{t(locale, isAll ? "eventAllDaysChange" : "eventRestChanges")}</p>
+    <p class="hint">{t(locale, "eventChangedDaysStay")}</p>
   {/if}
   <Field
     label={t(locale, "eventTitle")}
@@ -292,7 +306,7 @@
       <p class="hint">{rhythmHint}</p>
     {/if}
   {/if}
-  {#if !isSingleDay}
+  {#if isAll}
     <fieldset>
       <legend>{t(locale, "eventVisibility")}</legend>
       {#each eventVisibilities as name (name)}

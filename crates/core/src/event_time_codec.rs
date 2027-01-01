@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
     event::{BusyTime, EventRecurrence, EventRule, EventTime},
+    event_schedule_factory::start_of,
     household::Timestamp,
     task::{Recurrence, Rhythm},
 };
@@ -45,9 +46,11 @@ struct StoredRecurrence {
     rule: StoredRule,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last_date: Option<Date>,
+    /// Only if it is not the first day.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    counted_from: Option<Date>,
 }
 
-/// Counted from the first day.
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum StoredRule {
@@ -163,6 +166,11 @@ fn encode_event_time(time: &EventTime, recurrence: Option<&EventRecurrence>) -> 
         recurrence: recurrence.map(|recurrence| StoredRecurrence {
             rule: encode_rule(&recurrence.rule),
             last_date: recurrence.last_date,
+            counted_from: match &recurrence.rule {
+                EventRule::Rhythm(rhythm) => Some(rhythm.start),
+                EventRule::Imported(_) => None,
+            }
+            .filter(|start| *start != start_of(time)),
         }),
     }
 }
@@ -209,13 +217,13 @@ fn decode_event_time(stored: StoredEventTime) -> Option<(EventTime, Option<Event
             time_zone,
         },
     };
-    let (EventTime::AllDay {
-        first_day: start, ..
-    }
-    | EventTime::Timed { start, .. }) = time;
     let recurrence = match stored.recurrence {
-        Some(StoredRecurrence { rule, last_date }) => Some(EventRecurrence {
-            rule: decode_rule(rule, start)?,
+        Some(StoredRecurrence {
+            rule,
+            last_date,
+            counted_from,
+        }) => Some(EventRecurrence {
+            rule: decode_rule(rule, counted_from.unwrap_or_else(|| start_of(&time)))?,
             last_date,
         }),
         None => None,
@@ -377,5 +385,26 @@ mod tests {
             weekdays: vec![Weekday::Tuesday, Weekday::Monday],
         });
         assert_eq!(recurrence, Some(expected));
+    }
+
+    #[test]
+    fn a_rhythm_that_is_counted_from_an_earlier_day_says_so() {
+        let last = date(2027, 1, 31);
+        let february = afternoon(date(2027, 2, 28));
+        let recurrence = |start| EventRecurrence {
+            rule: EventRule::Rhythm(Recurrence {
+                start,
+                every: NonZeroU16::MIN,
+                rhythm: Rhythm::Months,
+            }),
+            last_date: None,
+        };
+        let earlier = EventTimeCodec::encode(&february, Some(&recurrence(last)));
+        assert!(earlier.contains(r#""counted_from":"2027-01-31""#));
+        let decoded = EventTimeCodec::decode(&earlier);
+        assert_eq!(decoded, Some((february.clone(), Some(recurrence(last)))));
+        let usual = recurrence(date(2027, 2, 28));
+        let usual = EventTimeCodec::encode(&february, Some(&usual));
+        assert!(!usual.contains("counted_from"));
     }
 }

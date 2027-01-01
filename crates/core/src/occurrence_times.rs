@@ -147,7 +147,8 @@ fn list_times(
     // What began some days before can still go on.
     let days_before = (count_days(time) - 1).days();
     let days = DateRange {
-        first_day: days.first_day.saturating_sub(days_before),
+        // It may be counted from an earlier day.
+        first_day: (days.first_day.saturating_sub(days_before)).max(start_of(time)),
         last_day: days.last_day.min(last_date),
     };
     let dates = RecurrenceSchedule::list_between(recurrence, days).into_iter();

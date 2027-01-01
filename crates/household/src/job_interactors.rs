@@ -554,6 +554,7 @@ mod tests {
                     recurrence: None,
                     excluded_days: std::collections::BTreeSet::new(),
                     series: None,
+                    continues: None,
                     person_ids: std::collections::BTreeSet::new(),
                     busy_id: None,
                     busy_reason: BusyReason::BusyOnly,

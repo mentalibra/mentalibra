@@ -25,9 +25,61 @@ impl BusyBlockFactory {
         Some(BusyBlock {
             busy_id: event.busy_id?,
             member_id: me,
-            time: create_time(event),
+            time: Self::create_time(event),
             label: create_label(event),
         })
+    }
+
+    /// When the event keeps me busy.
+    pub(crate) fn create_time(event: &Event) -> BusyTime {
+        // The rule of another calendar can say more than when I am busy, and this
+        // app shows only the first time of it anyway.
+        if let Some(
+            recurrence @ EventRecurrence {
+                rule: EventRule::Rhythm(_),
+                ..
+            },
+        ) = &event.recurrence
+        {
+            return BusyTime::Recurring {
+                time: event.time.clone(),
+                recurrence: recurrence.clone(),
+                excluded_days: event.excluded_days.clone(),
+            };
+        }
+        match &event.time {
+            EventTime::AllDay {
+                first_day,
+                last_day,
+            } => BusyTime::Days {
+                first_day: *first_day,
+                last_day: *last_day,
+            },
+            EventTime::Timed {
+                start,
+                start_time,
+                end,
+                end_time,
+                time_zone,
+            } => {
+                let at = |date, time| {
+                    let time_zone = time_zone.clone();
+                    TimeZoneConversion::to_timestamp(date, &DueTime { time, time_zone })
+                };
+                match (at(*start, *start_time), at(*end, *end_time)) {
+                    (Ok(from), Ok(until)) => BusyTime::Span {
+                        from,
+                        // An hour skipped by a clock change can turn both around.
+                        until: until.max(from),
+                    },
+                    // Better busy for whole days than not at all.
+                    _ => BusyTime::Days {
+                        first_day: *start,
+                        last_day: *end,
+                    },
+                }
+            }
+        }
     }
 }
 
@@ -36,57 +88,6 @@ fn create_label(event: &Event) -> Option<BusyLabel> {
         BusyReason::BusyOnly => None,
         BusyReason::Category(category) => Some(BusyLabel::Category(category)),
         BusyReason::Title => Some(BusyLabel::Text(event.title.clone())),
-    }
-}
-
-fn create_time(event: &Event) -> BusyTime {
-    // The rule of another calendar can say more than when I am busy, and this
-    // app shows only the first time of it anyway.
-    if let Some(
-        recurrence @ EventRecurrence {
-            rule: EventRule::Rhythm(_),
-            ..
-        },
-    ) = &event.recurrence
-    {
-        return BusyTime::Recurring {
-            time: event.time.clone(),
-            recurrence: recurrence.clone(),
-            excluded_days: event.excluded_days.clone(),
-        };
-    }
-    match &event.time {
-        EventTime::AllDay {
-            first_day,
-            last_day,
-        } => BusyTime::Days {
-            first_day: *first_day,
-            last_day: *last_day,
-        },
-        EventTime::Timed {
-            start,
-            start_time,
-            end,
-            end_time,
-            time_zone,
-        } => {
-            let at = |date, time| {
-                let time_zone = time_zone.clone();
-                TimeZoneConversion::to_timestamp(date, &DueTime { time, time_zone })
-            };
-            match (at(*start, *start_time), at(*end, *end_time)) {
-                (Ok(from), Ok(until)) => BusyTime::Span {
-                    from,
-                    // An hour skipped by a clock change can turn both around.
-                    until: until.max(from),
-                },
-                // Better busy for whole days than not at all.
-                _ => BusyTime::Days {
-                    first_day: *start,
-                    last_day: *end,
-                },
-            }
-        }
     }
 }
 

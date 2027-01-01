@@ -328,14 +328,24 @@ pub struct EventEditInput {
 }
 
 /// Names one day of an event that comes back.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EventDayKey {
     pub event: EventKey,
     /// The day it starts, on the clock of its time zone.
     pub day: Date,
 }
 
-/// What was changed about one day of an event that comes back.
+/// Where an event that comes back was ended. The page hands it back to undo
+/// that.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeriesRemoval {
+    /// The first day that is gone.
+    pub key: EventDayKey,
+    /// In milliseconds. The days that were deleted along with it have the same.
+    pub removed_at: i64,
+}
+
+/// What was changed about one day of an event that comes back, or from it on.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct EventDayEditInput {
     pub key: EventDayKey,

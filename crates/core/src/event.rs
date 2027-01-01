@@ -26,6 +26,8 @@ pub struct Event {
     pub excluded_days: BTreeSet<Date>,
     /// The day of a series it takes the place of, if it does.
     pub series: Option<SeriesLink>,
+    /// The first series, and from which day on this event goes on for it.
+    pub continues: Option<SeriesLink>,
     /// Whom it is about: members and cared-for persons.
     pub person_ids: BTreeSet<MemberId>,
     /// The block that tells the others I am busy. Only the event knows of
@@ -43,6 +45,18 @@ pub struct Event {
 pub struct SeriesLink {
     pub event_id: EventId,
     pub day: Date,
+}
+
+/// What a series and all that continue it have in common. It is kept only with
+/// the first one, so that whatever another device decides meanwhile also
+/// counts for the later ones.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeriesPlan {
+    /// The first series.
+    pub event_id: EventId,
+    /// From each of these days on, another event goes on, or nothing.
+    pub split_days: BTreeSet<Date>,
+    pub excluded_days: BTreeSet<Date>,
 }
 
 /// Where an event comes from. Only those of Mentalibra can be changed here.
@@ -277,6 +291,7 @@ pub(crate) mod test_data {
                 event_id: EventId::from_bytes([0x5e; 16]),
                 day: date(2027, 1, 6),
             }),
+            continues: None,
             person_ids: BTreeSet::from([MemberId::from_bytes([3; 16])]),
             busy_id: Some(BusyId::from_bytes([9; 16])),
             busy_reason: BusyReason::BusyOnly,
@@ -292,6 +307,7 @@ pub(crate) mod test_data {
             recurrence: None,
             excluded_days: BTreeSet::new(),
             series: None,
+            continues: None,
             person_ids: BTreeSet::new(),
             busy_id: None,
             ..full_event()

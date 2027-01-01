@@ -1,10 +1,10 @@
 //! Commands behind the calendar page. They only call the interactors.
 
 use mentalibra_household::{
-    calendar_interactors::CreateEventOutcome,
+    calendar_interactors::{CreateEventOutcome, DeleteRestOutcome},
     dialog::{
         CalendarPeriod, CalendarSummary, EventDayEditInput, EventDayKey, EventEditInput,
-        EventInput, EventKey, EventSummary,
+        EventInput, EventKey, EventSummary, SeriesRemoval,
     },
     household_events::{ChangeEventOutcome, EditEventOutcome},
 };
@@ -112,6 +112,45 @@ pub fn restore_event_day(
     interactors
         .run(&app, |interactors| {
             interactors.calendar.restore_event_day(&key)
+        })
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(async)]
+pub fn edit_event_rest(
+    app: AppHandle,
+    interactors: State<'_, SharedInteractors>,
+    input: EventDayEditInput,
+) -> Result<EditEventOutcome, String> {
+    interactors
+        .run(&app, |interactors| {
+            interactors.calendar.edit_event_rest(input)
+        })
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(async)]
+pub fn delete_event_rest(
+    app: AppHandle,
+    interactors: State<'_, SharedInteractors>,
+    key: EventDayKey,
+) -> Result<DeleteRestOutcome, String> {
+    interactors
+        .run(&app, |interactors| {
+            interactors.calendar.delete_event_rest(key)
+        })
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(async)]
+pub fn restore_event_rest(
+    app: AppHandle,
+    interactors: State<'_, SharedInteractors>,
+    removal: SeriesRemoval,
+) -> Result<EditEventOutcome, String> {
+    interactors
+        .run(&app, |interactors| {
+            interactors.calendar.restore_event_rest(&removal)
         })
         .map_err(|error| error.to_string())
 }
