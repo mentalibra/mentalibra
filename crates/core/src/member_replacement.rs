@@ -4,8 +4,10 @@ use automerge::{AutoCommit, ObjId, ROOT, ReadDoc};
 
 use crate::{
     area_schema as schema,
-    document_fields::{child, delete, new_map, put, scalar, text},
+    document_fields::{child, delete, new_map, put, scalar, text, values},
     household::{AreaDocument, Member, MemberId},
+    responsibility_codec::ResponsibilityCodec,
+    task_assignment_codec::TaskAssignmentCodec,
 };
 
 /// Writes another identifier wherever an area names a member.
@@ -22,8 +24,8 @@ impl MemberReplacement {
     /// they are in the household already, their name and settings stay.
     pub fn replace(mut area: AreaDocument, former: MemberId, member: &Member) -> AreaDocument {
         let mut renaming = Renaming {
-            former: former.to_string(),
-            new: member.member_id.to_string(),
+            former,
+            new: member.member_id,
             document: &mut area.document,
         };
         renaming.replace_member(&member.name);
@@ -38,8 +40,8 @@ impl MemberReplacement {
 }
 
 struct Renaming<'a> {
-    former: String,
-    new: String,
+    former: MemberId,
+    new: MemberId,
     document: &'a mut AutoCommit,
 }
 
@@ -59,10 +61,11 @@ impl Renaming<'_> {
         let Some(members) = child(self.document, &ROOT, schema::MEMBERS) else {
             return;
         };
-        if child(self.document, &members, &self.former).is_some() {
-            delete(self.document, &members, &self.former);
-            if child(self.document, &members, &self.new).is_none() {
-                let entry = new_map(self.document, &members, &self.new);
+        let (former, new) = (self.former.to_string(), self.new.to_string());
+        if child(self.document, &members, &former).is_some() {
+            delete(self.document, &members, &former);
+            if child(self.document, &members, &new).is_none() {
+                let entry = new_map(self.document, &members, &new);
                 put(self.document, &entry, schema::NAME, name);
             }
         }
@@ -91,6 +94,8 @@ impl Renaming<'_> {
             self.replace_in_task(key);
         } else if key.starts_with(schema::ROUTINE) {
             self.replace_in_routine(key);
+        } else if key.starts_with(schema::RESPONSIBILITY) {
+            self.replace_in_responsibility(key);
         } else if key.starts_with(schema::LIST_ITEM)
             && let Some(item) = child(self.document, &ROOT, key)
         {
@@ -104,6 +109,12 @@ impl Renaming<'_> {
         };
         self.replace_value(&task, schema::ASSIGNEE);
         self.replace_in_child(&task, schema::SUBSTITUTE, schema::ASSIGNEE);
+        let (former, new) = (self.former, self.new);
+        for key in [schema::ASSIGNED, schema::STAND_IN] {
+            self.replace_texts(&task, key, |text| {
+                TaskAssignmentCodec::replace_member(text, former, new)
+            });
+        }
         if let Some(persons) = child(self.document, &task, schema::PERSONS) {
             self.replace_key(&persons, "");
         }
@@ -125,6 +136,53 @@ impl Renaming<'_> {
         }
     }
 
+    /// Whoever owns a part or an offer is named inside a text there.
+    fn replace_in_responsibility(&mut self, key: &str) {
+        let Some(entry) = child(self.document, &ROOT, key) else {
+            return;
+        };
+        if let Some(persons) = child(self.document, &entry, schema::PERSONS) {
+            self.replace_key(&persons, "");
+        }
+        let (former, new) = (self.former, self.new);
+        self.replace_texts(&entry, schema::OWNERS, |text| {
+            ResponsibilityCodec::replace_owner(text, former, new)
+        });
+        self.replace_texts(&entry, schema::OFFER, |text| {
+            ResponsibilityCodec::replace_offer_member(text, former, new)
+        });
+    }
+
+    /// Changes every text under `key`, also those that lost. If there were
+    /// several, somebody still has to choose, so there are as many afterwards,
+    /// and the same one counts.
+    fn replace_texts(&mut self, map: &ObjId, key: &str, replace: impl Fn(&str) -> Option<String>) {
+        let before: Vec<String> = values(self.document, map, key)
+            .filter_map(|(value, _)| value.as_str().map(Into::into))
+            .collect();
+        let after = before.iter().map(|text| replace(text));
+        let after = after
+            .zip(&before)
+            .map(|(new, text)| new.unwrap_or_else(|| text.clone()));
+        let after: Vec<_> = after.collect();
+        if after == before {
+            return;
+        }
+        let mut start = self.document.fork();
+        for (position, text) in after.into_iter().enumerate() {
+            let mut version = start.fork();
+            // Of values written at the same time, the one after the most
+            // changes counts.
+            for step in 0..=position {
+                put(&mut version, map, key, step.to_string());
+            }
+            put(&mut version, map, key, text);
+            self.document
+                .merge(&mut version)
+                .expect("a copy always merges");
+        }
+    }
+
     fn replace_in_child(&mut self, parent: &ObjId, entry: &str, key: &str) {
         if let Some(entry) = child(self.document, parent, entry) {
             self.replace_value(&entry, key);
@@ -132,8 +190,8 @@ impl Renaming<'_> {
     }
 
     fn replace_value(&mut self, map: &ObjId, key: &str) {
-        if text(self.document, map, key).as_deref() == Some(&self.former) {
-            put(self.document, map, key, self.new.as_str());
+        if text(self.document, map, key) == Some(self.former.to_string()) {
+            put(self.document, map, key, self.new.to_string());
         }
     }
 
@@ -167,7 +225,7 @@ mod tests {
         event_draft::{EventEntry, EventVisibility},
         feed::{Feed, test_data::feed},
         feed_document_mapper::FeedDocumentMapper,
-        household::{BusyId, Timestamp},
+        household::{AssignmentId, BusyId, Timestamp},
         household_document_mapper::{HouseholdDocumentMapper, test_data as households},
         list::{ItemDone, ListItem},
         list_document_mapper::ListDocumentMapper,
@@ -176,6 +234,11 @@ mod tests {
         person_document_mapper::PersonDocumentMapper,
         reminder::{ReminderPreferences, USUAL_PREFERENCES},
         reminder_document_mapper::ReminderDocumentMapper,
+        responsibility::{
+            PartOwner, Responsibility, ResponsibilityOffer,
+            test_data::{offer, owners, shoes},
+        },
+        responsibility_document_mapper::ResponsibilityDocumentMapper,
         routine::{
             Routine,
             test_data::{evening, step},
@@ -209,6 +272,7 @@ mod tests {
             substitute: Some(Substitute {
                 number: 2,
                 assignee: Some(by),
+                assignment_id: None,
             }),
             completions: vec![crate::task::Completion {
                 completed_by: by,
@@ -256,6 +320,22 @@ mod tests {
         }
     }
 
+    fn responsibility(by: MemberId) -> Responsibility {
+        Responsibility {
+            title: format!("Remember {}", former()),
+            person_ids: BTreeSet::from([by, PARTNER]),
+            owners: owners(9, PartOwner::Member(by), PartOwner::Member(PARTNER)),
+            offer: Some(ResponsibilityOffer {
+                from: Some(PARTNER),
+                to: by,
+                proposed_by: by,
+                note: format!("\"{}\"", former()),
+                ..offer(5)
+            }),
+            ..shoes()
+        }
+    }
+
     fn block(number: u8, by: MemberId) -> BusyBlock {
         BusyBlock {
             busy_id: BusyId::from_bytes([number; 16]),
@@ -289,6 +369,7 @@ mod tests {
         let area = EventDocumentMapper::write(area, &event(by));
         let area = FeedDocumentMapper::write(area, &calendar(by));
         let area = RoutineDocumentMapper::write(area, &routine(by));
+        let area = ResponsibilityDocumentMapper::write(area, &responsibility(by));
         let area = BusyBlockDocumentMapper::write(area, &block(31, by));
         BusyBlockDocumentMapper::write(area, &block(32, PARTNER))
     }
@@ -346,6 +427,10 @@ mod tests {
         );
         assert_eq!(RoutineDocumentMapper::list(&area), [routine(NEW)]);
         assert_eq!(
+            ResponsibilityDocumentMapper::list(&area),
+            [responsibility(NEW)]
+        );
+        assert_eq!(
             BusyBlockDocumentMapper::list(&area),
             [block(31, NEW), block(32, PARTNER)]
         );
@@ -353,7 +438,7 @@ mod tests {
 
     /// Turns red once a new field names a person and is missing here.
     #[test]
-    fn the_former_identifier_is_left_only_in_titles() {
+    fn the_former_identifier_is_left_only_in_what_somebody_typed() {
         let mut area = full_family(former(), "Alex");
         let content = |area: &AreaDocument| {
             let content = area.document.hydrate(&ROOT, None).unwrap();
@@ -362,8 +447,100 @@ mod tests {
         let former = former().to_string();
         assert!(content(&area).matches(&former).count() > 9);
         area = replaced(area);
-        assert_eq!(content(&area).matches(&former).count(), 1);
+        // Two titles and a note.
+        assert_eq!(content(&area).matches(&former).count(), 3);
         assert!(content(&area).contains(&format!("Remember {former}")));
+    }
+
+    #[test]
+    fn whoever_has_a_task_by_a_newer_choice_is_replaced_too() {
+        let drawn = Some(AssignmentId::from_bytes([3; 16]));
+        let newer = |by| {
+            let mut task = task(by);
+            task.assignment_id = drawn;
+            task.substitute.as_mut().unwrap().assignment_id = drawn;
+            task
+        };
+        let area = households::founding_documents().remove(0);
+        let area = replaced(TaskDocumentMapper::write(area, &newer(former())));
+        let tasks = TaskDocumentMapper::list(&area, Visibility::Shared);
+        assert_eq!(tasks[0].task, newer(NEW));
+    }
+
+    #[test]
+    fn who_had_to_choose_still_has_to() {
+        let versions = |by: MemberId| {
+            [(3, by), (4, PARTNER), (5, by)].map(|(number, owner)| Responsibility {
+                owners: owners(number, PartOwner::Member(owner), PartOwner::Member(by)),
+                offer: Some(ResponsibilityOffer {
+                    to: by,
+                    ..offer(number)
+                }),
+                ..shoes()
+            })
+        };
+        let start = households::founding_documents().remove(0);
+        let mut start = ResponsibilityDocumentMapper::write(start, &shoes());
+        let mut area = start.clone();
+        for version in versions(former()) {
+            let mut other = start.clone();
+            other.document = start.document.fork();
+            let mut other = ResponsibilityDocumentMapper::write(other, &version);
+            area.document.merge(&mut other.document).unwrap();
+        }
+        let read = |area: &AreaDocument| ResponsibilityDocumentMapper::list(area).remove(0);
+        let before = read(&area);
+        let after = read(&replaced(area));
+        assert!(before.has_conflict && after.has_conflict);
+        let find = |offer: &Option<ResponsibilityOffer>, by| {
+            let mut all = versions(by).into_iter();
+            all.position(|version| version.offer == *offer).unwrap()
+        };
+        assert_eq!(find(&before.offer, former()), find(&after.offer, NEW));
+        let renamed = |offer: &ResponsibilityOffer| ResponsibilityOffer {
+            to: NEW,
+            ..offer.clone()
+        };
+        let expected: Vec<_> = before.other_offers.iter().map(renamed).collect();
+        assert_eq!(after.other_offers, expected);
+        let same = |number: &AssignmentId| {
+            let mut all = versions(NEW).into_iter();
+            all.find(|version| version.owners.assignment_id == *number)
+        };
+        let expected = same(&before.owners.assignment_id).unwrap();
+        assert_eq!(after.owners, expected.owners);
+    }
+
+    /// After somebody came back, every device does this on its own.
+    #[test]
+    fn two_devices_at_once_leave_nothing_more_to_choose() {
+        let version = |number| Responsibility {
+            owners: owners(number, PartOwner::Member(former()), PartOwner::Nobody),
+            offer: Some(ResponsibilityOffer {
+                to: former(),
+                ..offer(number)
+            }),
+            ..shoes()
+        };
+        let fork = |area: &mut AreaDocument| AreaDocument {
+            area_id: area.area_id,
+            document: area.document.fork(),
+        };
+        let start = households::founding_documents().remove(0);
+        let mut agreed = ResponsibilityDocumentMapper::write(start, &version(3));
+        let mut other = ResponsibilityDocumentMapper::write(fork(&mut agreed), &version(4));
+        let mut torn = ResponsibilityDocumentMapper::write(fork(&mut agreed), &version(5));
+        torn.document.merge(&mut other.document).unwrap();
+        for mut area in [agreed, torn] {
+            let mut two = replaced(fork(&mut area));
+            let one = replaced(area);
+            let expected = ResponsibilityDocumentMapper::list(&one);
+            let mut both = one;
+            both.document.merge(&mut two.document).unwrap();
+            assert_eq!(ResponsibilityDocumentMapper::list(&both), expected);
+            let before = both.document.get_heads();
+            assert_eq!(replaced(both).document.get_heads(), before);
+        }
     }
 
     #[test]

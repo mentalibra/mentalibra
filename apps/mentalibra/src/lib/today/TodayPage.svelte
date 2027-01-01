@@ -24,6 +24,7 @@
     type SyncNotice,
   } from "#lib/household/sync.ts";
   import { privateArea } from "#lib/household/private-area.svelte.ts";
+  import OfferView from "#lib/responsibilities/OfferView.svelte";
   import RunPage from "#lib/routines/RunPage.svelte";
   import { goalText, type RunSummary } from "#lib/routines/runs.ts";
   import DoneButton from "#lib/tasks/DoneButton.svelte";
@@ -33,6 +34,7 @@
     completeTask,
     reopenTask,
     rowKey,
+    usualScope,
     type ChangeTaskOutcome,
     type TaskRow,
   } from "#lib/tasks/tasks.ts";
@@ -59,6 +61,14 @@
   };
 
   let today = $state<TodaySummary | null>(null);
+  /** Of the day that is shown, so that it changes at midnight too. */
+  const dateText = $derived(
+    new Intl.DateTimeFormat(locale, {
+      weekday: "long",
+      day: "numeric",
+      month: "long",
+    }).format(today ? new Date(`${today.date}T00:00:00`) : new Date()),
+  );
   /** The routine that is accompanied. */
   let opened = $state.raw<RunSummary | null>(null);
   let failed = $state(false);
@@ -130,8 +140,7 @@
   function takeOn(row: TaskRow) {
     const me = today?.persons.find((person) => person.is_me);
     if (!me) return;
-    const scope = row.is_recurring ? "OnlyThisTime" : "FromNowOn";
-    void change(assignTask(row, me.person_id, scope));
+    void change(assignTask(row, me.person_id, usualScope(row)));
   }
 
   $effect(() => {
@@ -198,8 +207,7 @@
     }}
   />
 {:else}
-  <PageFrame title={t(locale, greetingKey(new Date()))}>
-    <p>{household.household_name}: {household.member_names.join(", ")}</p>
+  <PageFrame title={t(locale, greetingKey(new Date()))} lead={dateText}>
     <UpdateNotice />
     <AutostartOffer />
     <BackupNotice {household} onopen={onbackup} />
@@ -266,6 +274,14 @@
             </li>
           {/each}
         </ul>
+      {/if}
+      {#if today && today.offers.length > 0}
+        <h2>{t(locale, "forYou")}</h2>
+        {#each today.offers as row (row.offer?.offer_id)}
+          {#if row.offer}
+            <OfferView {row} offer={row.offer} hasTitle onchanged={load} />
+          {/if}
+        {/each}
       {/if}
       {#if visible.events.length > 0}
         <h2>{t(locale, "eventsToday")}</h2>
@@ -346,16 +362,21 @@
     border-bottom: 1px solid var(--line);
   }
 
+  ul.routines {
+    padding: 0;
+    background: transparent;
+  }
+
   .routines button {
     width: 100%;
+    max-width: none;
     margin: 0.5rem 0 0;
-    padding: 0.75rem;
+    padding: 0.9rem 1.1rem;
     color: inherit;
     text-align: start;
     overflow-wrap: anywhere;
-    background: var(--raised);
-    border: 1px solid var(--line);
-    border-left: 4px solid var(--accent);
+    background: var(--soft);
+    border-radius: var(--radius-card);
   }
 
   .routines span {

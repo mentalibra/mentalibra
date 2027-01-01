@@ -2,13 +2,15 @@
 
 use std::collections::BTreeSet;
 
-use automerge::{AutoCommit, ObjId, ROOT, ReadDoc, ScalarValue};
+use automerge::{AutoCommit, ObjId, ROOT, ReadDoc};
 use jiff::civil::{Time, Weekday};
 
 use crate::{
     area_schema as schema,
-    document_fields::{child, delete, map_in, new_map, number, put, scalar, text, values},
-    household::{AreaDocument, MemberId, RoutineId, Timestamp},
+    document_fields::{
+        child, ids_in, new_map, number, put, put_or_delete, scalar, text, values, write_ids,
+    },
+    household::{AreaDocument, RoutineId, Timestamp},
     plan_symbol_rules::PlanSymbolRules,
     routine::{Routine, RoutineStep},
     routine_steps_codec::RoutineStepsCodec,
@@ -104,32 +106,6 @@ fn create_entry(document: &mut AutoCommit, field: &str, routine: &Routine) -> Ob
     entry
 }
 
-fn write_ids(document: &mut AutoCommit, entry: &ObjId, key: &str, ids: &BTreeSet<MemberId>) {
-    let stored = ids_in(document, entry, key);
-    if stored == *ids {
-        return;
-    }
-    let map = map_in(document, entry, key);
-    for removed in stored.difference(ids) {
-        delete(document, &map, &removed.to_string());
-    }
-    for added in ids.difference(&stored) {
-        put(document, &map, &added.to_string(), true);
-    }
-}
-
-fn put_or_delete(
-    document: &mut AutoCommit,
-    entry: &ObjId,
-    key: &str,
-    value: Option<impl Into<ScalarValue>>,
-) {
-    match value {
-        Some(value) => put(document, entry, key, value),
-        None => delete(document, entry, key),
-    }
-}
-
 fn routine_in(document: &AutoCommit, entry: &ObjId, routine_id: RoutineId) -> Option<Routine> {
     let time_in = |key| {
         let unix_millis = number(document, entry, key)?;
@@ -177,17 +153,6 @@ fn steps_in(document: &AutoCommit, entry: &ObjId) -> (Vec<RoutineStep>, Vec<Rout
     (counting, other.unwrap_or_default())
 }
 
-fn ids_in(document: &AutoCommit, entry: &ObjId, key: &str) -> BTreeSet<MemberId> {
-    let Some(map) = child(document, entry, key) else {
-        return BTreeSet::new();
-    };
-    document
-        .keys(&map)
-        .filter(|id| scalar(document, &map, id) == Some(true.into()))
-        .filter_map(|id| MemberId::parse(&id))
-        .collect()
-}
-
 /// As numbers in a row, 1 for Monday.
 fn encode_weekdays(weekdays: &[Weekday]) -> String {
     let numbers = weekdays.iter().map(|day| day.to_monday_one_offset());
@@ -210,6 +175,8 @@ mod tests {
 
     use super::*;
     use crate::{
+        document_fields::delete,
+        household::MemberId,
         household_document_mapper::{HouseholdDocumentMapper, test_data::*},
         routine::test_data::{evening, step},
     };

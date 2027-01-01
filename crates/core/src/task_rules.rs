@@ -5,7 +5,11 @@ use std::collections::BTreeSet;
 use crate::{
     household::MemberId,
     task::Rhythm,
-    task_draft::{EditProblem, EditStep, RhythmDraft, TaskDraft, TaskEdit, TaskProblem},
+    task_assignees::TaskAssignees,
+    task_draft::{
+        AssignmentScope, EditProblem, EditStep, RhythmDraft, TaskAssignment, TaskDraft, TaskEdit,
+        TaskProblem,
+    },
     task_occurrence::TaskOccurrence,
     visibility::Visibility,
 };
@@ -70,11 +74,18 @@ impl TaskRules {
             && occurrence.number == *number
             && !occurrence.is_done
             && !is_lost;
+        // Whoever chose a person did not know that it belongs to something, or
+        // to something else.
+        let has_new_owner = before.assignee != after.assignee
+            || before.responsibility_id != after.responsibility_id;
+        let links = [before.responsibility_id, after.responsibility_id];
+        let is_linked_elsewhere = !links.contains(&current.responsibility_id);
         let is_shared_now =
             entry.visibility == Visibility::Private && after.visibility == Visibility::Shared;
         if entry.visibility != before.visibility
             || (before.due != after.due && !is_same_date)
             || (is_shared_now && before != current)
+            || (has_new_owner && is_linked_elsewhere)
         {
             return Err(EditProblem::OutOfDate);
         }
@@ -82,7 +93,7 @@ impl TaskRules {
             return Err(EditProblem::Invalid(TaskProblem::DateUnreadable));
         }
         let becomes_private = after.visibility == Visibility::Private;
-        let assignees = [occurrence.assignee, entry.task.assignee];
+        let assignees = [occurrence.assignee, TaskAssignees::find_regular(entry)];
         if becomes_private && assignees.iter().flatten().any(|id| others.contains(id)) {
             return Err(EditProblem::Invalid(TaskProblem::AssignedToSomeoneElse));
         }
@@ -90,22 +101,27 @@ impl TaskRules {
     }
 
     /// Whether somebody else can take care of this occurrence. A private task
-    /// is always mine, and one that is done or out of date is nobody's.
-    pub fn can_assign(occurrence: &TaskOccurrence, number: u32) -> bool {
+    /// is always mine, and one that is done or out of date is nobody's. With
+    /// a responsibility somebody else can only help out: for good, that is
+    /// handed over.
+    pub fn can_assign(occurrence: &TaskOccurrence, assignment: &TaskAssignment) -> bool {
+        let is_linked = occurrence.entry.task.responsibility_id.is_some();
         occurrence.entry.visibility == Visibility::Shared
-            && occurrence.number == number
+            && occurrence.number == assignment.number
             && !occurrence.is_done
+            && !(is_linked && assignment.scope == AssignmentScope::FromNowOn)
     }
 }
 
-/// Whether the task is what the form said. A private one is always mine,
-/// whatever the form said about that.
+/// Whether the task is what the form said. A private one is always mine and
+/// belongs to nothing, whatever the form said about that.
 fn is_same(current: &TaskDraft, wanted: &TaskDraft) -> bool {
-    let assignee = match wanted.visibility {
-        Visibility::Private => current.assignee,
-        Visibility::Shared => wanted.assignee,
+    let (responsibility_id, assignee) = match wanted.visibility {
+        Visibility::Private => (current.responsibility_id, current.assignee),
+        Visibility::Shared => (wanted.responsibility_id, wanted.assignee),
     };
     let wanted = TaskDraft {
+        responsibility_id,
         assignee,
         ..wanted.clone()
     };
@@ -127,13 +143,20 @@ mod tests {
     use jiff::civil::{Weekday, date};
 
     use super::*;
-    use crate::household::Timestamp;
-    use crate::task_draft::{TaskDueDraft, test_data::task_entry};
+    use crate::{
+        household::{ResponsibilityId, Timestamp},
+        responsibility::{
+            PartOwner, Responsibility,
+            test_data::{owners, shoes},
+        },
+        task_draft::{TaskDueDraft, test_data::task_entry},
+    };
 
     fn check(title: &str) -> Result<(), TaskProblem> {
         TaskRules::check(&TaskDraft {
             title: title.into(),
             visibility: Visibility::Shared,
+            responsibility_id: None,
             assignee: None,
             person_ids: Vec::new(),
             due: None,
@@ -163,6 +186,7 @@ mod tests {
     }
 
     const ME: MemberId = MemberId::from_bytes([1; 16]);
+    const SHOES: Option<ResponsibilityId> = Some(ResponsibilityId::from_bytes([1; 16]));
     const ROBIN: MemberId = MemberId::from_bytes([2; 16]);
     const PRIVATE: Visibility = Visibility::Private;
     const SHARED: Visibility = Visibility::Shared;
@@ -171,6 +195,7 @@ mod tests {
         let draft = |visibility| TaskDraft {
             title: "Buy shoes".into(),
             visibility,
+            responsibility_id: None,
             assignee: None,
             person_ids: Vec::new(),
             due: None,
@@ -382,8 +407,14 @@ mod tests {
 
     #[test]
     fn only_an_open_shared_occurrence_can_be_assigned() {
+        let assignment = |number, scope| TaskAssignment {
+            number,
+            assignee: Some(ROBIN),
+            scope,
+        };
         let can_assign = |visibility, is_done, number| {
-            TaskRules::can_assign(&occurrence(visibility, is_done), number)
+            let assignment = assignment(number, AssignmentScope::FromNowOn);
+            TaskRules::can_assign(&occurrence(visibility, is_done), &assignment)
         };
         assert!(can_assign(Visibility::Shared, false, 2));
         assert!(!can_assign(Visibility::Private, false, 2));
@@ -391,6 +422,68 @@ mod tests {
         for other in [1, 3] {
             assert!(!can_assign(Visibility::Shared, false, other));
         }
+        // For good, the whole responsibility is handed over.
+        let mut linked = occurrence(Visibility::Shared, false);
+        linked.entry.task.responsibility_id = SHOES;
+        for (scope, is_allowed) in [
+            (AssignmentScope::OnlyThisTime, true),
+            (AssignmentScope::FromNowOn, false),
+        ] {
+            let can_assign = TaskRules::can_assign(&linked, &assignment(2, scope));
+            assert_eq!(can_assign, is_allowed);
+        }
+    }
+
+    #[test]
+    fn nobody_is_chosen_for_what_was_linked_meanwhile() {
+        let outdated = Err(EditProblem::OutOfDate);
+        let car = Some(ResponsibilityId::from_bytes([5; 16]));
+        let check = |[before, after]: [Option<_>; 2], assignee, current| {
+            let mut edit = edit(SHARED, SHARED, false);
+            edit.before.responsibility_id = before;
+            edit.after.responsibility_id = after;
+            edit.after.assignee = assignee;
+            let current = TaskDraft {
+                responsibility_id: current,
+                ..edit.before.clone()
+            };
+            check_shown(&occurrence(SHARED, false), &edit, &current)
+        };
+        assert_eq!(check([None, None], Some(ROBIN), None), APPLY);
+        assert_eq!(check([None, None], Some(ROBIN), SHOES), outdated);
+        assert_eq!(check([None, None], None, SHOES), APPLY, "only the title");
+        for (links, others) in [([None, SHOES], car), ([SHOES, None], car)] {
+            for current in links {
+                assert_eq!(check(links, None, current), APPLY);
+            }
+            assert_eq!(check(links, None, others), outdated);
+        }
+    }
+
+    #[test]
+    fn a_task_that_somebody_does_by_responsibility_stays_shared() {
+        let mut linked = occurrence(SHARED, false);
+        linked.entry.task.responsibility_id = SHOES;
+        linked.entry.responsibility = Some(Responsibility {
+            owners: owners(1, PartOwner::Nobody, PartOwner::Member(ROBIN)),
+            ..shoes()
+        });
+        let edit = edit(SHARED, PRIVATE, false);
+        let theirs = Err(EditProblem::Invalid(TaskProblem::AssignedToSomeoneElse));
+        assert_eq!(check_shown(&linked, &edit, &edit.before), theirs);
+    }
+
+    #[test]
+    fn a_task_that_became_private_belongs_to_nothing() {
+        let mut edit = edit(SHARED, PRIVATE, false);
+        edit.before.responsibility_id = SHOES;
+        edit.after.responsibility_id = SHOES;
+        let mut current = edit.after.clone();
+        current.responsibility_id = None;
+        assert_eq!(
+            check_shown(&occurrence(PRIVATE, false), &edit, &current),
+            DONE
+        );
     }
 
     #[test]

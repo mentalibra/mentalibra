@@ -140,6 +140,7 @@ fn write_household() {
         ("Buy a present", Visibility::Private),
     ] {
         let task = TaskInput {
+            responsibility_id: None,
             title: title.into(),
             visibility,
             assignee: None,

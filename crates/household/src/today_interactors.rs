@@ -5,10 +5,18 @@ use std::path::Path;
 use mentalibra_store::{area_store::AreaStore, household_file_provider::HouseholdFileProvider};
 
 use crate::{
-    area_changes::AreaChanges, clock_provider::ClockProvider, dialog::TodaySummary,
-    household_feeds::HouseholdFeeds, household_persons::HouseholdPersons,
-    household_schedule::HouseholdSchedule, session::Session, sync_notices::SyncNotices,
-    sync_queue::SyncQueue, today_overview::TodayOverview,
+    area_changes::AreaChanges,
+    clock_provider::ClockProvider,
+    dialog::TodaySummary,
+    household_feeds::HouseholdFeeds,
+    household_persons::HouseholdPersons,
+    household_responsibilities::HouseholdResponsibilities,
+    household_schedule::HouseholdSchedule,
+    responsibility_overview::{ResponsibilityNames, ResponsibilityOverview},
+    session::Session,
+    sync_notices::SyncNotices,
+    sync_queue::SyncQueue,
+    today_overview::TodayOverview,
 };
 
 /// Shows what is on today. Tasks are changed by their own interactors.
@@ -17,6 +25,7 @@ pub struct TodayInteractors {
     session: Session,
     persons: HouseholdPersons,
     feeds: HouseholdFeeds,
+    responsibilities: HouseholdResponsibilities,
 }
 
 impl TodayInteractors {
@@ -31,7 +40,8 @@ impl TodayInteractors {
         let area_changes = AreaChanges::new(session.clone(), areas, sync_queue, notices);
         Self {
             persons: HouseholdPersons::new(session.clone(), area_changes.clone()),
-            feeds: HouseholdFeeds::new(session.clone(), area_changes),
+            feeds: HouseholdFeeds::new(session.clone(), area_changes.clone()),
+            responsibilities: HouseholdResponsibilities::new(session.clone(), area_changes),
             session,
         }
     }
@@ -40,14 +50,18 @@ impl TodayInteractors {
     /// If the household is locked.
     pub fn show_today(&self) -> TodaySummary {
         let local_time = ClockProvider::read_local_time();
+        let membership = self.persons.find_membership();
+        let persons = self.persons.list_names();
         let open = self.session.read_open_household();
-        let items = HouseholdSchedule::list(open, self.persons.find_own(), &local_time);
-        TodayOverview::build(
-            items,
-            self.persons.list_names(),
-            &self.feeds.list(),
-            &local_time,
-        )
+        let items = HouseholdSchedule::list(open, &membership, &local_time);
+        let responsibilities = self.responsibilities.list(&membership.member_ids);
+        let names = ResponsibilityNames {
+            persons: &persons,
+            membership: &membership,
+        };
+        let offers =
+            ResponsibilityOverview::list_offers(responsibilities, &items.occurrences, names);
+        TodayOverview::build(items, persons, &self.feeds.list(), offers, &local_time)
     }
 }
 
@@ -75,6 +89,7 @@ mod tests {
         let before = today.show_today();
         assert!(before.persons[0].is_me);
         let input = TaskInput {
+            responsibility_id: None,
             title: "Shoes".into(),
             visibility: Visibility::Shared,
             assignee: Some(before.persons[0].person_id.clone()),

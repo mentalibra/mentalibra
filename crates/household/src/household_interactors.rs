@@ -305,12 +305,14 @@ mod tests {
     }
 
     #[test]
-    fn the_others_are_the_members_except_me() {
+    fn everybody_with_a_device_is_a_member() {
         let (_device, session, interactors) = founded();
         interactors
             .add_cared_for_person(&person_draft("Mia", None))
             .unwrap();
-        assert_eq!(interactors.persons.list_other_members(), BTreeSet::new());
+        let membership = interactors.persons.find_membership();
+        let me = membership.me;
+        assert_eq!(membership.member_ids, BTreeSet::from([me]));
         let robin = MemberId::from_bytes([7; 16]);
         let mut known = session.read_known_devices();
         let mut device = known.access.devices[0].clone();
@@ -319,8 +321,8 @@ mod tests {
         known.access.devices.push(device);
         session.install_known_devices(known);
         assert_eq!(
-            interactors.persons.list_other_members(),
-            BTreeSet::from([robin])
+            interactors.persons.find_membership().member_ids,
+            BTreeSet::from([me, robin])
         );
     }
 

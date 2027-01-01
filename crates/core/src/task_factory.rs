@@ -13,7 +13,8 @@ use crate::{
 pub struct TaskFactory;
 
 impl TaskFactory {
-    /// A private task always belongs to whoever creates it.
+    /// A private task always belongs to whoever creates it, and to no
+    /// responsibility.
     pub fn create(
         draft: TaskDraft,
         due: Option<TaskDue>,
@@ -21,9 +22,12 @@ impl TaskFactory {
         task_id: TaskId,
         local_time: &LocalTime,
     ) -> TaskEntry {
-        let assignee = match draft.visibility {
-            Visibility::Shared => draft.assignee,
-            Visibility::Private => Some(creator),
+        let (responsibility_id, assignee) = match draft.visibility {
+            Visibility::Shared if draft.responsibility_id.is_some() => {
+                (draft.responsibility_id, None)
+            }
+            Visibility::Shared => (None, draft.assignee),
+            Visibility::Private => (None, Some(creator)),
         };
         TaskEntry {
             task: Task {
@@ -37,9 +41,12 @@ impl TaskFactory {
                 trashed_at: None,
                 substitute: None,
                 open_number: None,
+                responsibility_id,
+                assignment_id: None,
             },
             visibility: draft.visibility,
             has_unreadable_due: false,
+            responsibility: None,
         }
     }
 }
@@ -51,7 +58,10 @@ mod tests {
     use jiff::civil::date;
 
     use super::*;
-    use crate::{household::Timestamp, task::test_data::once};
+    use crate::{
+        household::{ResponsibilityId, Timestamp},
+        task::test_data::once,
+    };
 
     const ALEX: MemberId = MemberId::from_bytes([1; 16]);
     const ROBIN: MemberId = MemberId::from_bytes([2; 16]);
@@ -62,6 +72,7 @@ mod tests {
         TaskDraft {
             title: "Buy shoes".into(),
             visibility,
+            responsibility_id: None,
             assignee,
             person_ids: vec![MIA, ROBIN, MIA],
             due: None,
@@ -98,11 +109,31 @@ mod tests {
                         trashed_at: None,
                         substitute: None,
                         open_number: None,
+                        responsibility_id: None,
+                        assignment_id: None,
                     },
                     visibility: Visibility::Shared,
                     has_unreadable_due: false,
+                    responsibility: None,
                 }
             );
+        }
+    }
+
+    #[test]
+    fn a_task_of_a_responsibility_is_assigned_with_it() {
+        let shoes = Some(ResponsibilityId::from_bytes([4; 16]));
+        for visibility in [Visibility::Shared, Visibility::Private] {
+            let task = create(TaskDraft {
+                responsibility_id: shoes,
+                ..draft(visibility, Some(ROBIN))
+            })
+            .task;
+            let expected = match visibility {
+                Visibility::Shared => (shoes, None),
+                Visibility::Private => (None, Some(ALEX)),
+            };
+            assert_eq!((task.responsibility_id, task.assignee), expected);
         }
     }
 

@@ -12,6 +12,7 @@ use crate::{
         Area, AreaDocument, AreaId, DeviceId, Household, HouseholdId, Member, MemberId,
         RESTORED_PERSON_NAME, SheetId, SignedKeyUpdate, Timestamp,
     },
+    schema_version_rules::SchemaVersionRules,
 };
 
 /// Translates a household to area documents and back. What changes, and
@@ -286,13 +287,11 @@ impl HouseholdDocumentMapper {
 /// The identity of the area, if the document follows a layout we know and
 /// everything written only once has exactly one value.
 pub(crate) fn area_id_in(document: &AutoCommit) -> Option<AreaId> {
-    if number(document, &ROOT, schema::SCHEMA)? != schema::SCHEMA_VERSION {
-        return None;
-    }
-    if fixed_writes_in(document)
-        .iter()
-        .any(|writes| writes.len() > 1)
-    {
+    let has_contradiction = || {
+        let writes = fixed_writes_in(document);
+        writes.iter().any(|writes| writes.len() > 1)
+    };
+    if !SchemaVersionRules::is_known(document) || has_contradiction() {
         return None;
     }
     let area_id = AreaId::parse(&text(document, &ROOT, schema::AREA_ID)?)?;
@@ -331,7 +330,6 @@ pub(crate) fn fixed_writes_in(document: &AutoCommit) -> Vec<Vec<FixedWrite>> {
         .iter()
         .flat_map(|entry| [schema::ID, schema::FOUNDED_AT].map(|key| (entry, key)));
     [
-        schema::SCHEMA,
         schema::AREA_ID,
         schema::KIND,
         schema::MEMBER_ID,
@@ -357,16 +355,9 @@ pub(crate) fn fixed_writes_in(document: &AutoCommit) -> Vec<Vec<FixedWrite>> {
 }
 
 /// Whether nobody claims that it is anything else.
-fn is_background(document: &AutoCommit) -> bool {
+pub(crate) fn is_background(document: &AutoCommit) -> bool {
     let mut kinds = values(document, &ROOT, schema::KIND).peekable();
     kinds.peek().is_some() && kinds.all(|(kind, _)| kind.as_str() == Some(schema::KIND_BACKGROUND))
-}
-
-/// The highest number under `key`, hidden ones included.
-pub(crate) fn highest_number_in(document: &AutoCommit, key: &str) -> Option<i64> {
-    values(document, &ROOT, key)
-        .filter_map(|(value, _)| value.as_i64())
-        .max()
 }
 
 pub(crate) fn household_in(document: &AutoCommit) -> Option<Household> {
@@ -474,7 +465,12 @@ fn seal_key(sheet_id: SheetId) -> String {
 
 fn create_area(area_id: AreaId, kind: &str) -> AreaDocument {
     let mut document = AutoCommit::new();
-    put(&mut document, &ROOT, schema::SCHEMA, schema::SCHEMA_VERSION);
+    put(
+        &mut document,
+        &ROOT,
+        schema::SCHEMA,
+        schema::FIRST_SCHEMA_VERSION,
+    );
     put(&mut document, &ROOT, schema::AREA_ID, area_id.to_string());
     put(&mut document, &ROOT, schema::KIND, kind);
     AreaDocument { area_id, document }

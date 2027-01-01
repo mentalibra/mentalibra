@@ -661,6 +661,87 @@ export const messages = {
     symbolBus: "Bus",
     symbolCar: "Car",
     symbolWork: "Work",
+    responsibilitiesTitle: "Responsibilities",
+    responsibilitiesIntro:
+      "What somebody takes care of for good. Remembering it and doing it can be two people.",
+    responsibilityUpdateFirst:
+      "Please update Mentalibra on all your devices first. Once there is a responsibility, older versions do not sync any more until they are updated.",
+    newResponsibility: "New responsibility",
+    noResponsibilities: "No responsibilities yet.",
+    responsibilityTrash: "Deleted responsibilities",
+    responsibilityTrashIntro:
+      "Deleted responsibilities stay here until you bring them back. Their tasks come back with them.",
+    backToResponsibilities: "All responsibilities",
+    responsibilitiesNotShown:
+      "The responsibilities could not be shown. Please try again.",
+    responsibilityNotSaved:
+      "The responsibility could not be saved on this device. Check the free storage and try again.",
+    responsibilityMissing:
+      "This responsibility is not here any more. Maybe somebody deleted it.",
+    responsibilityChanged:
+      "This has changed in the meantime. Please choose again.",
+    responsibilityCannotAsk:
+      "Mentalibra can ask one person at a time, and only somebody with a connected device. Please leave one part open and hand it over later.",
+    responsibilityConflict:
+      "Two of you have changed this at the same time. This is what counts now:",
+    responsibilityName: "What is it about?",
+    responsibilityTitleMissing: "Please enter what it is about.",
+    responsibilityAsksFirst:
+      "We ask first. Until there is an answer, that part stays open.",
+    responsibilityTasks: "Open tasks",
+    responsibilityDeleteTasks:
+      "Its open tasks ({count}) vanish as well until you bring it back.",
+    responsibilitiesOpen: "Still open",
+    knowledge: "Good to know (optional)",
+    knowledgeTitle: "Good to know",
+    knowledgeHint:
+      "Sizes, addresses, how it usually goes: whatever helps whoever takes over.",
+    knowledgeTooLong: "This text has at most 4000 characters.",
+    knowledgeOutdated:
+      "Somebody has changed this text in the meantime. Your text is still above. Please add what is missing and save again. This is there now:",
+    whoRemembers: "Who remembers it?",
+    whoDoes: "Who does it?",
+    iRemember: "You remember it",
+    otherRemembers: "{name} remembers it",
+    mentalibraRemembers: "Mentalibra remembers it",
+    nobodyRemembers: "Still open who remembers it",
+    iDo: "You do it",
+    otherDoes: "{name} does it",
+    nobodyDoes: "Still open who does it",
+    remember: "Remembering it",
+    do: "Doing it",
+    rememberAndDo: "Remembering it and doing it",
+    openTask: "{count} open task",
+    openTasks: "{count} open tasks",
+    forYou: "For you",
+    offeredToMe: "{name} asks whether you would take this on: {parts}",
+    askedOfMe: "{name} would like to take this over from you: {parts}",
+    offerWaiting:
+      "You have asked {name}: {parts}. Until there is an answer, everything stays as it is.",
+    offerPending: "{name} was asked",
+    offerDeclined: "{name} would rather not right now: {parts}",
+    offerAccept: "I’ll do it",
+    offerAgree: "Yes, gladly",
+    offerDecline: "Not right now",
+    offerDeclineNote: "A word about it (optional)",
+    offerWithdraw: "Take back the question",
+    offerRead: "Got it",
+    offerOutdated: "This has changed in the meantime. You see how it is now.",
+    offerLater:
+      "Somebody has asked at the same time as you. Their question comes first.",
+    offerNote: "A word about it (optional)",
+    handOver: "Hand over",
+    handOverWhat: "What is it about?",
+    handOverTo: "Who takes it on?",
+    handOverAsksFirst:
+      "{name} is asked first. Until there is an answer, everything stays as it is.",
+    handOverReplaces: "This replaces your earlier question.",
+    handOverAsk: "Ask {name}",
+    toMe: "I do",
+    leaveOpen: "Leave it open",
+    taskResponsibility: "Does it belong to a responsibility?",
+    noResponsibility: "No",
+    taskFollows: "{owner}. That is why nobody has to be chosen here.",
     routinesTitle: "Daily routines",
     routinesIntro:
       "A routine counts back from its goal and nudges you before the first step.",
@@ -1772,6 +1853,88 @@ export const messages = {
     symbolBus: "Bus",
     symbolCar: "Auto",
     symbolWork: "Arbeit",
+    // Long for a phone, so it says where it can be split.
+    responsibilitiesTitle: "Zuständig\u00ADkeiten",
+    responsibilitiesIntro:
+      "Worum sich jemand dauerhaft kümmert. Daran denken und Erledigen können zwei Personen sein.",
+    responsibilityUpdateFirst:
+      "Bitte aktualisiert Mentalibra zuerst auf allen Geräten. Sobald es eine Zuständigkeit gibt, gleichen ältere Versionen erst nach dem Update wieder ab.",
+    newResponsibility: "Neue Zuständigkeit",
+    noResponsibilities: "Noch keine Zuständigkeiten.",
+    responsibilityTrash: "Gelöschte Zuständig\u00ADkeiten",
+    responsibilityTrashIntro:
+      "Gelöschte Zuständigkeiten bleiben hier, bis du sie zurückholst. Ihre Aufgaben kommen dann mit zurück.",
+    backToResponsibilities: "Alle Zuständigkeiten",
+    responsibilitiesNotShown:
+      "Die Zuständigkeiten ließen sich nicht anzeigen. Bitte versuche es noch einmal.",
+    responsibilityNotSaved:
+      "Die Zuständigkeit ließ sich auf diesem Gerät nicht speichern. Prüfe den freien Speicher und versuche es noch einmal.",
+    responsibilityMissing:
+      "Diese Zuständigkeit gibt es nicht mehr. Vielleicht hat sie jemand gelöscht.",
+    responsibilityChanged:
+      "Hier hat sich inzwischen etwas geändert. Bitte wähle noch einmal.",
+    responsibilityCannotAsk:
+      "Mentalibra kann nur eine Person auf einmal fragen, und nur jemanden mit einem verbundenen Gerät. Lass bitte einen Teil offen und übergib ihn später.",
+    responsibilityConflict: "Ihr habt das gleichzeitig geändert. Jetzt gilt:",
+    responsibilityName: "Worum geht es?",
+    responsibilityTitleMissing: "Bitte eingeben, worum es geht.",
+    responsibilityAsksFirst:
+      "Wir fragen erst nach. Bis zur Antwort bleibt dieser Teil offen.",
+    responsibilityTasks: "Offene Aufgaben",
+    responsibilityDeleteTasks:
+      "Auch ihre offenen Aufgaben ({count}) verschwinden, bis du sie zurückholst.",
+    responsibilitiesOpen: "Noch offen",
+    knowledge: "Gut zu wissen (freiwillig)",
+    knowledgeTitle: "Gut zu wissen",
+    knowledgeHint:
+      "Größen, Adressen, wie es meistens läuft: alles, was beim Übernehmen hilft.",
+    knowledgeTooLong: "Dieser Text hat höchstens 4000 Zeichen.",
+    knowledgeOutdated:
+      "Jemand hat diesen Text inzwischen geändert. Dein Text steht noch oben. Ergänze bitte, was fehlt, und speichere noch einmal. Das steht jetzt dort:",
+    whoRemembers: "Wer denkt daran?",
+    whoDoes: "Wer erledigt es?",
+    iRemember: "Du denkst daran",
+    otherRemembers: "{name} denkt daran",
+    mentalibraRemembers: "Mentalibra denkt daran",
+    nobodyRemembers: "Noch offen, wer daran denkt",
+    iDo: "Du erledigst es",
+    otherDoes: "{name} erledigt es",
+    nobodyDoes: "Noch offen, wer es erledigt",
+    remember: "Daran denken",
+    do: "Erledigen",
+    rememberAndDo: "Daran denken und erledigen",
+    openTask: "{count} offene Aufgabe",
+    openTasks: "{count} offene Aufgaben",
+    forYou: "Für dich",
+    offeredToMe: "{name} fragt, ob du das übernimmst: {parts}",
+    askedOfMe: "{name} möchte das von dir übernehmen: {parts}",
+    offerWaiting:
+      "Du hast {name} gefragt: {parts}. Bis zur Antwort bleibt alles, wie es ist.",
+    offerPending: "{name} ist gefragt",
+    offerDeclined: "{name} sagt gerade nein: {parts}",
+    offerAccept: "Mache ich",
+    offerAgree: "Ja, gern",
+    offerDecline: "Gerade nicht",
+    offerDeclineNote: "Ein Satz dazu (freiwillig)",
+    offerWithdraw: "Frage zurücknehmen",
+    offerRead: "Verstanden",
+    offerOutdated:
+      "Hier hat sich inzwischen etwas geändert. Du siehst jetzt den neuen Stand.",
+    offerLater:
+      "Jemand hat gleichzeitig mit dir gefragt. Diese Frage kommt zuerst dran.",
+    offerNote: "Ein Satz dazu (freiwillig)",
+    handOver: "Übergeben",
+    handOverWhat: "Worum geht es?",
+    handOverTo: "Wer übernimmt?",
+    handOverAsksFirst:
+      "{name} wird erst gefragt. Bis zur Antwort bleibt alles, wie es ist.",
+    handOverReplaces: "Das ersetzt deine frühere Frage.",
+    handOverAsk: "{name} fragen",
+    toMe: "Ich",
+    leaveOpen: "Offen lassen",
+    taskResponsibility: "Gehört sie zu einer Zuständigkeit?",
+    noResponsibility: "Nein",
+    taskFollows: "{owner}. Deshalb muss hier niemand ausgewählt werden.",
     routinesTitle: "Tagesabläufe",
     routinesIntro:
       "Ein Ablauf rechnet vom Ziel rückwärts und stupst dich vor dem ersten Schritt an.",

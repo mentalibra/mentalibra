@@ -69,6 +69,8 @@ export type TasksSummary = {
 export type TaskInput = {
   title: string;
   visibility: "Shared" | "Private";
+  /** Then whoever does what belongs to it takes care of the task. */
+  responsibility_id: string | null;
   assignee: string | null;
   person_ids: string[];
   due: { date: string; time: string | null; rhythm: Rhythm | null } | null;
@@ -88,7 +90,9 @@ export type TaskProblem =
 export type CreateTaskOutcome =
   | { kind: "Saved" }
   | { kind: "Invalid"; value: TaskProblem }
-  | { kind: "PrivateAreaLocked" };
+  | { kind: "PrivateAreaLocked" }
+  /** What it should belong to is in the trash by now. */
+  | { kind: "ResponsibilityMissing" };
 
 export type EditTaskOutcome = CreateTaskOutcome | { kind: "Missing" };
 
@@ -132,6 +136,7 @@ export const newDraft = (
 ): TaskInput => ({
   title: "",
   visibility,
+  responsibility_id: null,
   assignee: persons.find((person) => person.is_me)?.person_id ?? null,
   person_ids: [],
   due: null,
@@ -248,3 +253,15 @@ export function dueText(
     ...(time === null ? {} : { hour: "2-digit", minute: "2-digit" }),
   }).format(at);
 }
+
+/**
+ * For how long somebody usually takes on a task. Whoever is responsible for
+ * its topic does it again next time, whatever happens to this one.
+ */
+export const usualScope = ({
+  is_recurring,
+  draft,
+}: Pick<TaskRow, "is_recurring" | "draft">): AssignmentScope =>
+  is_recurring || draft.responsibility_id !== null
+    ? "OnlyThisTime"
+    : "FromNowOn";
