@@ -1,15 +1,19 @@
 //! Translates between birthdays and the document of the family area.
 
 use automerge::{AutoCommit, ScalarValue};
+use jiff::civil::Date;
 
 use crate::{
     area_schema as schema,
     birthday::{Birthday, BirthdaySource},
+    day_marks::DayMarks,
     entry_fields::EntryFields,
-    event::Event,
+    event::{Event, SeriesLink},
     event_document_mapper::EventDocumentMapper,
+    event_identifiers::EventIdentifiers,
     event_time_codec::{from_json, to_json},
     household::{AreaDocument, EventId},
+    series_plan_document_mapper::SeriesPlanDocumentMapper,
     visibility::Visibility,
 };
 
@@ -24,8 +28,8 @@ pub struct BirthdayDocumentMapper;
 const IS_KNOWN: &str = "is_known";
 
 impl BirthdayDocumentMapper {
-    /// Adding it again brings back its name and date, also from the trash, and
-    /// leaves everything else alone.
+    /// Adding it again brings back its name and date, also from the trash or
+    /// after a day from which on it was deleted. Everything else stays.
     pub fn write(mut area: AreaDocument, birthday: &Birthday) -> AreaDocument {
         let Birthday {
             event_id,
@@ -54,6 +58,11 @@ impl BirthdayDocumentMapper {
         }
         let edited = [schema::TITLE, schema::TIME, schema::TRASHED_AT];
         changes.extend(edited.map(|field| (field.to_owned(), None)));
+        let split_days = SeriesPlanDocumentMapper::read(&area, *event_id).split_days;
+        let mut kept = split_days.clone();
+        kept.retain(|day| goes_on(&area, *event_id, *day));
+        changes.extend(DayMarks::find_changes(schema::SPLIT, &split_days, &kept));
+        let document = &mut area.document;
         EntryFields::write(document, &prefix, changes);
         let known = [(IS_KNOWN.to_owned(), Some(true.into()))];
         EntryFields::write(document, &schema::birthday_prefix(*event_id), known);
@@ -76,7 +85,8 @@ impl BirthdayDocumentMapper {
 
     /// The birthdays of the family that are not in the trash, as the events
     /// are by now. One that somebody took for themselves and gave back is an
-    /// ordinary event.
+    /// ordinary event. Deleted from a day on, it ends there. If it only goes on
+    /// in another way, the gift does not change.
     pub(crate) fn list(area: &AreaDocument) -> Vec<(BirthdaySource, Event)> {
         let document = &area.document;
         let ids = EntryFields::list_ids(document, schema::BIRTHDAY);
@@ -84,11 +94,25 @@ impl BirthdayDocumentMapper {
             let event_id = EventId::parse(id)?;
             let source = source_in(document, event_id)?;
             let entry = EventDocumentMapper::find(area, event_id, Visibility::Shared)?;
-            let is_current = entry.event.trashed_at.is_none();
-            is_current.then_some((source, entry.event))
+            let mut event = entry.event;
+            let split_days = SeriesPlanDocumentMapper::read(area, event_id).split_days;
+            let mut split_days = split_days.into_iter();
+            let end = split_days.find(|day| !goes_on(area, event_id, *day));
+            if let (Some(end), Some(recurrence)) = (end, &mut event.recurrence) {
+                let last_day = end.yesterday().ok()?;
+                recurrence.last_date = Some(recurrence.last_date.unwrap_or(last_day).min(last_day));
+            }
+            event.trashed_at.is_none().then_some((source, event))
         });
         birthdays.collect()
     }
+}
+
+/// Whether another event takes the place of this one from that day on.
+fn goes_on(area: &AreaDocument, event_id: EventId, day: Date) -> bool {
+    let rest = EventIdentifiers::from_rest(SeriesLink { event_id, day });
+    let entry = EventDocumentMapper::find(area, rest, Visibility::Shared);
+    entry.is_some_and(|entry| entry.event.trashed_at.is_none())
 }
 
 fn source_in(document: &AutoCommit, event_id: EventId) -> Option<BirthdaySource> {
@@ -98,13 +122,13 @@ fn source_in(document: &AutoCommit, event_id: EventId) -> Option<BirthdaySource>
 
 #[cfg(test)]
 mod tests {
-    use jiff::civil::{Date, date};
+    use jiff::civil::date;
 
     use super::*;
     use crate::{
         birthday::{BirthdayDraft, YearlyDate},
         birthday_factory::{BirthdayFactory, test_data::*},
-        event::EventTime,
+        event::{EventTime, SeriesPlan},
         event_draft::EventVisibility,
         event_placement::EventPlacement,
         event_schedule_factory::start_of,
@@ -219,6 +243,45 @@ mod tests {
         };
         let other = create(without_gift, TODAY);
         assert!(!BirthdayDocumentMapper::contains(&area, &other));
+    }
+
+    #[test]
+    fn the_gift_ends_with_a_birthday_that_was_deleted_from_a_day_on() {
+        let area = with_mia();
+        let event_id = events(&area)[0].event_id;
+        let day = date(2029, 3, 1);
+        let plan = SeriesPlan {
+            event_id,
+            split_days: [day].into(),
+            excluded_days: [date(2028, 3, 1)].into(),
+        };
+        let mut area = SeriesPlanDocumentMapper::write(area, &plan);
+        assert_eq!(gift(&area).last_date, Some(date(2029, 2, 14)));
+        // It goes on with a party, or that one is in the trash.
+        let with_rest = |area: &mut AreaDocument, trashed_at| {
+            let mut entry = EventDocumentMapper::list(area, Visibility::Shared).remove(0);
+            let link = SeriesLink { event_id, day };
+            entry.event.event_id = EventIdentifiers::from_rest(link);
+            entry.event.title = "Party".into();
+            entry.event.continues = Some(link);
+            entry.event.trashed_at = trashed_at;
+            EventDocumentMapper::write(fork(area), &entry)
+        };
+        let moved = with_rest(&mut area, None);
+        assert_eq!(gift(&moved).last_date, None);
+        let trashed = with_rest(&mut area, Some(Timestamp { unix_millis: 9 }));
+        assert_eq!(gift(&trashed).last_date, Some(date(2029, 2, 14)));
+        // Added again, it comes back for good, but not twice.
+        let split_days = |area: AreaDocument| {
+            let area = add(area, draft_of_mia(), TODAY);
+            SeriesPlanDocumentMapper::read(&area, event_id)
+        };
+        assert_eq!(split_days(moved), plan);
+        let whole = SeriesPlan {
+            split_days: [].into(),
+            ..plan
+        };
+        assert_eq!(split_days(area), whole);
     }
 
     #[test]
